@@ -130,16 +130,22 @@ Each of these was added to fix a specific problem found in training. All are con
 4. **Lifetime learning breaks the trap.** Development builds the structure and learning tunes it.
    xor with 8 agents, `learn_steps=20`, cost 0.002, 200 iterations. Fraction of games solved exactly:
 
-   | α | seed 0 | seed 1 |
-   |---|---|---|
-   | 0 (pure competition, D_i) | 16% | 8% |
-   | 0.5 (mixed) | **69%** | 25% |
-   | 1 (pure cooperation, G) | 34% | **86%** |
+   Mean over the last 20 iterations, 4 seeds each (fraction solved / G):
 
-   Seed 0 without wiring cost (α = 0.5): 16%. Seeds vary a lot, so **no conclusion about α yet**;
-   more seeds are running. So far, pure competition (α = 0) is the weakest in both seeds.
-5. **parity3** (8 agents, α = 0.5, same settings) reaches 45% of games solved at 200 iterations
-   and is still rising.
+   | α | seed 0 | seed 1 | seed 2 | seed 3 | **mean** |
+   |---|---|---|---|---|---|
+   | 0 (pure competition, D_i) | 0.20 / 0.44 | 0.11 / 0.38 | 0.50 / 0.61 | 0.45 / 0.59 | **0.32 / 0.51** |
+   | 0.5 (mixed) | 0.65 / 0.72 | 0.24 / 0.47 | 0.13 / 0.38 | 0.55 / 0.63 | **0.40 / 0.55** |
+   | 1 (pure cooperation, G) | 0.29 / 0.48 | 0.81 / 0.76 | 0.12 / 0.41 | 0.17 / 0.42 | **0.35 / 0.52** |
+
+   The mixed setting has the best average, but **seed-to-seed variance is far larger than the
+   differences between α values**, so 200 iterations can't separate them. Needed: longer runs,
+   more seeds, or lower-variance training (for example, larger batches).
+5. **parity3** (8 agents, α = 0.5, same settings): 73% of games solved exactly and 93% accuracy
+   after 300 iterations. Moving it to more agents works less well than it did for copy: with no
+   extra training, 9% solved with 16 agents and 3% with 32, because the policy keeps wiring as
+   heavily as with 8 agents and floods the network. Fine-tuning with 16 agents recovers: 42% solved
+   after 80 iterations, still rising.
 
 ## 9. Files
 
