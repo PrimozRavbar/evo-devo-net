@@ -14,6 +14,7 @@ class EnvConfig:
     task: str = "parity3"        # copy | xor | majority3 | parity3
     role_placement: str = "strips"  # strips | random
     strip_width: float = 0.15
+    n_markers: int = 4           # random identity features per agent, re-drawn each episode (symmetry breaking)
 
     growth_steps: int = 16       # T: growth steps per episode
     prop_steps: int = 10         # S: propagation steps when evaluating the network
@@ -34,6 +35,8 @@ class ModelConfig:
     use_gru: bool = False        # recurrent trunk (planned, not in v1)
     gru_hidden: int = 512
     init_log_std: float = -0.5
+    mean_bound: float = 2.5      # |pre-tanh mean| bound, keeps both weight signs reachable
+    log_std_range: tuple = (-1.5, 0.5)
 
 
 @dataclass

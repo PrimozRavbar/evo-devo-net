@@ -42,6 +42,8 @@ class ActorCritic(nn.Module):
         self.op_head = nn.Sequential(nn.Linear(H + 2 * C, H), nn.ReLU(), nn.Linear(H, N_OPS))
         self.bias_head = nn.Linear(H, 1)
         self.log_std = nn.Parameter(torch.full((2,), cfg.init_log_std))  # [weight, bias]
+        self.mean_bound = cfg.mean_bound
+        self.log_std_range = cfg.log_std_range
 
         # centralized critic
         self.node_enc = nn.Sequential(nn.Linear(node_dim, Hg), nn.ReLU())
@@ -55,7 +57,10 @@ class ActorCritic(nn.Module):
         out = self.cand_out(c)                                             # (B,N,N,3)
         pooled = torch.cat([torch.relu(c).mean(2), torch.relu(c).amax(2)], -1)
         op_logits = self.op_head(torch.cat([h, pooled], -1))
-        return h, op_logits, out[..., 0], out[..., 1], out[..., 2], self.bias_head(h).squeeze(-1)
+        mb = self.mean_bound
+        w_mean = mb * torch.tanh(out[..., 2] / mb)
+        b_mean = mb * torch.tanh(self.bias_head(h).squeeze(-1) / mb)
+        return h, op_logits, out[..., 0], out[..., 1], w_mean, b_mean
 
     def values(self, obs: dict, h: torch.Tensor) -> torch.Tensor:
         """(B,N,2): [V_G, V_D] per agent."""
@@ -84,7 +89,8 @@ class ActorCritic(nn.Module):
     def _value_dist(self, op, target, w_mean, b_mean):
         wm = w_mean.gather(-1, target[..., None]).squeeze(-1)
         mean = torch.where(op == OP_SET_W, wm, b_mean)
-        std = torch.where(op == OP_SET_W, self.log_std[0].exp(), self.log_std[1].exp())
+        log_std = self.log_std.clamp(*self.log_std_range)
+        std = torch.where(op == OP_SET_W, log_std[0].exp(), log_std[1].exp())
         return Normal(mean, std)
 
     # ------------------------------------------------------------- interface

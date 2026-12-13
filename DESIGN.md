@@ -121,3 +121,8 @@ tests/test_env.py        environment and model checks
 4. GRU trunk.
 5. Option 2: the agent *is* the neuron's transfer function at run time.
 6. Agents that change during the run: die, divide, specialize.
+7. **Sequential task, a foraging "animal".** The grown network controls an animal in a 2D world
+   with food spread as a Gaussian concentration field. A small patch of input agents senses the
+   local food concentration. The outputs are 8 movement directions plus "stay". The task reward
+   is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,
+   which makes the recurrent (cyclic) structure useful.

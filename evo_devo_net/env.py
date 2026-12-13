@@ -64,9 +64,10 @@ class HyperNeuronEnv:
 
         self.X, self.Y = make_task(cfg.task, cfg.n_inputs, device)
         self.P = self.X.shape[0]
-        self.own_dim = OWN_DIM_BASE + 2 * self.P
-        self.cand_dim = CAND_DIM_BASE + self.P
-        self.node_dim = NODE_DIM_BASE + self.P
+        M = cfg.n_markers
+        self.own_dim = OWN_DIM_BASE + 2 * self.P + M
+        self.cand_dim = CAND_DIM_BASE + self.P + M
+        self.node_dim = NODE_DIM_BASE + self.P + M
 
         role = torch.full((self.N,), ROLE_HID, dtype=torch.long, device=device)
         role[: cfg.n_inputs] = ROLE_IN
@@ -101,6 +102,11 @@ class HyperNeuronEnv:
     def reset(self, layout_seed: int | None = None) -> dict:
         B, N = self.B, self.N
         self.pos = self._sample_positions(layout_seed)
+        g = self.gen
+        if layout_seed is not None:
+            g = torch.Generator(device=self.device)
+            g.manual_seed(layout_seed + 1)
+        self.markers = torch.randn(B, N, self.cfg.n_markers, generator=g, device=self.device)
         diff = self.pos[:, None, :, :] - self.pos[:, :, None, :]           # (B,i,j,2) = pos_j - pos_i
         self.dxy = diff
         self.dist = diff.norm(dim=-1)                                      # (B,N,N)
@@ -198,7 +204,7 @@ class HyperNeuronEnv:
                 role, self.pos,
                 torch.stack([out_deg, in_deg, bias, tfrac], -1),
                 torch.stack([self.G[:, None].expand(B, N), self.task_score[:, None].expand(B, N), self.D, corr, rescorr], -1),
-                self.acts, y,
+                self.acts, y, self.markers,
             ],
             dim=-1,
         )
@@ -217,10 +223,11 @@ class HyperNeuronEnv:
                 corr[:, None, :, None].expand(B, N, N, 1),
                 rescorr[:, None, :, None].expand(B, N, N, 1),
                 self.acts[:, None].expand(B, N, N, P),
+                self.markers[:, None].expand(B, N, N, cfg.n_markers),
             ],
             dim=-1,
         )
-        node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr, rescorr], -1), self.acts], -1)
+        node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr, rescorr], -1), self.acts, self.markers], -1)
         op_mask, set_mask, prune_mask = self.masks()
         return {
             "own": own, "cand": cand, "node": node, "adj": Wn,
