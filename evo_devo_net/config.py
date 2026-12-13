@@ -20,7 +20,7 @@ class EnvConfig:
     max_out: int = 4             # outgoing connection budget per agent
     max_in: int = 4              # incoming connection capacity per agent
     w_max: float = 3.0           # |weight| and |bias| bound (tanh squashed)
-    wire_cost: float = 0.005     # c in  G = task_score - c * sum |w| * dist
+    wire_cost: float = 0.001     # c in  G = task_score - c * sum |w| * dist
 
     alpha: float = 0.5           # r_i = alpha*G + (1-alpha)*D_i
     dense_reward: bool = True    # potential-based: reward = change of G / D_i per step
@@ -29,7 +29,7 @@ class EnvConfig:
 @dataclass
 class ModelConfig:
     enc_hidden: int = 256        # 2-layer MLP encoder width
-    cand_hidden: int = 128       # per-candidate scorer width
+    cand_hidden: int = 64        # per-candidate scorer width
     global_hidden: int = 128     # critic's global-state encoder width
     use_gru: bool = False        # recurrent trunk (planned, not in v1)
     gru_hidden: int = 512
