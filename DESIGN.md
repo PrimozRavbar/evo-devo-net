@@ -98,7 +98,7 @@ There are two sources of competition, both aligned with G:
   during training without retraining the critic.
 - Clipped PPO objective, value loss on both heads, entropy bonus (operation + target + Gaussian),
   gradient clipping, Adam.
-- **Device:** CUDA when available, otherwise CPU (`get_device`). `force_cpu` keeps it on CPU.
+- **Device:** always CPU. CUDA only when asked for (`use_cuda=True`, `--cuda`, or `USE_CUDA = True` in the notebook) and available.
 
 ## 7. Additions made during tuning
 

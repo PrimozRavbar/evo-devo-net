@@ -73,7 +73,7 @@ class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     ppo: PPOConfig = field(default_factory=PPOConfig)
     seed: int = 0
-    force_cpu: bool = False      # stay on CPU even if CUDA is available
+    use_cuda: bool = False       # CPU by default; CUDA only when asked for (and available)
     log_every: int = 10
     out_dir: str = "runs/default"
     init_from: str | None = None  # checkpoint to start from
@@ -82,8 +82,8 @@ class Config:
         return asdict(self)
 
 
-def get_device(force_cpu: bool = False) -> torch.device:
-    """CPU by default; CUDA automatically when it is available (unless forced off)."""
-    if not force_cpu and torch.cuda.is_available():
+def get_device(use_cuda: bool = False) -> torch.device:
+    """Always CPU unless use_cuda=True is asked for explicitly (and CUDA is available)."""
+    if use_cuda and torch.cuda.is_available():
         return torch.device("cuda")
     return torch.device("cpu")

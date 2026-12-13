@@ -35,13 +35,13 @@ Continue the same policy with 32 agents:
 python train.py --task xor --n-agents 32 --learn-steps 20 --wire-cost 0.002 --alpha 0.5 --lr 1e-3 --iterations 80 --init-from runs/xor_a0.5_s0/model.pt --out-dir runs/xor32
 ```
 
-Each run writes `config.json`, `log.csv` and `model.pt` to its output folder. It uses CUDA when
-available and CPU otherwise; add `--force-cpu` to stay on CPU.
+Each run writes `config.json`, `log.csv` and `model.pt` to its output folder. It always runs on
+CPU; add `--cuda` to use a GPU when one is available.
 
 ## Colab
 
-Open `notebooks/colab_demo.ipynb` in Colab. It runs on CPU by default; switch the runtime to a
-GPU and it uses CUDA automatically. It clones this repo, trains with an 8 → 32 agent curriculum,
+Open `notebooks/colab_demo.ipynb` in Colab. It always runs on CPU. To use a GPU, switch the
+runtime to a GPU **and** set `USE_CUDA = True` in the device cell. It clones this repo, trains with an 8 → 32 agent curriculum,
 plots the learning curves, draws a grown network and prints its truth table.
 
 ## Branches
