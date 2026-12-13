@@ -1,0 +1,152 @@
+import torch
+
+from evo_devo_net import ActorCritic, Config, HyperNeuronEnv
+from evo_devo_net.env import OP_NOOP, OP_PRUNE, OP_SET_B, OP_SET_W
+
+
+def make(task="copy", B=4, **kw):
+    cfg = Config()
+    cfg.env.task = task
+    for k, v in kw.items():
+        setattr(cfg.env, k, v)
+    env = HyperNeuronEnv(cfg.env, B, torch.device("cpu"), seed=0)
+    return cfg, env
+
+
+def noop(env):
+    return (torch.full((env.B, env.N), OP_NOOP), torch.zeros(env.B, env.N, dtype=torch.long),
+            torch.zeros(env.B, env.N))
+
+
+def test_shapes_and_empty_network():
+    cfg, env = make()
+    obs = env.reset()
+    B, N = env.B, env.N
+    assert obs["own"].shape == (B, N, env.own_dim)
+    assert obs["cand"].shape == (B, N, N, env.cand_dim)
+    assert obs["node"].shape == (B, N, env.node_dim)
+    assert torch.allclose(env.G, torch.zeros(B))
+    assert torch.allclose(env.D, torch.zeros(B, N))
+
+
+def test_strip_placement():
+    cfg, env = make()
+    env.reset()
+    w = cfg.env.strip_width
+    assert (env.pos[:, :3, 0] <= w).all()
+    assert (env.pos[:, 3, 0] >= 1 - w).all()
+
+
+def test_copy_network_scores_and_difference_rewards():
+    cfg, env = make(wire_cost=0.0)
+    env.reset()
+    op, tgt, val = noop(env)
+    op[:, 0] = OP_SET_W   # input 0 -> output (index 3)
+    tgt[:, 0] = 3
+    val[:, 0] = 3.0
+    env.step(op, tgt, val)
+    expected = torch.tanh(torch.tensor(3.0))
+    assert torch.allclose(env.task_score, expected.expand(env.B), atol=1e-5)
+    assert (env.accuracy == 1).all()
+    # removing input 0 or the output destroys the function; removing others changes nothing
+    assert torch.allclose(env.D[:, 0], env.G, atol=1e-5)
+    assert torch.allclose(env.D[:, 3], env.G, atol=1e-5)
+    assert torch.allclose(env.D[:, 4:], torch.zeros(env.B, env.N - 4), atol=1e-6)
+
+
+def test_wiring_cost_uses_abs_weight_times_distance():
+    cfg, env = make(wire_cost=0.1)
+    env.reset()
+    op, tgt, val = noop(env)
+    op[:, 5] = OP_SET_W
+    tgt[:, 5] = 6
+    val[:, 5] = -2.0
+    env.step(op, tgt, val)
+    assert torch.allclose(env.cost, 0.1 * 2.0 * env.dist[:, 5, 6], atol=1e-6)
+    # D of agent 5 = minus its own wiring cost (it contributes nothing to the task)
+    assert torch.allclose(env.D[:, 5], -env.cost, atol=1e-6)
+
+
+def test_in_capacity_competition():
+    cfg, env = make(max_in=2)
+    env.reset()
+    op, tgt, val = noop(env)
+    op[:, 4:10] = OP_SET_W     # six hidden agents all target agent 20
+    tgt[:, 4:10] = 20
+    val[:, 4:10] = 1.0
+    env.step(op, tgt, val)
+    assert (env.E[:, :, 20].sum(1) == 2).all()
+    _, set_mask, _ = env.masks()
+    assert not set_mask[:, 11, 20].any()            # full: no new connection allowed
+    winners = env.E[:, 4:10, 20]
+    assert set_mask[:, 4:10, 20][winners].all()     # winners may still change their weight
+
+
+def test_out_budget_prune_and_bias():
+    cfg, env = make(max_out=2)
+    env.reset()
+    for target in (10, 11):
+        op, tgt, val = noop(env)
+        op[:, 5], tgt[:, 5], val[:, 5] = OP_SET_W, target, 1.0
+        env.step(op, tgt, val)
+    op_mask, set_mask, prune_mask = env.masks()
+    assert set_mask[:, 5].sum(1).eq(2).all()       # only existing connections remain settable
+    op, tgt, val = noop(env)
+    op[:, 5], tgt[:, 5] = OP_PRUNE, 10
+    op[:, 7], val[:, 7] = OP_SET_B, -1.5
+    env.step(op, tgt, val)
+    assert not env.E[:, 5, 10].any() and env.E[:, 5, 11].all()
+    assert torch.allclose(env.bias[:, 7], torch.full((env.B,), -1.5))
+
+
+def test_inputs_cannot_receive_or_set_bias():
+    cfg, env = make()
+    env.reset()
+    op_mask, set_mask, _ = env.masks()
+    assert not set_mask[:, :, :3].any()
+    assert not op_mask[:, :3, OP_SET_B].any()
+
+
+def test_cycles_are_allowed():
+    cfg, env = make(wire_cost=0.0)
+    env.reset()
+    op, tgt, val = noop(env)
+    op[:, 10], tgt[:, 10], val[:, 10] = OP_SET_W, 11, 1.0
+    op[:, 11], tgt[:, 11], val[:, 11] = OP_SET_W, 10, 1.0
+    op[:, 12], tgt[:, 12], val[:, 12] = OP_SET_W, 12, 1.0
+    env.step(op, tgt, val)
+    assert env.E[:, 10, 11].all() and env.E[:, 11, 10].all() and env.E[:, 12, 12].all()
+
+
+def test_parity_solution_exists():
+    """A hand-built network of tanh hyper-neurons computes 3-bit parity."""
+    cfg, env = make("parity3", B=1, wire_cost=0.0, max_in=4, max_out=4)
+    env.reset()
+    # hidden h_k fires if at least k inputs are on: sum_x + bias
+    # inputs are +-1, so sum in {-3,-1,1,3}; thresholds at -2, 0, 2
+    W, b = env.W, env.bias
+    for k, thr in zip((4, 5, 6), (-2.0, 0.0, 2.0)):
+        for i in range(3):
+            W[0, i, k] = 3.0
+            env.E[0, i, k] = True
+        b[0, k] = -3.0 * thr
+    # parity = h1 - h2 + h3 (odd count -> positive)
+    for k, s in zip((4, 5, 6), (3.0, -3.0, 3.0)):
+        W[0, k, 3] = s
+        env.E[0, k, 3] = True
+    b[0, 3] = 0.0
+    env._evaluate()
+    assert env.accuracy.item() == 1.0
+
+
+def test_model_act_and_evaluate_match():
+    cfg, env = make("parity3")
+    obs = env.reset()
+    model = ActorCritic(env.own_dim, env.cand_dim, env.node_dim, cfg.model)
+    op, tgt, u, logp, values = model.act(obs)
+    assert values.shape == (env.B, env.N, 2)
+    op_mask = obs["op_mask"]
+    assert op_mask.gather(-1, op[..., None]).all()
+    logp2, ent, _ = model.evaluate(obs, op, tgt, u)
+    assert torch.allclose(logp, logp2, atol=1e-4)
+    env.step(op, tgt, cfg.env.w_max * torch.tanh(u))

@@ -1,0 +1,120 @@
+"""Shared actor-critic network for all hyper-neurons.
+
+One network, used by every agent:
+  * trunk  : 2-layer MLP encoder of the agent's own (local) observation
+             (a GRU on top of it is planned: ModelConfig.use_gru)
+  * actor  : op head (set weight / set bias / prune / no-op),
+             candidate scorer (one score per possible target, plus the weight it would set),
+             bias head; continuous values are Gaussian, squashed by tanh to [-w_max, w_max]
+  * critic : centralized. Trunk features + an embedding of the global state
+             (a permutation-invariant encoder over all nodes and their connections).
+             Two value heads: V_G (global objective) and V_D (difference reward).
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+from torch.distributions import Categorical, Normal
+
+from .config import ModelConfig
+from .env import N_OPS, OP_PRUNE, OP_SET_B, OP_SET_W
+
+NEG = -1e9
+
+
+def mlp(i: int, h: int, o: int) -> nn.Sequential:
+    return nn.Sequential(nn.Linear(i, h), nn.ReLU(), nn.Linear(h, h), nn.ReLU(), nn.Linear(h, o))
+
+
+class ActorCritic(nn.Module):
+    def __init__(self, own_dim: int, cand_dim: int, node_dim: int, cfg: ModelConfig):
+        super().__init__()
+        if cfg.use_gru:
+            raise NotImplementedError("GRU trunk is planned for a later milestone")
+        H, C, Hg = cfg.enc_hidden, cfg.cand_hidden, cfg.global_hidden
+        self.trunk = nn.Sequential(nn.Linear(own_dim, H), nn.ReLU(), nn.Linear(H, H), nn.ReLU())
+
+        # candidate scorer: f(cand_ij) + g(h_i) -> [logit_set, logit_prune, weight_mean]
+        self.cand_in = nn.Linear(cand_dim, C)
+        self.cand_ctx = nn.Linear(H, C)
+        self.cand_out = nn.Sequential(nn.ReLU(), nn.Linear(C, C), nn.ReLU(), nn.Linear(C, 3))
+
+        self.op_head = nn.Sequential(nn.Linear(H + 2 * C, H), nn.ReLU(), nn.Linear(H, N_OPS))
+        self.bias_head = nn.Linear(H, 1)
+        self.log_std = nn.Parameter(torch.full((2,), cfg.init_log_std))  # [weight, bias]
+
+        # centralized critic
+        self.node_enc = nn.Sequential(nn.Linear(node_dim, Hg), nn.ReLU())
+        self.node_mix = nn.Sequential(nn.Linear(3 * Hg, Hg), nn.ReLU(), nn.Linear(Hg, Hg), nn.ReLU())
+        self.critic = nn.Sequential(nn.Linear(H + 2 * Hg + 2, H), nn.ReLU(), nn.Linear(H, 2))
+
+    # ------------------------------------------------------------------ parts
+    def _actor(self, obs: dict):
+        h = self.trunk(obs["own"])                                         # (B,N,H)
+        c = self.cand_in(obs["cand"]) + self.cand_ctx(h)[:, :, None, :]    # (B,N,N,C)
+        out = self.cand_out(c)                                             # (B,N,N,3)
+        pooled = torch.cat([torch.relu(c).mean(2), torch.relu(c).amax(2)], -1)
+        op_logits = self.op_head(torch.cat([h, pooled], -1))
+        return h, op_logits, out[..., 0], out[..., 1], out[..., 2], self.bias_head(h).squeeze(-1)
+
+    def values(self, obs: dict, h: torch.Tensor) -> torch.Tensor:
+        """(B,N,2): [V_G, V_D] per agent."""
+        e = self.node_enc(obs["node"])                                     # (B,N,Hg)
+        adj = obs["adj"]                                                   # (B,i,j) weight i->j
+        incoming = torch.bmm(adj.transpose(1, 2), e)                       # messages into j
+        outgoing = torch.bmm(adj, e)                                       # messages out of i
+        e = self.node_mix(torch.cat([e, incoming, outgoing], -1))
+        g = torch.cat([e.mean(1), e.amax(1), obs["glob"]], -1)             # (B, 2Hg+2)
+        B, N, _ = h.shape
+        return self.critic(torch.cat([h, g[:, None].expand(B, N, -1)], -1))
+
+    def _dists(self, obs: dict, op: torch.Tensor | None = None):
+        h, op_logits, set_l, prune_l, w_mean, b_mean = self._actor(obs)
+        op_dist = Categorical(logits=op_logits.masked_fill(~obs["op_mask"], NEG))
+        return h, op_dist, set_l, prune_l, w_mean, b_mean
+
+    @staticmethod
+    def _target_logits(op, set_l, prune_l, set_mask, prune_mask):
+        is_s = (op == OP_SET_W)[..., None]
+        is_p = (op == OP_PRUNE)[..., None]
+        logits = torch.where(is_p, prune_l, set_l)
+        mask = torch.where(is_s, set_mask, torch.where(is_p, prune_mask, torch.ones_like(set_mask)))
+        return logits.masked_fill(~mask, NEG)
+
+    def _value_dist(self, op, target, w_mean, b_mean):
+        wm = w_mean.gather(-1, target[..., None]).squeeze(-1)
+        mean = torch.where(op == OP_SET_W, wm, b_mean)
+        std = torch.where(op == OP_SET_W, self.log_std[0].exp(), self.log_std[1].exp())
+        return Normal(mean, std)
+
+    # ------------------------------------------------------------- interface
+    @torch.no_grad()
+    def act(self, obs: dict, deterministic: bool = False):
+        h, op_dist, set_l, prune_l, w_mean, b_mean = self._dists(obs)
+        op = op_dist.probs.argmax(-1) if deterministic else op_dist.sample()
+        tl = self._target_logits(op, set_l, prune_l, obs["set_mask"], obs["prune_mask"])
+        t_dist = Categorical(logits=tl)
+        target = tl.argmax(-1) if deterministic else t_dist.sample()
+        v_dist = self._value_dist(op, target, w_mean, b_mean)
+        u = v_dist.mean if deterministic else v_dist.sample()
+        logp = self._joint_logp(op, target, u, op_dist, t_dist, v_dist)
+        values = self.values(obs, h)
+        return op, target, u, logp, values
+
+    @staticmethod
+    def _joint_logp(op, target, u, op_dist, t_dist, v_dist):
+        uses_t = (op == OP_SET_W) | (op == OP_PRUNE)
+        uses_v = (op == OP_SET_W) | (op == OP_SET_B)
+        return op_dist.log_prob(op) + uses_t * t_dist.log_prob(target) + uses_v * v_dist.log_prob(u)
+
+    def evaluate(self, obs: dict, op, target, u):
+        """log-prob, entropy (B,N) and values (B,N,2) of stored actions."""
+        h, op_dist, set_l, prune_l, w_mean, b_mean = self._dists(obs)
+        tl = self._target_logits(op, set_l, prune_l, obs["set_mask"], obs["prune_mask"])
+        t_dist = Categorical(logits=tl)
+        v_dist = self._value_dist(op, target, w_mean, b_mean)
+        logp = self._joint_logp(op, target, u, op_dist, t_dist, v_dist)
+        uses_t = ((op == OP_SET_W) | (op == OP_PRUNE)).float()
+        uses_v = ((op == OP_SET_W) | (op == OP_SET_B)).float()
+        ent = op_dist.entropy() + uses_t * t_dist.entropy() + uses_v * v_dist.entropy()
+        return logp, ent, self.values(obs, h)

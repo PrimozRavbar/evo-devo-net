@@ -1,0 +1,72 @@
+"""Configuration for the hyper-neuron MAPPO system."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+
+import torch
+
+
+@dataclass
+class EnvConfig:
+    n_agents: int = 32
+    n_inputs: int = 3            # input agents (one per input bit)
+    n_outputs: int = 1           # output agents (v1 supports 1)
+    task: str = "parity3"        # copy | xor | majority3 | parity3
+    role_placement: str = "strips"  # strips | random
+    strip_width: float = 0.15
+
+    growth_steps: int = 16       # T: growth steps per episode
+    prop_steps: int = 10         # S: propagation steps when evaluating the network
+    max_out: int = 4             # outgoing connection budget per agent
+    max_in: int = 4              # incoming connection capacity per agent
+    w_max: float = 3.0           # |weight| and |bias| bound (tanh squashed)
+    wire_cost: float = 0.005     # c in  G = task_score - c * sum |w| * dist
+
+    alpha: float = 0.5           # r_i = alpha*G + (1-alpha)*D_i
+    dense_reward: bool = True    # potential-based: reward = change of G / D_i per step
+
+
+@dataclass
+class ModelConfig:
+    enc_hidden: int = 256        # 2-layer MLP encoder width
+    cand_hidden: int = 128       # per-candidate scorer width
+    global_hidden: int = 128     # critic's global-state encoder width
+    use_gru: bool = False        # recurrent trunk (planned, not in v1)
+    gru_hidden: int = 512
+    init_log_std: float = -0.5
+
+
+@dataclass
+class PPOConfig:
+    n_envs: int = 64             # parallel environments
+    iterations: int = 300
+    lr: float = 3e-4
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip: float = 0.2
+    epochs: int = 4
+    minibatches: int = 4
+    value_coef: float = 0.5
+    entropy_coef: float = 0.01
+    max_grad_norm: float = 0.5
+
+
+@dataclass
+class Config:
+    env: EnvConfig = field(default_factory=EnvConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+    ppo: PPOConfig = field(default_factory=PPOConfig)
+    seed: int = 0
+    force_cpu: bool = False      # stay on CPU even if CUDA is available
+    log_every: int = 10
+    out_dir: str = "runs/default"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def get_device(force_cpu: bool = False) -> torch.device:
+    """CPU by default; CUDA automatically when it is available (unless forced off)."""
+    if not force_cpu and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
