@@ -71,12 +71,14 @@ def plot_forage(env: HyperNeuronEnv, b: int = 0, ax=None, trials: int | None = N
     with torch.no_grad():
         W = getattr(env, "W_learned", env.W * env.E)[b : b + 1]
         bias = getattr(env, "bias_learned", env.bias)[b : b + 1]
-        start, food = task.start, task.food
-        task.start, task.food = start[b : b + 1], food[b : b + 1]
+        keep = {k: getattr(task, k) for k in ("start", "food", "heading") if hasattr(task, k)}
+        for k, v in keep.items():
+            setattr(task, k, v[b : b + 1])
         try:
             r = task.simulate(env, W, bias, record=True)
         finally:
-            task.start, task.food = start, food
+            for k, v in keep.items():
+                setattr(task, k, v)
     paths, foods = r["path"][0].cpu().numpy(), r["food"][0].cpu().numpy()
     n = len(paths) if trials is None else min(trials, len(paths))
     cols = int(np.ceil(np.sqrt(n))) if ax is None else 1
