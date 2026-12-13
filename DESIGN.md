@@ -53,8 +53,25 @@ The network runs for **S synchronous steps** (`prop_steps`, default 10):
 
 The output agent is read at step S. Cycles are fine because tanh keeps values bounded.
 
-**Tasks** are Boolean functions of the 3 input bits, all balanced: `copy` (bit 0), `xor` (bits 0, 1),
+Tasks live in `tasks.py` (a `Task` gives the number of input and output agents, how to run the
+network, the score, the lifetime-learning loss, and the per-agent correlation features).
+
+**Boolean tasks** are functions of the 3 input bits, all balanced: `copy` (bit 0), `xor` (bits 0, 1),
 `majority3` and `parity3`. Training starts with the easy ones.
+
+**`forage` (closed loop, the "animal").** The grown network is an animal's brain in the unit square.
+Food is a Gaussian concentration field c(p) = exp(−|p − food|²/2σ²) (σ = 0.25), re-drawn with the start
+position for each of 8 trials. 5 input agents sense c at the body centre and at 4 compass points
+(offset 0.08), clamped to 2c − 1. 9 output agents stand for E, NE, N, NW, W, SW, S, SE and stay.
+For 20 world steps: clamp the sensors, run the network for 2 steps (its state persists across world
+steps, so cycles can serve as memory), take softmax(β·outputs) (β = 5) as a soft move choice, and step
+0.05 along the expected direction. Score = mean food concentration over the trajectory minus the
+concentration at the start (so an animal that stands still scores 0). acc = the fraction of trials
+that end within 0.1 of the food. The soft choice keeps the whole trajectory differentiable, so
+lifetime learning and gradient features backprop through the closed loop. A hand-built
+chemotaxis network (east sensor minus west sensor drives the E and W outputs, the same for N and S) scores
+0.36 with 76% found, and 0.41 with 85% found after 30 learning steps. That's the reference the agents
+should reach.
 
 ## 4. Rewards: mixed cooperation and competition
 
@@ -79,7 +96,10 @@ There are two sources of competition, both aligned with G:
 
 - **Trunk:** a 2-layer MLP encoder (width 256) of the agent's own local observation: role,
   position, degrees, bias, time, current G and score, its own D_i, its activation pattern, and
-  the target pattern. A **GRU (512)** is planned on top of it (`use_gru`, a later milestone).
+  the target pattern. With `use_gru` (`--gru`) a **GRUCell (512)** sits on top of the encoder. Each
+agent's hidden state is carried through the 16 growth steps (stored in the rollout, so PPO
+re-evaluates every step with the hidden state it acted with; no BPTT through growth). Every later
+layer then reads the 512-dim state. Off by default.
 - **Actor heads:** the candidate scorer gives, for every j, [logit_set, logit_prune, weight mean].
   The op head uses the trunk plus mean- and max-pooled candidate features. The bias head gives
   the bias mean. A learned log-std is used for the weight and for the bias.
@@ -174,7 +194,7 @@ Each of these was added to fix a specific problem found in training. All are con
      raises the average score (0.40 → 0.52) but not the fraction solved.
 8. **Signaling** (xor, 8 agents, 4 seeds, `signal_dim=4`): 35% solved and G 0.52, against 40% and
    0.55 without it. No benefit on this task, which is probably too simple to need communication.
-9. **Migration** (branch `...-migration`; xor, 8 agents, cost 0.006, 1 seed): 64% solved and
+9. **Migration** (`--allow-move`; xor, 8 agents, cost 0.006, 1 seed): 64% solved and
    G 0.62, against 59% and 0.59 without movement. Agents use "move" in about 9% of actions, but
    wiring cost didn't fall (0.094 vs 0.091), so they don't yet use movement to shorten axons.
    Inconclusive.
@@ -183,10 +203,11 @@ Each of these was added to fix a specific problem found in training. All are con
 
 ```
 evo_devo_net/config.py   dataclass configs + device selection
-evo_devo_net/env.py      batched growth environment, network evaluation, G and D_i
+evo_devo_net/env.py      batched growth environment, G and D_i, lifetime learning, migration
+evo_devo_net/tasks.py    Boolean tasks and the foraging task
 evo_devo_net/model.py    shared actor-critic
 evo_devo_net/mappo.py    rollouts, GAE, PPO update, training loop
-evo_devo_net/viz.py      training curves, network drawing, truth table
+evo_devo_net/viz.py      training curves, network drawing, truth table, foraging paths
 evo_devo_net/curriculum.py   multi-stage training (e.g. 8 agents, then 32)
 train.py                 command-line training (writes runs/<name>/{config.json,log.csv,model.pt})
 notebooks/colab_demo.ipynb   run everything in Colab
@@ -198,12 +219,12 @@ tests/test_env.py        environment and model checks
 1. ✅ Environment, tests, MAPPO with a feedforward trunk.
 2. ✅ copy, xor and parity3 with 8 agents (with lifetime learning); ⏳ 32 agents: xor 41% and parity3 about 22% via 8 → 16 → 32.
 3. Experiments sweeping α (1, 0.5, 0): compare final G and network structure.
-4. GRU trunk.
+4. ✅ GRU trunk (`--gru`).
 5. Option 2: the agent *is* the neuron's transfer function at run time.
 6. Agents that change during the run: die, divide, specialize.
-7. **Migration:** a "move" operation (small 2D step) so agents can move closer to partners and cut
+7. ✅ **Migration** (`--allow-move`, now merged): a "move" operation (small 2D step) so agents can move closer to partners and cut
    wiring cost, guided by other agents' signals (like chemotaxis).
-8. **Sequential task, a foraging "animal".** The grown network controls an animal in a 2D world
+8. ✅ (task implemented, training in progress) **Sequential task, a foraging "animal".** The grown network controls an animal in a 2D world
    with food spread as a Gaussian concentration field. A small patch of input agents senses the
    local food concentration. The outputs are 8 movement directions plus "stay". The task reward
    is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,
