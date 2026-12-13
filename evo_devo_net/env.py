@@ -31,9 +31,9 @@ N_OPS = 4
 # roles
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 
-OWN_DIM_BASE = 3 + 2 + 4 + 3     # role, pos, (out_deg, in_deg, bias, t), (G, score, D_i)
-CAND_DIM_BASE = 3 + 3 + 4 + 3 + 1  # dxy+dist, role, conn i<->j, j degrees, is_self
-NODE_DIM_BASE = 3 + 2 + 3        # role, pos, (out_deg, in_deg, bias)
+OWN_DIM_BASE = 3 + 2 + 4 + 4     # role, pos, (out_deg, in_deg, bias, t), (G, score, D_i, corr)
+CAND_DIM_BASE = 3 + 3 + 4 + 3 + 2  # dxy+dist, role, conn i<->j, j degrees, is_self, corr_j
+NODE_DIM_BASE = 3 + 2 + 4        # role, pos, (out_deg, in_deg, bias, corr)
 
 
 def make_task(task: str, n_inputs: int, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -188,11 +188,12 @@ class HyperNeuronEnv:
         tfrac = torch.full((B, N), self.t / cfg.growth_steps, device=self.device)
         role = self.role_oh[None].expand(B, -1, -1)
         y = self.Y[None, None].expand(B, N, P)
+        corr = (self.acts * self.Y).mean(-1)                               # (B,N) agent's match to target
         own = torch.cat(
             [
                 role, self.pos,
                 torch.stack([out_deg, in_deg, bias, tfrac], -1),
-                torch.stack([self.G[:, None].expand(B, N), self.task_score[:, None].expand(B, N), self.D], -1),
+                torch.stack([self.G[:, None].expand(B, N), self.task_score[:, None].expand(B, N), self.D, corr], -1),
                 self.acts, y,
             ],
             dim=-1,
@@ -209,11 +210,12 @@ class HyperNeuronEnv:
                 out_deg[:, None, :, None].expand(B, N, N, 1),
                 full_in[:, None, :, None].expand(B, N, N, 1),
                 self.eye[None, ..., None].expand(B, N, N, 1).float(),
+                corr[:, None, :, None].expand(B, N, N, 1),
                 self.acts[:, None].expand(B, N, N, P),
             ],
             dim=-1,
         )
-        node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias], -1), self.acts], -1)
+        node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr], -1), self.acts], -1)
         op_mask, set_mask, prune_mask = self.masks()
         return {
             "own": own, "cand": cand, "node": node, "adj": Wn,
