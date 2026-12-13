@@ -32,6 +32,8 @@ def parse() -> Config:
     ap.add_argument("--signal-dim", type=int, default=cfg.model.signal_dim)
     ap.add_argument("--signal-rounds", type=int, default=cfg.model.signal_rounds)
     ap.add_argument("--n-markers", type=int, default=cfg.env.n_markers)
+    ap.add_argument("--learn-steps", type=int, default=cfg.env.learn_steps)
+    ap.add_argument("--learn-lr", type=float, default=cfg.env.learn_lr)
     ap.add_argument("--seed", type=int, default=cfg.seed)
     ap.add_argument("--force-cpu", action="store_true")
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = default)")
@@ -46,6 +48,7 @@ def parse() -> Config:
     cfg.ppo.entropy_coef = a.entropy_coef
     cfg.model.signal_dim, cfg.model.signal_rounds = a.signal_dim, a.signal_rounds
     cfg.env.n_markers = a.n_markers
+    cfg.env.learn_steps, cfg.env.learn_lr = a.learn_steps, a.learn_lr
     cfg.seed, cfg.force_cpu, cfg.log_every = a.seed, a.force_cpu, a.log_every
     cfg.out_dir = a.out_dir or f"runs/{a.task}_a{a.alpha}_s{a.seed}"
     if a.threads:

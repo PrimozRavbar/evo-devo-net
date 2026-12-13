@@ -164,3 +164,22 @@ def test_model_with_signalling():
     # signals are differentiable: agent i's loss reaches the signalling layers
     logp2.sum().backward()
     assert model.sig_out[0].weight.grad.abs().sum() > 0
+
+
+def test_lifetime_learning_improves_and_keeps_topology():
+    cfg, env = make("xor", B=2, wire_cost=0.0, learn_steps=0)
+    env.reset()
+    # xor topology with weak initial weights: inputs 0,1 -> hidden 4,5 -> output 3
+    for i in (0, 1):
+        for k in (4, 5):
+            env.W[:, i, k] = 0.5 if k == 4 else -0.4
+            env.E[:, i, k] = True
+    for k in (4, 5):
+        env.W[:, k, 3] = 0.3
+        env.E[:, k, 3] = True
+    env._evaluate()
+    before = env.task_score.clone()
+    env.cfg.learn_steps = 50
+    env._evaluate()
+    assert (env.task_score > before + 0.1).all()
+    assert ((env.W_learned != 0) == env.E).all()          # no axon created or removed by learning

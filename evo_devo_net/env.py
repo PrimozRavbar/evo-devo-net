@@ -139,6 +139,30 @@ class HyperNeuronEnv:
         x = torch.where(inp, clamp, x)
         return x
 
+    def learn(self, W: torch.Tensor, bias: torch.Tensor, alive: torch.Tensor | None = None):
+        """Lifetime learning: gradient descent on existing connections and biases only.
+
+        W (M,N,N) with zeros for absent connections; topology never changes here."""
+        cfg = self.cfg
+        if cfg.learn_steps <= 0:
+            return W, bias
+        conn = (W != 0).float()
+        bmask = (~self.is_input).float()[None]
+        if alive is not None:
+            bmask = bmask * alive
+        W, bias = W.detach(), bias.detach()
+        with torch.enable_grad():
+            for _ in range(cfg.learn_steps):
+                Wg = W.clone().requires_grad_(True)
+                bg = bias.clone().requires_grad_(True)
+                out = self.run_network(Wg, bg, alive)[..., self.out_idx]
+                loss = (out - self.Y).pow(2).mean(-1).sum()
+                gW, gb = torch.autograd.grad(loss, (Wg, bg))
+                W = (W - cfg.learn_lr * gW * conn).clamp(-cfg.w_max, cfg.w_max)
+                W = W + (W == 0).float() * conn * 1e-6   # a learned weight never vanishes the axon
+                bias = (bias - cfg.learn_lr * gb * bmask).clamp(-cfg.w_max, cfg.w_max)
+        return W, bias
+
     def score(self, out: torch.Tensor) -> torch.Tensor:
         """Smooth task score in [-1, 1]: mean_p y_p * out_p (0 for a constant output)."""
         return (out * self.Y).mean(-1)
@@ -154,6 +178,9 @@ class HyperNeuronEnv:
         Wa = Wm[:, None] * keep[None, :, :, None] * keep[None, :, None, :]  # (B,N+1,N,N)
         ba = self.bias[:, None] * keep[None]
         alive = keep[None].expand(B, -1, -1)
+        Wa, ba = self.learn(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N))
+        Wa, ba = Wa.reshape(B, N + 1, N, N), ba.reshape(B, N + 1, N)
+        self.W_learned, self.bias_learned = Wa[:, N], ba[:, N]
         x = self.run_network(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N))
         x = x.reshape(B, N + 1, self.P, N)
         score = self.score(x[..., self.out_idx])                           # (B,N+1)
@@ -170,8 +197,8 @@ class HyperNeuronEnv:
             # local error signal: how the task score would change with each weight (existing or
             # potential axon) and each bias, by backprop through the S propagation steps
             with torch.enable_grad():
-                Wg = Wm.detach().clone().requires_grad_(True)
-                bg = self.bias.detach().clone().requires_grad_(True)
+                Wg = self.W_learned.detach().clone().requires_grad_(True)
+                bg = self.bias_learned.detach().clone().requires_grad_(True)
                 xg = self.run_network(Wg, bg)
                 sc = self.score(xg[..., self.out_idx]).sum()
                 gW, gb = torch.autograd.grad(sc, (Wg, bg))

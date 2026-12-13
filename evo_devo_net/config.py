@@ -25,6 +25,9 @@ class EnvConfig:
     w_max: float = 3.0           # |weight| and |bias| bound (tanh squashed)
     wire_cost: float = 0.001     # c in  G = task_score - c * sum |w| * dist
 
+    learn_steps: int = 0         # >0: lifetime learning. The grown network's existing weights and biases
+                                 # get this many gradient steps before G is measured (Baldwin effect)
+    learn_lr: float = 0.5
     alpha: float = 0.5           # r_i = alpha*G + (1-alpha)*D_i
     dense_reward: bool = True    # potential-based: reward = change of G / D_i per step
 
