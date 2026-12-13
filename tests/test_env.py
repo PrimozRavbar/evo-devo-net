@@ -249,7 +249,10 @@ def test_forage_chemotaxis_finds_food_and_learning_helps():
     env._evaluate()
     base = env.task_score.mean()
     assert base > 0.25 and env.accuracy.mean() > 0.6
-    # removing the east sensor hurts: it has a positive difference reward
+    # with the (mirror-image, redundant) west sensor unwired, removing the east sensor hurts:
+    # it has a positive difference reward
+    env.E[:, 3], env.W[:, 3] = False, 0.0
+    env._evaluate()
     assert env.D[:, 1].mean() > 0.01
 
 

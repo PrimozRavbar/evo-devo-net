@@ -21,6 +21,9 @@ class EnvConfig:
     forage_step_size: float = 0.05
     forage_beta: float = 5.0     # softness of the move choice
     found_radius: float = 0.1
+    sensor_mode: str = "weber"   # weber: compass sensors report log-concentration differences
+                                 # to the centre (adapting receptors); absolute: 2c - 1
+    sensor_gain: float = 2.0     # weber: compass input = tanh(gain * (log c_k - log c_centre))
     role_placement: str = "strips"  # strips | random
     strip_width: float = 0.15
     grad_features: bool = True   # agents sense dScore/dw for their potential axons and dScore/db (error signal)

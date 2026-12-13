@@ -104,7 +104,9 @@ class ForageTask(Task):
     World: the unit square with food spread as a Gaussian concentration field
     c(p) = exp(-|p - food|^2 / (2 sigma^2)). Each trial puts the animal and the food at random places.
     Inputs: a small patch of sensors around the animal (centre + 4 compass points at distance r),
-    each clamped to 2*c - 1. Outputs: 9 agents = 8 directions + "stay". Every world step the
+    clamped to 2*c - 1 (sensor_mode "absolute"), or, by default ("weber"), the centre reports 2*c - 1
+    and each compass sensor adapts to it: tanh(gain * (log c_k - log c_centre)), a signal linear in
+    the direction to the food anywhere in the world. Outputs: 9 agents = 8 directions + "stay". Every world step the
     network runs net_steps propagation steps (its state carries over: cycles can act as memory),
     then the animal moves by step_size * sum_k softmax(beta * out)_k * dir_k (a soft, differentiable
     choice, so lifetime learning can backprop through the whole trajectory).
@@ -126,6 +128,8 @@ class ForageTask(Task):
         self.step_size = cfg.forage_step_size
         self.beta = cfg.forage_beta
         self.found_radius = cfg.found_radius
+        self.sensor_mode, self.sensor_gain = cfg.sensor_mode, cfg.sensor_gain
+        assert self.sensor_mode in ("weber", "absolute"), self.sensor_mode
         r = cfg.sensor_offset
         self.offsets = torch.tensor([[0, 0], [r, 0], [0, r], [-r, 0], [0, -r]], dtype=torch.float32, device=device)
         d = torch.tensor(self.DIRS, dtype=torch.float32, device=device)
@@ -137,8 +141,21 @@ class ForageTask(Task):
         r = torch.rand(4, B, self.P, 2, generator=gen, device=self.device)
         self.start, self.food, self.train_start, self.train_food = r
 
+    def log_conc(self, p, food):
+        return -(p - food).pow(2).sum(-1) / (2 * self.sigma ** 2)
+
     def conc(self, p, food):
-        return torch.exp(-(p - food).pow(2).sum(-1) / (2 * self.sigma ** 2))
+        return torch.exp(self.log_conc(p, food))
+
+    def sense(self, a, food):
+        """(M,P,5) sensor inputs at animal positions a (M,P,2)."""
+        p, f = a[:, :, None, :] + self.offsets, food[:, :, None, :]
+        if self.sensor_mode == "absolute":
+            return 2 * self.conc(p, f) - 1
+        lc = self.log_conc(p, f)                                           # (M,P,5)
+        centre = 2 * lc[..., :1].exp() - 1                                 # absolute level at the body
+        rel = torch.tanh(self.sensor_gain * (lc[..., 1:] - lc[..., :1]))   # adapted compass sensors
+        return torch.cat([centre, rel], -1)
 
     def simulate(self, env, W, bias, alive=None, rep=1, record=False, train=False):
         M, N = W.shape[0], env.N
@@ -153,9 +170,8 @@ class ForageTask(Task):
         out_sl = env.out_slice
         eaten, path = 0.0, [a]
         for _ in range(self.K):
-            sens = self.conc(a[:, :, None, :] + self.offsets, food[:, :, None, :])   # (M,P,5)
             clamp = torch.zeros_like(x)
-            clamp[:, :, : self.n_inputs] = (2 * sens - 1) * alive3[:, :, : self.n_inputs]
+            clamp[:, :, : self.n_inputs] = self.sense(a, food) * alive3[:, :, : self.n_inputs]
             x = propagate(env, x, W, bias, alive3, clamp, self.net_steps)
             probs = torch.softmax(self.beta * x[:, :, out_sl], dim=-1)    # (M,P,9)
             a = (a + self.step_size * probs @ self.dirs).clamp(0, 1)
