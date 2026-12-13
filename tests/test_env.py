@@ -150,3 +150,17 @@ def test_model_act_and_evaluate_match():
     logp2, ent, _ = model.evaluate(obs, op, tgt, u)
     assert torch.allclose(logp, logp2, atol=1e-4)
     env.step(op, tgt, cfg.env.w_max * torch.tanh(u))
+
+
+def test_model_with_signalling():
+    cfg, env = make("xor")
+    cfg.model.signal_dim = 4
+    cfg.model.signal_rounds = 2
+    obs = env.reset()
+    model = ActorCritic(env.own_dim, env.cand_dim, env.node_dim, cfg.model)
+    op, tgt, u, logp, values = model.act(obs)
+    logp2, ent, v2 = model.evaluate(obs, op, tgt, u)
+    assert torch.allclose(logp, logp2, atol=1e-4)
+    # signals are differentiable: agent i's loss reaches the signalling layers
+    logp2.sum().backward()
+    assert model.sig_out[0].weight.grad.abs().sum() > 0

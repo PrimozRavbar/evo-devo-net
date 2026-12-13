@@ -35,6 +35,8 @@ class ModelConfig:
     use_gru: bool = False        # recurrent trunk (planned, not in v1)
     gru_hidden: int = 512
     init_log_std: float = -0.5
+    signal_dim: int = 0          # >0: agents emit learned signals (differentiable, along axons + broadcast)
+    signal_rounds: int = 1       # rounds of signalling before acting
     mean_bound: float = 2.5      # |pre-tanh mean| bound, keeps both weight signs reachable
     log_std_range: tuple = (-1.5, 0.5)
 

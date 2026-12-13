@@ -29,6 +29,9 @@ def parse() -> Config:
     ap.add_argument("--role-placement", default=cfg.env.role_placement)
     ap.add_argument("--lr", type=float, default=cfg.ppo.lr)
     ap.add_argument("--entropy-coef", type=float, default=cfg.ppo.entropy_coef)
+    ap.add_argument("--signal-dim", type=int, default=cfg.model.signal_dim)
+    ap.add_argument("--signal-rounds", type=int, default=cfg.model.signal_rounds)
+    ap.add_argument("--n-markers", type=int, default=cfg.env.n_markers)
     ap.add_argument("--seed", type=int, default=cfg.seed)
     ap.add_argument("--force-cpu", action="store_true")
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = default)")
@@ -41,6 +44,8 @@ def parse() -> Config:
     cfg.env.wire_cost, cfg.env.n_agents, cfg.env.role_placement = a.wire_cost, a.n_agents, a.role_placement
     cfg.ppo.iterations, cfg.ppo.n_envs, cfg.ppo.lr = a.iterations, a.n_envs, a.lr
     cfg.ppo.entropy_coef = a.entropy_coef
+    cfg.model.signal_dim, cfg.model.signal_rounds = a.signal_dim, a.signal_rounds
+    cfg.env.n_markers = a.n_markers
     cfg.seed, cfg.force_cpu, cfg.log_every = a.seed, a.force_cpu, a.log_every
     cfg.out_dir = a.out_dir or f"runs/{a.task}_a{a.alpha}_s{a.seed}"
     if a.threads:

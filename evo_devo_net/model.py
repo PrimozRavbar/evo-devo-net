@@ -39,6 +39,17 @@ class ActorCritic(nn.Module):
         self.cand_ctx = nn.Linear(H, C)
         self.cand_out = nn.Sequential(nn.ReLU(), nn.Linear(C, C), nn.ReLU(), nn.Linear(C, 3))
 
+        # signalling: each agent emits a learned message; messages travel along axons (both
+        # directions) and as a broadcast mean, and candidates expose their message to scorers
+        self.signal_dim = cfg.signal_dim
+        if cfg.signal_dim:
+            Sd = cfg.signal_dim
+            self.sig_out = nn.ModuleList([nn.Linear(H, Sd) for _ in range(cfg.signal_rounds)])
+            self.sig_upd = nn.ModuleList([nn.Sequential(nn.Linear(H + 3 * Sd, H), nn.ReLU())
+                                          for _ in range(cfg.signal_rounds)])
+            self.sig_final = nn.Linear(H, Sd)
+            self.cand_sig = nn.Linear(Sd, C)
+
         self.op_head = nn.Sequential(nn.Linear(H + 2 * C, H), nn.ReLU(), nn.Linear(H, N_OPS))
         self.bias_head = nn.Linear(H, 1)
         self.log_std = nn.Parameter(torch.full((2,), cfg.init_log_std))  # [weight, bias]
@@ -53,7 +64,12 @@ class ActorCritic(nn.Module):
     # ------------------------------------------------------------------ parts
     def _actor(self, obs: dict):
         h = self.trunk(obs["own"])                                         # (B,N,H)
+        if self.signal_dim:
+            h = self._signal(h, obs["adj"])
         c = self.cand_in(obs["cand"]) + self.cand_ctx(h)[:, :, None, :]    # (B,N,N,C)
+        if self.signal_dim:
+            m = torch.tanh(self.sig_final(h))                              # (B,N,Sd) final signal
+            c = c + self.cand_sig(m)[:, None, :, :]                        # candidate j shows its signal
         out = self.cand_out(c)                                             # (B,N,N,3)
         pooled = torch.cat([torch.relu(c).mean(2), torch.relu(c).amax(2)], -1)
         op_logits = self.op_head(torch.cat([h, pooled], -1))
@@ -61,6 +77,17 @@ class ActorCritic(nn.Module):
         w_mean = mb * torch.tanh(out[..., 2] / mb)
         b_mean = mb * torch.tanh(self.bias_head(h).squeeze(-1) / mb)
         return h, op_logits, out[..., 0], out[..., 1], w_mean, b_mean
+
+    def _signal(self, h: torch.Tensor, adj: torch.Tensor) -> torch.Tensor:
+        """Rounds of message passing. adj[b,i,j] = weight of axon i->j (normalized)."""
+        a = adj.abs()
+        for out, upd in zip(self.sig_out, self.sig_upd):
+            m = torch.tanh(out(h))                                         # (B,N,Sd)
+            from_pre = torch.bmm(a.transpose(1, 2), m)                     # signals arriving along my inputs
+            from_post = torch.bmm(a, m)                                    # retrograde: from my targets
+            bcast = m.mean(1, keepdim=True).expand_as(m)                   # diffuse broadcast
+            h = h + upd(torch.cat([h, from_pre, from_post, bcast], -1))
+        return h
 
     def values(self, obs: dict, h: torch.Tensor) -> torch.Tensor:
         """(B,N,2): [V_G, V_D] per agent."""
