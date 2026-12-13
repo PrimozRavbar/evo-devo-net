@@ -24,7 +24,8 @@ def plot_network(env: HyperNeuronEnv, b: int = 0, ax=None, title: str | None = N
     if ax is None:
         _, ax = plt.subplots(figsize=(6, 6))
     pos = env.pos[b].cpu()
-    W = (env.W[b] * env.E[b]).cpu()
+    # weights after lifetime learning when it is on (equal to the grown weights otherwise)
+    W = (getattr(env, "W_learned", env.W)[b] * env.E[b]).cpu()
     D = env.D[b].cpu()
     w_max = env.cfg.w_max
     for i, j in torch.nonzero(env.E[b].cpu()).tolist():
