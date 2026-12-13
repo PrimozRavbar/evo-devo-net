@@ -1,0 +1,175 @@
+"""What the grown network has to do ("the final net's game").
+
+A task runs a batch of grown networks and returns a differentiable score, so the same
+code gives G, the D_i ablations, lifetime learning and the gradient features.
+
+    BooleanTask  : a Boolean function of the input bits (copy, xor, majority3, parity3)
+    ForageTask   : the network is the brain of an animal that has to find food (closed loop)
+
+Every evaluate() call gets M = B * rep networks (rep = N+1 for the ablations), stacked
+env-major, so per-environment data (e.g. food positions) is repeated with repeat_interleave.
+"""
+from __future__ import annotations
+
+import itertools
+import math
+
+import torch
+
+
+class Task:
+    n_inputs: int
+    n_outputs: int
+    P: int                      # length of each agent's activity pattern (observation feature)
+
+    def resample(self, B: int, gen: torch.Generator):
+        """New random trial conditions for each of the B environments (called at reset)."""
+
+    def evaluate(self, env, W, bias, alive=None, rep: int = 1) -> dict:
+        """-> {"score": (M,), "acts": (M,P,N), "acc": (M,)}; differentiable in W and bias."""
+        raise NotImplementedError
+
+    def learn_loss(self, env, W, bias, alive=None, rep: int = 1) -> torch.Tensor:
+        return -self.evaluate(env, W, bias, alive, rep)["score"].sum()
+
+    def features(self, env, acts):
+        """Per-agent (corr, rescorr) features (B,N) and the target pattern (P,)."""
+        z = torch.zeros(acts.shape[:2], device=acts.device)
+        return z, z, torch.zeros(self.P, device=acts.device)
+
+
+def propagate(env, x, W, bias, alive3, clamp, steps: int):
+    """Synchronous tanh updates with input agents clamped. x, clamp (M,P,N)."""
+    inp = env.is_input[None, None, :]
+    for _ in range(steps):
+        x = torch.where(inp, clamp, x)
+        x = torch.tanh(torch.bmm(x, W) + bias[:, None, :]) * alive3
+    return torch.where(inp, clamp, x)
+
+
+# ----------------------------------------------------------------------------- Boolean
+class BooleanTask(Task):
+    def __init__(self, name: str, cfg, device):
+        n = cfg.n_inputs
+        bits = torch.tensor(list(itertools.product([0, 1], repeat=n)), dtype=torch.float32)
+        if name == "copy":
+            y = bits[:, 0]
+        elif name == "xor":
+            y = (bits[:, 0] + bits[:, 1]) % 2
+        elif name == "majority3":
+            y = (bits[:, :3].sum(1) >= 2).float()
+        elif name == "parity3":
+            y = bits[:, :3].sum(1) % 2
+        else:
+            raise ValueError(f"unknown task {name}")
+        self.X = (2 * bits - 1).to(device)
+        self.Y = (2 * y - 1).to(device)
+        self.n_inputs, self.n_outputs, self.P = n, 1, self.X.shape[0]
+        self.steps = cfg.prop_steps
+
+    def run(self, env, W, bias, alive=None):
+        M, N = W.shape[0], env.N
+        if alive is None:
+            alive = torch.ones(M, N, device=W.device)
+        x = torch.zeros(M, self.P, N, device=W.device)
+        clamp = torch.zeros_like(x)
+        clamp[:, :, : self.n_inputs] = self.X[None] * alive[:, None, : self.n_inputs]
+        return propagate(env, x, W, bias, alive[:, None, :], clamp, self.steps)
+
+    def evaluate(self, env, W, bias, alive=None, rep=1):
+        x = self.run(env, W, bias, alive)
+        out = x[..., env.out_idx]
+        return {"score": (out * self.Y).mean(-1),          # in [-1, 1], 0 for a constant output
+                "acts": x,
+                "acc": ((out > 0) == (self.Y > 0)).float().mean(-1)}
+
+    def learn_loss(self, env, W, bias, alive=None, rep=1):
+        out = self.run(env, W, bias, alive)[..., env.out_idx]
+        return (out - self.Y).pow(2).mean(-1).sum()
+
+    def features(self, env, acts):
+        corr = (acts * self.Y).mean(-1)                                    # match to the target
+        # cascade-correlation style: does my centered activity match the remaining error?
+        resid = self.Y - acts[:, env.out_idx]
+        centered = acts - acts.mean(-1, keepdim=True)
+        rescorr = (centered * resid[:, None, :]).mean(-1)
+        return corr, rescorr, self.Y
+
+
+# ----------------------------------------------------------------------------- Foraging
+class ForageTask(Task):
+    """The grown network is an animal's brain.
+
+    World: the unit square with food spread as a Gaussian concentration field
+    c(p) = exp(-|p - food|^2 / (2 sigma^2)). Each trial puts the animal and the food at random places.
+    Inputs: a small patch of sensors around the animal (centre + 4 compass points at distance r),
+    each clamped to 2*c - 1. Outputs: 9 agents = 8 directions + "stay". Every world step the
+    network runs net_steps propagation steps (its state carries over: cycles can act as memory),
+    then the animal moves by step_size * sum_k softmax(beta * out)_k * dir_k (a soft, differentiable
+    choice, so lifetime learning can backprop through the whole trajectory).
+    Food eaten per step = c(animal position). Score = mean food eaten per step minus the food at the
+    start position, so standing still scores 0. A trial counts as "found" if the animal ends within
+    found_radius of the food.
+    """
+
+    DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
+
+    def __init__(self, cfg, device):
+        self.n_inputs, self.n_outputs = 5, 9
+        self.P = cfg.forage_trials
+        self.K = cfg.forage_steps
+        self.net_steps = cfg.forage_net_steps
+        self.sigma = cfg.food_sigma
+        self.step_size = cfg.forage_step_size
+        self.beta = cfg.forage_beta
+        self.found_radius = cfg.found_radius
+        r = cfg.sensor_offset
+        self.offsets = torch.tensor([[0, 0], [r, 0], [0, r], [-r, 0], [0, -r]], dtype=torch.float32, device=device)
+        d = torch.tensor(self.DIRS, dtype=torch.float32, device=device)
+        self.dirs = d / d.norm(dim=-1, keepdim=True).clamp(min=1)          # unit steps, stay = 0
+        self.device = device
+
+    def resample(self, B, gen):
+        self.start = torch.rand(B, self.P, 2, generator=gen, device=self.device)
+        self.food = torch.rand(B, self.P, 2, generator=gen, device=self.device)
+
+    def conc(self, p, food):
+        return torch.exp(-(p - food).pow(2).sum(-1) / (2 * self.sigma ** 2))
+
+    def simulate(self, env, W, bias, alive=None, rep=1, record=False):
+        M, N = W.shape[0], env.N
+        if alive is None:
+            alive = torch.ones(M, N, device=W.device)
+        alive3 = alive[:, None, :]
+        food = self.food.repeat_interleave(rep, 0)                         # (M,P,2)
+        a = self.start.repeat_interleave(rep, 0)
+        c0 = self.conc(a, food)
+        x = torch.zeros(M, self.P, N, device=W.device)
+        out_sl = env.out_slice
+        eaten, path = 0.0, [a]
+        for _ in range(self.K):
+            sens = self.conc(a[:, :, None, :] + self.offsets, food[:, :, None, :])   # (M,P,5)
+            clamp = torch.zeros_like(x)
+            clamp[:, :, : self.n_inputs] = (2 * sens - 1) * alive3[:, :, : self.n_inputs]
+            x = propagate(env, x, W, bias, alive3, clamp, self.net_steps)
+            probs = torch.softmax(self.beta * x[:, :, out_sl], dim=-1)    # (M,P,9)
+            a = (a + self.step_size * probs @ self.dirs).clamp(0, 1)
+            eaten = eaten + self.conc(a, food)
+            if record:
+                path.append(a)
+        score = (eaten / self.K - c0).mean(-1)
+        found = ((a - food).norm(dim=-1) < self.found_radius).float().mean(-1)
+        res = {"score": score, "acts": x, "acc": found}
+        if record:
+            res["path"] = torch.stack(path, 2)                             # (M,P,K+1,2)
+            res["food"] = food
+        return res
+
+    def evaluate(self, env, W, bias, alive=None, rep=1):
+        return self.simulate(env, W, bias, alive, rep)
+
+
+def make_task(cfg, device) -> Task:
+    if cfg.task == "forage":
+        return ForageTask(cfg, device)
+    return BooleanTask(cfg.task, cfg, device)

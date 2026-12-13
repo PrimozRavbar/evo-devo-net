@@ -224,3 +224,33 @@ def test_sparse_D_pays_exact_D_at_the_end():
     assert torch.allclose(results[True][1], results[False][1], atol=1e-5)   # same exact final D_i
     assert torch.allclose(results[False][0], results[False][1], atol=1e-5)  # sparse: telescopes too
     assert torch.allclose(results[True][0], results[True][1], atol=1e-5)    # dense: telescopes
+
+
+def _chemotaxis(env, w=3.0):
+    """Hand-built forager: each compass sensor excites its direction and inhibits the opposite."""
+    o = env.out_idx  # outputs: E, NE, N, NW, W, SW, S, SE, stay; sensors: centre, E, N, W, S
+    for s, (pos, neg) in {1: (0, 4), 2: (2, 6), 3: (4, 0), 4: (6, 2)}.items():
+        env.W[:, s, o + pos], env.E[:, s, o + pos] = w, True
+        env.W[:, s, o + neg], env.E[:, s, o + neg] = -w, True
+
+
+def test_forage_roles_and_empty_network_stands_still():
+    cfg, env = make("forage", B=8, n_agents=16)
+    env.reset()
+    assert cfg.env.n_inputs == 5 and cfg.env.n_outputs == 9
+    assert env.is_input.sum() == 5 and (env.role == 2).sum() == 9
+    assert torch.allclose(env.G, torch.zeros(env.B), atol=1e-6)   # standing still scores 0
+
+
+def test_forage_chemotaxis_finds_food_and_learning_helps():
+    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0)
+    env.reset(layout_seed=0)
+    _chemotaxis(env)
+    env._evaluate()
+    base = env.task_score.mean()
+    assert base > 0.25 and env.accuracy.mean() > 0.6
+    # removing the east sensor hurts: it has a positive difference reward
+    assert env.D[:, 1].mean() > 0.01
+    env.cfg.learn_steps = 20
+    env._evaluate()
+    assert env.task_score.mean() > base

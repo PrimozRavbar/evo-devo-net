@@ -11,7 +11,16 @@ class EnvConfig:
     n_agents: int = 32
     n_inputs: int = 3            # input agents (one per input bit)
     n_outputs: int = 1           # output agents (v1 supports 1)
-    task: str = "parity3"        # copy | xor | majority3 | parity3
+    task: str = "parity3"        # copy | xor | majority3 | parity3 | forage
+    # forage (n_inputs=5 sensors and n_outputs=9 moves are set automatically)
+    forage_trials: int = 8       # trials (animal start, food position) per environment
+    forage_steps: int = 20       # world steps per trial
+    forage_net_steps: int = 2    # network propagation steps per world step
+    food_sigma: float = 0.25     # width of the Gaussian food field
+    sensor_offset: float = 0.08  # distance of the 4 compass sensors from the animal
+    forage_step_size: float = 0.05
+    forage_beta: float = 5.0     # softness of the move choice
+    found_radius: float = 0.1
     role_placement: str = "strips"  # strips | random
     strip_width: float = 0.15
     grad_features: bool = True   # agents sense dScore/dw for their potential axons and dScore/db (error signal)

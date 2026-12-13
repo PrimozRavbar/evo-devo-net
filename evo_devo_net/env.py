@@ -12,17 +12,17 @@ Positions are re-drawn every episode.
 Connections: W[b, i, j] is the weight of the axon i -> j, E[b, i, j] says whether it exists.
 Any topology is allowed, cycles and self-loops included.
 
-The grown network computes, for S synchronous steps,
+The grown network computes synchronous updates
     x_j <- tanh(sum_i W_ij x_i + bias_j)
-with input agents clamped to the input bits (+-1). The output is read at step S.
+with input agents clamped to the task's inputs. What it has to compute (a Boolean function or
+steering an animal to food) is defined by the task, see tasks.py.
 """
 from __future__ import annotations
-
-import itertools
 
 import torch
 
 from .config import EnvConfig
+from .tasks import make_task
 
 # operations
 OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_MOVE = 0, 1, 2, 3, 4
@@ -36,25 +36,11 @@ CAND_DIM_BASE = 3 + 3 + 4 + 3 + 3  # dxy+dist, role, conn i<->j, j degrees, is_s
 NODE_DIM_BASE = 3 + 2 + 5        # role, pos, (out_deg, in_deg, bias, corr, rescorr)
 
 
-def make_task(task: str, n_inputs: int, device) -> tuple[torch.Tensor, torch.Tensor]:
-    """All input patterns X (P, n_inputs) in {-1,+1} and targets Y (P,) in {-1,+1}."""
-    bits = torch.tensor(list(itertools.product([0, 1], repeat=n_inputs)), dtype=torch.float32)
-    if task == "copy":
-        y = bits[:, 0]
-    elif task == "xor":
-        y = (bits[:, 0] + bits[:, 1]) % 2
-    elif task == "majority3":
-        y = (bits[:, :3].sum(1) >= 2).float()
-    elif task == "parity3":
-        y = bits[:, :3].sum(1) % 2
-    else:
-        raise ValueError(f"unknown task {task}")
-    return (2 * bits - 1).to(device), (2 * y - 1).to(device)
-
-
 class HyperNeuronEnv:
     def __init__(self, cfg: EnvConfig, n_envs: int, device: torch.device, seed: int = 0):
-        assert cfg.n_outputs == 1, "v1 supports a single output agent"
+        self.task = make_task(cfg, device)
+        cfg.n_inputs, cfg.n_outputs = self.task.n_inputs, self.task.n_outputs
+        assert cfg.n_agents >= cfg.n_inputs + cfg.n_outputs, "not enough agents for the task's roles"
         self.cfg = cfg
         self.B = n_envs
         self.N = cfg.n_agents
@@ -62,8 +48,7 @@ class HyperNeuronEnv:
         self.gen = torch.Generator(device=device)
         self.gen.manual_seed(seed)
 
-        self.X, self.Y = make_task(cfg.task, cfg.n_inputs, device)
-        self.P = self.X.shape[0]
+        self.P = self.task.P
         M = cfg.n_markers
         gf = int(cfg.grad_features)
         self.own_dim = OWN_DIM_BASE + 2 * self.P + M + gf
@@ -76,7 +61,8 @@ class HyperNeuronEnv:
         self.role = role                                   # (N,)
         self.role_oh = torch.nn.functional.one_hot(role, 3).float()
         self.is_input = role == ROLE_IN
-        self.out_idx = cfg.n_inputs                        # index of the output agent
+        self.out_idx = cfg.n_inputs                        # index of the (first) output agent
+        self.out_slice = slice(cfg.n_inputs, cfg.n_inputs + cfg.n_outputs)
         self.eye = torch.eye(self.N, dtype=torch.bool, device=device)
         # keep[k, i] = agent i is kept in ablation k (k = N means nothing removed)
         keep = torch.ones(self.N + 1, self.N, device=device)
@@ -114,6 +100,7 @@ class HyperNeuronEnv:
         self.bias = torch.zeros(B, N, device=self.device)
         self.t = 0
         self.phiD = torch.zeros(B, N, device=self.device)                  # potential for sparse-D rewards
+        self.task.resample(B, g)                                           # trial conditions
         self._evaluate()
         return self.observe()
 
@@ -123,27 +110,11 @@ class HyperNeuronEnv:
         self.dist = diff.norm(dim=-1)                                      # (B,N,N)
 
     # -------------------------------------------------------------- evaluation
-    def run_network(self, W: torch.Tensor, bias: torch.Tensor, alive: torch.Tensor | None = None):
-        """Run networks. W (M,N,N), bias (M,N), alive (M,N) or None.
+    def run(self, W, bias, alive=None, rep: int = 1) -> dict:
+        """Evaluate M = B*rep networks on the task: {"score", "acts", "acc"}."""
+        return self.task.evaluate(self, W, bias, alive, rep)
 
-        Returns activations after S steps, (M, P, N)."""
-        M = W.shape[0]
-        S = self.cfg.prop_steps
-        n_in = self.cfg.n_inputs
-        if alive is None:
-            alive = torch.ones(M, self.N, device=W.device)
-        x = torch.zeros(M, self.P, self.N, device=W.device)
-        clamp = torch.zeros(M, self.P, self.N, device=W.device)
-        clamp[:, :, :n_in] = self.X[None] * alive[:, None, :n_in]
-        inp = self.is_input[None, None, :]
-        alive3 = alive[:, None, :]
-        for _ in range(S):
-            x = torch.where(inp, clamp, x)
-            x = torch.tanh(torch.bmm(x, W) + bias[:, None, :]) * alive3
-        x = torch.where(inp, clamp, x)
-        return x
-
-    def learn(self, W: torch.Tensor, bias: torch.Tensor, alive: torch.Tensor | None = None):
+    def learn(self, W: torch.Tensor, bias: torch.Tensor, alive: torch.Tensor | None = None, rep: int = 1):
         """Lifetime learning: gradient descent on existing connections and biases only.
 
         W (M,N,N) with zeros for absent connections; topology never changes here."""
@@ -159,17 +130,12 @@ class HyperNeuronEnv:
             for _ in range(cfg.learn_steps):
                 Wg = W.clone().requires_grad_(True)
                 bg = bias.clone().requires_grad_(True)
-                out = self.run_network(Wg, bg, alive)[..., self.out_idx]
-                loss = (out - self.Y).pow(2).mean(-1).sum()
+                loss = self.task.learn_loss(self, Wg, bg, alive, rep)
                 gW, gb = torch.autograd.grad(loss, (Wg, bg))
                 W = (W - cfg.learn_lr * gW * conn).clamp(-cfg.w_max, cfg.w_max)
                 W = W + (W == 0).float() * conn * 1e-6   # a learned weight never vanishes the axon
                 bias = (bias - cfg.learn_lr * gb * bmask).clamp(-cfg.w_max, cfg.w_max)
         return W, bias
-
-    def score(self, out: torch.Tensor) -> torch.Tensor:
-        """Smooth task score in [-1, 1]: mean_p y_p * out_p (0 for a constant output)."""
-        return (out * self.Y).mean(-1)
 
     def own_cost(self) -> torch.Tensor:
         """(B,N) wiring cost of each agent's incoming and outgoing axons (grown weights)."""
@@ -192,12 +158,13 @@ class HyperNeuronEnv:
         Wa = Wm[:, None] * keep[None, :, :, None] * keep[None, :, None, :]  # (B,N+1,N,N)
         ba = self.bias[:, None] * keep[None]
         alive = keep[None].expand(B, -1, -1)
-        Wa, ba = self.learn(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N))
+        Wa, ba = self.learn(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N), rep=N + 1)
         Wa, ba = Wa.reshape(B, N + 1, N, N), ba.reshape(B, N + 1, N)
         self.W_learned, self.bias_learned = Wa[:, N], ba[:, N]
-        x = self.run_network(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N))
-        x = x.reshape(B, N + 1, self.P, N)
-        score = self.score(x[..., self.out_idx])                           # (B,N+1)
+        with torch.no_grad():
+            r = self.run(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N), rep=N + 1)
+        x = r["acts"].reshape(B, N + 1, self.P, N)
+        score = r["score"].reshape(B, N + 1)                               # (B,N+1)
         cost = self.wiring_cost(Wa, self.dist[:, None])                    # (B,N+1)
         G_all = score - cost
         self.G = G_all[:, N]                                               # (B,)
@@ -205,8 +172,7 @@ class HyperNeuronEnv:
         self.cost = cost[:, N]
         self.D = self.G[:, None] - G_all[:, :N]                            # (B,N)
         self.acts = x[:, N].transpose(1, 2)                                # (B,N,P)
-        out = x[:, N, :, self.out_idx]
-        self.accuracy = ((out > 0) == (self.Y > 0)).float().mean(-1)
+        self.accuracy = r["acc"].reshape(B, N + 1)[:, N]
         if self.cfg.grad_features:
             self._grad_features()
 
@@ -216,8 +182,7 @@ class HyperNeuronEnv:
         with torch.enable_grad():
             Wg = self.W_learned.detach().clone().requires_grad_(True)
             bg = self.bias_learned.detach().clone().requires_grad_(True)
-            xg = self.run_network(Wg, bg)
-            sc = self.score(xg[..., self.out_idx]).sum()
+            sc = self.run(Wg, bg)["score"].sum()
             gW, gb = torch.autograd.grad(sc, (Wg, bg))
         k = self.cfg.grad_scale
         self.gW, self.gb = torch.tanh(k * gW), torch.tanh(k * gb)
@@ -227,21 +192,21 @@ class HyperNeuronEnv:
         # full network with lifetime learning -> G, activations, accuracy
         Wl, bl = self.learn(Wm, self.bias)
         self.W_learned, self.bias_learned = Wl, bl
-        x = self.run_network(Wl, bl)                                       # (B,P,N)
-        out = x[..., self.out_idx]
-        self.task_score = self.score(out)
+        with torch.no_grad():
+            r = self.run(Wl, bl)
+        self.task_score = r["score"]
         self.cost = self.wiring_cost(Wl, self.dist)
         self.G = self.task_score - self.cost
-        self.acts = x.transpose(1, 2)
-        self.accuracy = ((out > 0) == (self.Y > 0)).float().mean(-1)
+        self.acts = r["acts"].transpose(1, 2)
+        self.accuracy = r["acc"]
         # D_i estimate: ablations of the grown (not learned) network
         keep = self.keep
         Wa = Wm[:, None] * keep[None, :, :, None] * keep[None, :, None, :]
         ba = self.bias[:, None] * keep[None]
         alive = keep[None].expand(B, -1, -1)
-        xa = self.run_network(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N))
-        xa = xa.reshape(B, N + 1, self.P, N)
-        G_all = self.score(xa[..., self.out_idx]) - self.wiring_cost(Wa, self.dist[:, None])
+        with torch.no_grad():
+            ra = self.run(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N), rep=N + 1)
+        G_all = ra["score"].reshape(B, N + 1) - self.wiring_cost(Wa, self.dist[:, None])
         self.D = G_all[:, N:N + 1] - G_all[:, :N]
         if self.cfg.grad_features:
             self._grad_features()
@@ -274,12 +239,8 @@ class HyperNeuronEnv:
         bias = self.bias / cfg.w_max
         tfrac = torch.full((B, N), self.t / cfg.growth_steps, device=self.device)
         role = self.role_oh[None].expand(B, -1, -1)
-        y = self.Y[None, None].expand(B, N, P)
-        corr = (self.acts * self.Y).mean(-1)                               # (B,N) agent's match to target
-        # cascade-correlation style: does my (centered) activity match the network's remaining error?
-        resid = self.Y - self.acts[:, self.out_idx]                        # (B,P)
-        centered = self.acts - self.acts.mean(-1, keepdim=True)
-        rescorr = (centered * resid[:, None, :]).mean(-1)                  # (B,N)
+        corr, rescorr, target = self.task.features(self, self.acts)        # (B,N), (B,N), (P,)
+        y = target[None, None].expand(B, N, P)
         own = torch.cat(
             [
                 role, self.pos,

@@ -54,10 +54,50 @@ def plot_network(env: HyperNeuronEnv, b: int = 0, ax=None, title: str | None = N
 
 def truth_table(env: HyperNeuronEnv, b: int = 0) -> str:
     out = env.acts[b, env.out_idx].cpu()
-    X, Y = env.X.cpu(), env.Y.cpu()
+    X, Y = env.task.X.cpu(), env.task.Y.cpu()
     lines = ["inputs   target   output"]
     for p in range(env.P):
         bits = " ".join(str(int(v > 0)) for v in X[p])
         ok = "ok" if (out[p] > 0) == (Y[p] > 0) else "WRONG"
         lines.append(f"{bits}     {int(Y[p] > 0)}     {out[p]:+.3f}  {ok}")
     return "\n".join(lines)
+
+
+def plot_forage(env: HyperNeuronEnv, b: int = 0, ax=None, trials: int | None = None):
+    """Foraging trials of environment b with its learned weights: food field, start and path per trial."""
+    import numpy as np
+
+    task = env.task
+    with torch.no_grad():
+        W = getattr(env, "W_learned", env.W * env.E)[b : b + 1]
+        bias = getattr(env, "bias_learned", env.bias)[b : b + 1]
+        start, food = task.start, task.food
+        task.start, task.food = start[b : b + 1], food[b : b + 1]
+        try:
+            r = task.simulate(env, W, bias, record=True)
+        finally:
+            task.start, task.food = start, food
+    paths, foods = r["path"][0].cpu().numpy(), r["food"][0].cpu().numpy()
+    n = len(paths) if trials is None else min(trials, len(paths))
+    cols = int(np.ceil(np.sqrt(n))) if ax is None else 1
+    if ax is None:
+        fig, axes = plt.subplots(int(np.ceil(n / cols)), cols, figsize=(3 * cols, 3 * int(np.ceil(n / cols))))
+        axes = np.atleast_1d(axes).ravel()
+    else:
+        axes = [ax] * n
+    g = np.linspace(0, 1, 60)
+    gx, gy = np.meshgrid(g, g)
+    for k in range(n):
+        a = axes[k]
+        f = foods[k]
+        c = np.exp(-((gx - f[0]) ** 2 + (gy - f[1]) ** 2) / (2 * task.sigma ** 2))
+        a.imshow(c, origin="lower", extent=(0, 1, 0, 1), cmap="Greens", alpha=0.6)
+        p = paths[k]
+        a.plot(p[:, 0], p[:, 1], "-", color="tab:purple", lw=1.5)
+        a.scatter(p[0, 0], p[0, 1], c="tab:blue", s=25, zorder=3)
+        a.scatter(p[-1, 0], p[-1, 1], c="tab:red", s=25, zorder=3)
+        a.scatter(f[0], f[1], marker="*", c="gold", edgecolors="k", s=120, zorder=4)
+        a.set_xlim(0, 1); a.set_ylim(0, 1); a.set_xticks([]); a.set_yticks([])
+    for a in list(axes)[n:]:
+        a.axis("off")
+    return axes
