@@ -14,6 +14,8 @@ class EnvConfig:
     task: str = "parity3"        # copy | xor | majority3 | parity3
     role_placement: str = "strips"  # strips | random
     strip_width: float = 0.15
+    grad_features: bool = True   # agents sense dScore/dw for their potential axons and dScore/db (error signal)
+    grad_scale: float = 5.0      # feature = tanh(grad_scale * gradient)
     n_markers: int = 4           # random identity features per agent, re-drawn each episode (symmetry breaking)
 
     growth_steps: int = 16       # T: growth steps per episode

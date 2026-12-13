@@ -65,8 +65,9 @@ class HyperNeuronEnv:
         self.X, self.Y = make_task(cfg.task, cfg.n_inputs, device)
         self.P = self.X.shape[0]
         M = cfg.n_markers
-        self.own_dim = OWN_DIM_BASE + 2 * self.P + M
-        self.cand_dim = CAND_DIM_BASE + self.P + M
+        gf = int(cfg.grad_features)
+        self.own_dim = OWN_DIM_BASE + 2 * self.P + M + gf
+        self.cand_dim = CAND_DIM_BASE + self.P + M + gf
         self.node_dim = NODE_DIM_BASE + self.P + M
 
         role = torch.full((self.N,), ROLE_HID, dtype=torch.long, device=device)
@@ -165,6 +166,17 @@ class HyperNeuronEnv:
         self.acts = x[:, N].transpose(1, 2)                                # (B,N,P)
         out = x[:, N, :, self.out_idx]
         self.accuracy = ((out > 0) == (self.Y > 0)).float().mean(-1)
+        if self.cfg.grad_features:
+            # local error signal: how the task score would change with each weight (existing or
+            # potential axon) and each bias, by backprop through the S propagation steps
+            with torch.enable_grad():
+                Wg = Wm.detach().clone().requires_grad_(True)
+                bg = self.bias.detach().clone().requires_grad_(True)
+                xg = self.run_network(Wg, bg)
+                sc = self.score(xg[..., self.out_idx]).sum()
+                gW, gb = torch.autograd.grad(sc, (Wg, bg))
+            k = self.cfg.grad_scale
+            self.gW, self.gb = torch.tanh(k * gW), torch.tanh(k * gb)
 
     # ---------------------------------------------------------- observations
     def masks(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -205,7 +217,7 @@ class HyperNeuronEnv:
                 torch.stack([out_deg, in_deg, bias, tfrac], -1),
                 torch.stack([self.G[:, None].expand(B, N), self.task_score[:, None].expand(B, N), self.D, corr, rescorr], -1),
                 self.acts, y, self.markers,
-            ],
+            ] + ([self.gb[..., None]] if cfg.grad_features else []),
             dim=-1,
         )
         Wn = self.W * self.E / cfg.w_max
@@ -224,7 +236,7 @@ class HyperNeuronEnv:
                 rescorr[:, None, :, None].expand(B, N, N, 1),
                 self.acts[:, None].expand(B, N, N, P),
                 self.markers[:, None].expand(B, N, N, cfg.n_markers),
-            ],
+            ] + ([self.gW[..., None]] if cfg.grad_features else []),
             dim=-1,
         )
         node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr, rescorr], -1), self.acts, self.markers], -1)
