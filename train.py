@@ -34,6 +34,7 @@ def parse() -> Config:
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = default)")
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--init-from", default=None, help="model.pt to start from (works across agent counts)")
     a = ap.parse_args()
     cfg.env.task, cfg.env.alpha = a.task, a.alpha
     cfg.env.growth_steps, cfg.env.prop_steps = a.growth_steps, a.prop_steps
@@ -44,6 +45,7 @@ def parse() -> Config:
     cfg.out_dir = a.out_dir or f"runs/{a.task}_a{a.alpha}_s{a.seed}"
     if a.threads:
         torch.set_num_threads(a.threads)
+    cfg.init_from = a.init_from
     return cfg
 
 
@@ -57,6 +59,9 @@ def main():
     print(f"device={device}  out={cfg.out_dir}")
 
     algo = MAPPO(cfg, device)
+    if cfg.init_from:
+        algo.model.load_state_dict(torch.load(cfg.init_from, map_location=device)["model"])
+        print("loaded", cfg.init_from)
     log_path = os.path.join(cfg.out_dir, "log.csv")
     fields = None
     f = open(log_path, "w", newline="")

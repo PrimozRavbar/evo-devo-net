@@ -60,6 +60,7 @@ class Config:
     force_cpu: bool = False      # stay on CPU even if CUDA is available
     log_every: int = 10
     out_dir: str = "runs/default"
+    init_from: str | None = None  # checkpoint to start from
 
     def to_dict(self) -> dict:
         return asdict(self)
