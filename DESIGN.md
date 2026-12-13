@@ -167,6 +167,11 @@ Each of these was added to fix a specific problem found in training. All are con
    `agent_subsample=8`, about 2.5 s/iteration with 16 agents and 7 s with 32):
    - xor: 45–53% solved with 16 agents after 150 iterations, then **41% with 32 agents**
      (mean of the last 10 iterations), against 16% for a direct 8 → 32 jump.
+   - parity3: 45% solved with 16 agents. Going to 32 agents needs a **lower learning rate**:
+     about 3% at lr 1e-3 (the policy drifts and entropy rises), **20–25% at 3e-4**, and 15–19% at
+     1e-4 (with steady pruning, 106 → 80 connections).
+   - Lifetime learning isn't the limit for parity with 32 agents: 60 instead of 20 learning steps
+     raises the average score (0.40 → 0.52) but not the fraction solved.
 8. **Signaling** (xor, 8 agents, 4 seeds, `signal_dim=4`): 35% solved and G 0.52, against 40% and
    0.55 without it. No benefit on this task, which is probably too simple to need communication.
 9. **Migration** (branch `...-migration`; xor, 8 agents, cost 0.006, 1 seed): 64% solved and
@@ -191,7 +196,7 @@ tests/test_env.py        environment and model checks
 ## 10. Milestones
 
 1. ✅ Environment, tests, MAPPO with a feedforward trunk.
-2. ✅ copy, xor and parity3 with 8 agents (with lifetime learning); ⏳ 32 agents: xor 41% via 8 → 16 → 32, parity3 still poor.
+2. ✅ copy, xor and parity3 with 8 agents (with lifetime learning); ⏳ 32 agents: xor 41% and parity3 about 22% via 8 → 16 → 32.
 3. Experiments sweeping α (1, 0.5, 0): compare final G and network structure.
 4. GRU trunk.
 5. Option 2: the agent *is* the neuron's transfer function at run time.
