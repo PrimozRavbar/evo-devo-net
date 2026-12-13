@@ -241,8 +241,30 @@ Each of these was added to fix a specific problem found in training. All are con
     sensor→motor axon is mostly a constant bias (the sensors read ≈ −1 away from food), and every
     run collapsed to an empty network. With adapting (Weber) compass sensors, one correct axon is
     worth 0.11, and the learning runs held 25 connections and reached 0.07 (11% found) by iteration 100. Local
-    sensing (the default now, at the user's request) is harder again. Runs: tonic vs 2 phasic sensors vs
-    phasic + GRU.
+    sensing (the default now, at the user's request) is harder again; see 13.
+13. **The agents grew a run-and-tumble forager (local sensing, 2 phasic sensors, no wiring cost).**
+    16 agents, α = 0.5, lr 1e-3, `--sparse-D --agent-subsample 8`, w_max 10, 20 learning steps at lr 0.5,
+    450 iterations. The run sits near 0 for ~250 iterations, then takes off as the policy turns sparse
+    (no-op share 0.8, 4–7 connections): G 0.20, 38% of trials end at the food (the logged values are
+    held-out trials). The trained policy is `checkpoints/forage_phasic16.pt`. Re-evaluated on 64
+    fresh layouts (sampled actions): score 0.20 ± 0.02, found 34%.
+    - **What it grows:** a phasic sensor (nodes 3, 4) → strong positive axons (w ≈ 7–10) onto the
+      forward, forward-left and forward-right outputs. When the concentration rises, the animal runs
+      straight. When it falls, the forward votes drop and the move spreads over left, back and right:
+      it turns. This is bacterial chemotaxis (klinokinesis), and the paths curve around and into the food
+      (`docs/forage_paths.png`).
+    - **Ablations:** without the phasic sensors, the score is 0.00. Without the tonic sensors, it is 0.20
+      (unchanged). The animal infers the gradient only from how its readings change as it moves.
+    - **Innate rather than learned:** with lifetime learning switched off, the grown network still scores 0.18
+      of 0.20.
+    - **Variance between seeds:** a second seed reached 0.08–0.10 (15% found) by iteration 450, with the same motif
+      still forming. A tonic-only run (the animal must compare readings itself with a hidden
+      memory agent) stayed at 0 for 320 iterations and was stopped.
+    - **Wiring cost:** at cost 0.0006, runs pruned to 2–5 connections before finding the motif and stalled
+      near 0.05. At cost 0, the runs keep enough connections to explore, and the policy prunes them anyway once
+      the motif is found.
+    - **Deterministic play** (argmax op) is mostly no-op and grows almost nothing. Evaluate by sampling,
+      as in training.
 
 ## 9. Files
 
@@ -269,7 +291,7 @@ tests/test_env.py        environment and model checks
 6. Agents that change during the run: die, divide, specialize.
 7. ✅ **Migration** (`--allow-move`, now merged): a "move" operation (small 2D step) so agents can move closer to partners and cut
    wiring cost, guided by other agents' signals (like chemotaxis).
-8. ✅ (task implemented, training in progress) **Sequential task, a foraging "animal".** The grown network controls an animal in a 2D world
+8. ✅ **Sequential task, a foraging "animal"**, learned with 2 phasic sensors (finding 13); tonic-only is still open. The grown network controls an animal in a 2D world
    with food spread as a Gaussian concentration field. A small patch of input agents senses the
    local food concentration. The outputs are 8 movement directions plus "stay". The task reward
    is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,

@@ -102,6 +102,20 @@ class Config:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Config":
+        """Inverse of to_dict (e.g. a checkpoint's "config"); unknown keys are ignored."""
+        cfg = cls()
+        for k, v in d.items():
+            sub = getattr(cfg, k, None)
+            if isinstance(v, dict) and sub is not None:
+                for kk, vv in v.items():
+                    if hasattr(sub, kk):
+                        setattr(sub, kk, tuple(vv) if isinstance(vv, list) else vv)
+            elif hasattr(cfg, k):
+                setattr(cfg, k, v)
+        return cfg
+
 
 def get_device(use_cuda: bool = False) -> torch.device:
     """Always CPU unless use_cuda=True is asked for explicitly (and CUDA is available)."""

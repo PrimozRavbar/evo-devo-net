@@ -41,10 +41,18 @@ python train.py --task xor --n-agents 32 --learn-steps 20 --wire-cost 0.002 --al
 Foraging with 16 agents (needs at least 5 + 9 = 14 agents):
 
 ```bash
-python train.py --task forage --n-agents 16 --w-max 10 --learn-steps 20 --learn-lr 0.5 --wire-cost 0.0006 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 500
+python train.py --task forage --n-agents 16 --local-phasic 2 --w-max 10 --learn-steps 20 --learn-lr 0.5 --wire-cost 0 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 450
 ```
 
-Options: `--local-phasic 2` (2 of the 5 sensors adapt and report change), `--gru` (MLP encoder → GRU(512)), `--signal-dim 8` (learned signaling between agents),
+With these settings, the agents grow a run-and-tumble forager: a phasic sensor (2 of the 5 patch sensors report
+the *change* in concentration as the animal moves) excites the forward moves. The animal keeps going while
+food increases and turns when it decreases. After 450 iterations (~3 h on one CPU thread): score 0.20, 38% of
+trials end at the food, with 4–7 connections. The trained policy is `checkpoints/forage_phasic16.pt`,
+and the notebook loads it by default.
+
+![paths of the grown forager](docs/forage_paths.png)
+
+Options: `--local-phasic 0` (all tonic: the animal must remember the last reading itself; not learned yet), `--gru` (MLP encoder → GRU(512)), `--signal-dim 8` (learned signaling between agents),
 `--allow-move` (agents migrate, chemotaxis toward partners).
 
 Each run writes `config.json`, `log.csv` and `model.pt` to its output folder. It always runs on

@@ -330,3 +330,11 @@ def test_gru_trunk_carries_memory_and_trains():
     assert batch["hx"][0].abs().sum() == 0 and batch["hx"][1].abs().sum() > 0
     algo.update(batch)
     algo.play()
+
+
+def test_config_round_trip():
+    from evo_devo_net import Config
+    cfg = Config()
+    cfg.env.task, cfg.env.local_phasic, cfg.model.use_gru, cfg.ppo.lr = "forage", 2, True, 1e-3
+    back = Config.from_dict(cfg.to_dict())
+    assert back == cfg
