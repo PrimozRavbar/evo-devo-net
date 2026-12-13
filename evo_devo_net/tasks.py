@@ -31,7 +31,8 @@ class Task:
         raise NotImplementedError
 
     def learn_loss(self, env, W, bias, alive=None, rep: int = 1) -> torch.Tensor:
-        return -self.evaluate(env, W, bias, alive, rep)["score"].sum()
+        """(M,) loss per network, minimized by lifetime learning."""
+        return -self.evaluate(env, W, bias, alive, rep)["score"]
 
     def features(self, env, acts):
         """Per-agent (corr, rescorr) features (B,N) and the target pattern (P,)."""
@@ -86,7 +87,7 @@ class BooleanTask(Task):
 
     def learn_loss(self, env, W, bias, alive=None, rep=1):
         out = self.run(env, W, bias, alive)[..., env.out_idx]
-        return (out - self.Y).pow(2).mean(-1).sum()
+        return (out - self.Y).pow(2).mean(-1)
 
     def features(self, env, acts):
         corr = (acts * self.Y).mean(-1)                                    # match to the target
@@ -129,8 +130,12 @@ class ForageTask(Task):
         self.beta = cfg.forage_beta
         self.found_radius = cfg.found_radius
         self.sensor_mode, self.sensor_gain = cfg.sensor_mode, cfg.sensor_gain
-        assert self.sensor_mode in ("weber", "absolute"), self.sensor_mode
-        r = cfg.sensor_offset
+        self.n_phasic = cfg.local_phasic if cfg.sensor_mode == "local" else 0
+        assert 0 <= self.n_phasic <= 5
+        assert self.sensor_mode in ("local", "weber", "absolute"), self.sensor_mode
+        self.ego = cfg.motor_frame == "ego"
+        assert cfg.motor_frame in ("ego", "world"), cfg.motor_frame
+        r = cfg.local_patch if self.sensor_mode == "local" else cfg.sensor_offset
         self.offsets = torch.tensor([[0, 0], [r, 0], [0, r], [-r, 0], [0, -r]], dtype=torch.float32, device=device)
         d = torch.tensor(self.DIRS, dtype=torch.float32, device=device)
         self.dirs = d / d.norm(dim=-1, keepdim=True).clamp(min=1)          # unit steps, stay = 0
@@ -140,6 +145,8 @@ class ForageTask(Task):
         # test trials (score, observations) and separate experience trials (lifetime learning only)
         r = torch.rand(4, B, self.P, 2, generator=gen, device=self.device)
         self.start, self.food, self.train_start, self.train_food = r
+        h = 2 * math.pi * torch.rand(2, B, self.P, generator=gen, device=self.device)
+        self.heading, self.train_heading = h                               # initial headings (ego frame)
 
     def log_conc(self, p, food):
         return -(p - food).pow(2).sum(-1) / (2 * self.sigma ** 2)
@@ -147,34 +154,55 @@ class ForageTask(Task):
     def conc(self, p, food):
         return torch.exp(self.log_conc(p, food))
 
-    def sense(self, a, food):
-        """(M,P,5) sensor inputs at animal positions a (M,P,2)."""
+    def sense(self, a, food, prev=None):
+        """(M,P,5) sensor inputs at animal positions a (M,P,2), and the state for the next call.
+
+        local: tonic sensors report the level, tanh(1 + log c / 3); the last n_phasic sensors
+        of the patch adapt and report the change since the previous step, tanh(gain * d log c)."""
         p, f = a[:, :, None, :] + self.offsets, food[:, :, None, :]
         if self.sensor_mode == "absolute":
-            return 2 * self.conc(p, f) - 1
+            return 2 * self.conc(p, f) - 1, None
+        if self.sensor_mode == "local":
+            lc = self.log_conc(p, f)                                       # (M,P,5)
+            s = torch.tanh(1 + lc / 3)
+            if self.n_phasic:
+                k = self.n_phasic
+                d = torch.zeros_like(lc[..., -k:]) if prev is None else lc[..., -k:] - prev[..., -k:]
+                s = torch.cat([s[..., :-k], torch.tanh(self.sensor_gain * d)], -1)
+            return s, lc
         lc = self.log_conc(p, f)                                           # (M,P,5)
         centre = 2 * lc[..., :1].exp() - 1                                 # absolute level at the body
         rel = torch.tanh(self.sensor_gain * (lc[..., 1:] - lc[..., :1]))   # adapted compass sensors
-        return torch.cat([centre, rel], -1)
+        return torch.cat([centre, rel], -1), None
 
     def simulate(self, env, W, bias, alive=None, rep=1, record=False, train=False):
         M, N = W.shape[0], env.N
         if alive is None:
             alive = torch.ones(M, N, device=W.device)
         alive3 = alive[:, None, :]
-        food, start = (self.train_food, self.train_start) if train else (self.food, self.start)
+        food, start, head = ((self.train_food, self.train_start, self.train_heading) if train
+                             else (self.food, self.start, self.heading))
         food = food.repeat_interleave(rep, 0)                              # (M,P,2)
         a = start.repeat_interleave(rep, 0)
+        th = head.repeat_interleave(rep, 0)                                # (M,P)
         c0 = self.conc(a, food)
         x = torch.zeros(M, self.P, N, device=W.device)
         out_sl = env.out_slice
-        eaten, path = 0.0, [a]
+        eaten, path, sstate = 0.0, [a], None
         for _ in range(self.K):
             clamp = torch.zeros_like(x)
-            clamp[:, :, : self.n_inputs] = self.sense(a, food) * alive3[:, :, : self.n_inputs]
+            s, sstate = self.sense(a, food, sstate)
+            clamp[:, :, : self.n_inputs] = s * alive3[:, :, : self.n_inputs]
             x = propagate(env, x, W, bias, alive3, clamp, self.net_steps)
             probs = torch.softmax(self.beta * x[:, :, out_sl], dim=-1)    # (M,P,9)
-            a = (a + self.step_size * probs @ self.dirs).clamp(0, 1)
+            v = self.step_size * probs @ self.dirs                         # (M,P,2)
+            if self.ego:
+                # moves are relative to the heading; the heading follows the actual movement
+                cos, sin = th.cos(), th.sin()
+                v = torch.stack([cos * v[..., 0] - sin * v[..., 1], sin * v[..., 0] + cos * v[..., 1]], -1)
+                speed = v.norm(dim=-1)
+                th = torch.where(speed > 1e-4, torch.atan2(v[..., 1], v[..., 0] + 1e-12), th)
+            a = (a + v).clamp(0, 1)
             eaten = eaten + self.conc(a, food)
             if record:
                 path.append(a)
@@ -191,7 +219,7 @@ class ForageTask(Task):
 
     def learn_loss(self, env, W, bias, alive=None, rep=1):
         # learn from experience trials, never from the trials that are scored
-        return -self.simulate(env, W, bias, alive, rep, train=True)["score"].sum()
+        return -self.simulate(env, W, bias, alive, rep, train=True)["score"]
 
 
 def make_task(cfg, device) -> Task:

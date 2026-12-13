@@ -14,15 +14,23 @@ class EnvConfig:
     task: str = "parity3"        # copy | xor | majority3 | parity3 | forage
     # forage (n_inputs=5 sensors and n_outputs=9 moves are set automatically)
     forage_trials: int = 8       # trials (animal start, food position) per environment
-    forage_steps: int = 20       # world steps per trial
-    forage_net_steps: int = 2    # network propagation steps per world step
+    forage_steps: int = 30       # world steps per trial
+    forage_net_steps: int = 1    # network propagation steps per world step (1: hidden agents hold
+                                 # the previous step's signals, so the net can compare over time)
     food_sigma: float = 0.25     # width of the Gaussian food field
     sensor_offset: float = 0.08  # distance of the 4 compass sensors from the animal
     forage_step_size: float = 0.05
     forage_beta: float = 5.0     # softness of the move choice
     found_radius: float = 0.1
-    sensor_mode: str = "weber"   # weber: compass sensors report log-concentration differences
-                                 # to the centre (adapting receptors); absolute: 2c - 1
+    sensor_mode: str = "local"   # local: 5 sensors in a tiny patch (local_patch) at the body, each
+                                 # tanh(1 + log c / 3); direction must be inferred from movement.
+                                 # weber: compass sensors at sensor_offset report log-concentration
+                                 # differences to the centre; absolute: 2c - 1 at sensor_offset
+    local_patch: float = 0.003   # local: spacing of the sensor patch
+    local_phasic: int = 0        # local: how many of the 5 patch sensors adapt (report the change in
+                                 # log c since the last step, tanh(sensor_gain * d log c)); 0 = all tonic
+    motor_frame: str = "ego"     # ego: the 8 directions are relative to the animal's heading
+                                 # (forward, forward-left, left, ..., back, ...); world: compass
     sensor_gain: float = 2.0     # weber: compass input = tanh(gain * (log c_k - log c_centre))
     role_placement: str = "strips"  # strips | random
     strip_width: float = 0.15

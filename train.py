@@ -34,6 +34,12 @@ def parse() -> Config:
     ap.add_argument("--n-markers", type=int, default=cfg.env.n_markers)
     ap.add_argument("--learn-steps", type=int, default=cfg.env.learn_steps)
     ap.add_argument("--learn-lr", type=float, default=cfg.env.learn_lr)
+    ap.add_argument("--w-max", type=float, default=cfg.env.w_max, help="largest |weight| and |bias|")
+    ap.add_argument("--sensor-mode", default=cfg.env.sensor_mode, help="forage: local | weber | absolute")
+    ap.add_argument("--local-phasic", type=int, default=cfg.env.local_phasic,
+                    help="forage, local sensors: how many of the 5 adapt (report change)")
+    ap.add_argument("--motor-frame", default=cfg.env.motor_frame, help="forage: ego | world")
+    ap.add_argument("--forage-steps", type=int, default=cfg.env.forage_steps)
     ap.add_argument("--allow-move", action="store_true")
     ap.add_argument("--move-step", type=float, default=cfg.env.move_step)
     ap.add_argument("--sparse-D", action="store_true", help="exact learned D_i only at episode end (faster)")
@@ -54,6 +60,8 @@ def parse() -> Config:
     cfg.model.signal_dim, cfg.model.signal_rounds = a.signal_dim, a.signal_rounds
     cfg.env.n_markers = a.n_markers
     cfg.env.learn_steps, cfg.env.learn_lr = a.learn_steps, a.learn_lr
+    cfg.env.w_max, cfg.env.sensor_mode, cfg.env.local_phasic = a.w_max, a.sensor_mode, a.local_phasic
+    cfg.env.motor_frame, cfg.env.forage_steps = a.motor_frame, a.forage_steps
     cfg.env.allow_move, cfg.env.move_step = a.allow_move, a.move_step
     cfg.env.dense_D = not a.sparse_D
     cfg.ppo.agent_subsample = a.agent_subsample

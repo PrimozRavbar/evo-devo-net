@@ -127,16 +127,29 @@ class HyperNeuronEnv:
         if alive is not None:
             bmask = bmask * alive
         W, bias = W.detach(), bias.detach()
+        # each network keeps the best weights it has seen on its own experience (the learning loss),
+        # so a step that overshoots never makes it worse
+        best_W, best_b, best_loss = W, bias, None
         with torch.enable_grad():
-            for _ in range(cfg.learn_steps):
+            for i in range(cfg.learn_steps + 1):
                 Wg = W.clone().requires_grad_(True)
                 bg = bias.clone().requires_grad_(True)
-                loss = self.task.learn_loss(self, Wg, bg, alive, rep)
-                gW, gb = torch.autograd.grad(loss, (Wg, bg))
+                loss = self.task.learn_loss(self, Wg, bg, alive, rep)          # (M,)
+                lo = loss.detach()
+                if best_loss is None:
+                    best_loss = lo
+                else:
+                    better = lo < best_loss
+                    best_W = torch.where(better[:, None, None], W, best_W)
+                    best_b = torch.where(better[:, None], bias, best_b)
+                    best_loss = torch.minimum(lo, best_loss)
+                if i == cfg.learn_steps:
+                    break
+                gW, gb = torch.autograd.grad(loss.sum(), (Wg, bg))
                 W = (W - cfg.learn_lr * gW * conn).clamp(-cfg.w_max, cfg.w_max)
                 W = W + (W == 0).float() * conn * 1e-6   # a learned weight never vanishes the axon
                 bias = (bias - cfg.learn_lr * gb * bmask).clamp(-cfg.w_max, cfg.w_max)
-        return W, bias
+        return best_W, best_b
 
     def own_cost(self) -> torch.Tensor:
         """(B,N) wiring cost of each agent's incoming and outgoing axons (grown weights)."""

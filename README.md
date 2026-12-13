@@ -12,8 +12,9 @@ Over 16 growth steps every agent can create or re-weight an axon to another agen
 bias, prune an axon, or do nothing. Budgets on outgoing and incoming connections make agents
 compete for targets. The grown network (cycles allowed) is then tested on a task: either a Boolean
 function of 3 input bits, or **foraging**, where the network is the brain of an animal that has to
-find food in a Gaussian concentration field (5 sensor agents, 9 motor agents for 8 directions plus
-stay, score = food eaten). With **lifetime learning** turned on, its weights are fine-tuned by a few gradient steps
+find food in a Gaussian concentration field. Its 5 sensor agents form a tiny local patch, so it has to infer
+the gradient from its own movement. 9 motor agents stand for 8 directions relative to its heading plus
+stay, and the score is food eaten. With **lifetime learning** turned on, its weights are fine-tuned by a few gradient steps
 before scoring.
 
 See **[DESIGN.md](DESIGN.md)** for the full design, everything added during tuning, and findings so far.
@@ -40,10 +41,10 @@ python train.py --task xor --n-agents 32 --learn-steps 20 --wire-cost 0.002 --al
 Foraging with 16 agents (needs at least 5 + 9 = 14 agents):
 
 ```bash
-python train.py --task forage --n-agents 16 --learn-steps 20 --learn-lr 2.0 --wire-cost 0.002 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 300
+python train.py --task forage --n-agents 16 --w-max 10 --learn-steps 20 --learn-lr 0.5 --wire-cost 0.0006 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 500
 ```
 
-Options: `--gru` (MLP encoder → GRU(512)), `--signal-dim 8` (learned signaling between agents),
+Options: `--local-phasic 2` (2 of the 5 sensors adapt and report change), `--gru` (MLP encoder → GRU(512)), `--signal-dim 8` (learned signaling between agents),
 `--allow-move` (agents migrate, chemotaxis toward partners).
 
 Each run writes `config.json`, `log.csv` and `model.pt` to its output folder. It always runs on

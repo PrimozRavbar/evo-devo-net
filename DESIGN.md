@@ -60,18 +60,42 @@ network, the score, the lifetime-learning loss, and the per-agent correlation fe
 `majority3` and `parity3`. Training starts with the easy ones.
 
 **`forage` (closed loop, the "animal").** The grown network is an animal's brain in the unit square.
-Food is a Gaussian concentration field c(p) = exp(−|p − food|²/2σ²) (σ = 0.25), re-drawn with the start
-position for each of 8 trials. 5 input agents sense c at the body centre and at 4 compass points
-(offset 0.08), clamped to 2c − 1. 9 output agents stand for E, NE, N, NW, W, SW, S, SE and stay.
-For 20 world steps: clamp the sensors, run the network for 2 steps (its state persists across world
-steps, so cycles can serve as memory), take softmax(β·outputs) (β = 5) as a soft move choice, and step
-0.05 along the expected direction. Score = mean food concentration over the trajectory minus the
-concentration at the start (so an animal that stands still scores 0). acc = the fraction of trials
-that end within 0.1 of the food. The soft choice keeps the whole trajectory differentiable, so
-lifetime learning and gradient features backprop through the closed loop. A hand-built
-chemotaxis network (east sensor minus west sensor drives the E and W outputs, the same for N and S) scores
-0.36 with 76% found, and 0.41 with 85% found after 30 learning steps. That's the reference the agents
-should reach.
+Food is a Gaussian concentration field c(p) = exp(−|p − food|²/2σ²) (σ = 0.25). Each of 8 trials draws
+a new food position, start position and heading.
+
+- **Sensors (default `sensor_mode="local"`):** 5 input agents form a tiny patch at the body
+  (spacing 0.003), each reporting the level tanh(1 + log c / 3). The patch is too small to sense
+  direction: one move (0.05) changes a reading about 15× more than it varies across the patch.
+  **The animal has to infer the gradient from its own movement,** by comparing readings over time.
+  With `local_phasic=K`, the last K patch sensors adapt like real chemoreceptors: they report
+  the change since the last step, tanh(2·Δlog c).
+- **Moves (default `motor_frame="ego"`):** 9 output agents stand for 8 directions *relative to
+  the heading* (forward, forward-left, left, back-left, back, back-right, right, forward-right)
+  plus stay. The heading follows the actual movement. With world-frame moves, "keep going while
+  food increases" would need a remembered compass heading. With body-relative moves, it is a forward bias.
+- **Loop:** for 30 world steps, clamp the sensors, run the network for **1** step (its state persists
+  across world steps, so a hidden agent holds the previous reading), take softmax(β·outputs) (β = 5) as a soft
+  move choice, and step 0.05 along the expected direction.
+- **Score:** mean food concentration over the trajectory minus the concentration at the start (an
+  animal that stands still scores 0). acc = the fraction of trials that end within 0.1 of the food.
+  The soft choice keeps the trajectory differentiable, so lifetime learning and gradient features
+  backprop through the closed loop.
+
+Hand-built references (held-out trials):
+
+| Network | Score | Found |
+|---|---|---|
+| stand still / empty | 0 | 2% |
+| straight line (forward bias) | −0.05 | 2% |
+| tonic, time comparison: hidden h ← s (w 1); turn-left ← −10·s + 12.5·h; forward bias 1 | 0.17–0.19 | 6% |
+| phasic sensor → turn left (w −5), forward bias 1 | 0.03 | 1% |
+| the same + 20 learning steps (lr 0.5) | 0.26 | 45% |
+
+The tonic circuit is a knife edge: it subtracts two nearly equal signals with gain 10, so
+weight changes of 0.2 break it. That's why lifetime learning used to destroy it (0.20 → 0) and why
+it needs `w_max` ≈ 10. The older compass sensors (`sensor_mode="weber"` or `"absolute"`, offset 0.08,
+`motor_frame="world"`) are still available. There, hand-built chemotaxis scores 0.43 (weber) / 0.37
+(absolute).
 
 ## 4. Rewards: mixed cooperation and competition
 
@@ -209,6 +233,16 @@ Each of these was added to fix a specific problem found in training. All are con
     sensor→motor wiring improves from −0.01 to +0.09 (20 learning steps, lr 2) and +0.13 (40 steps) on held-out trials,
     so learning generalizes. Learning that is too weak (10 steps, lr 0.5) gives only +0.03, which is not enough
     to make wiring worth its cost. Training runs use 20 steps at lr 2.
+11. **Lifetime learning keeps the best weights.** Gradient steps through 30 closed-loop world steps
+    can overshoot badly on sharp landscapes: 5 steps at lr 0.1 took the tonic forager from 0.20 to
+    0.00 on its own experience trials. Each network now keeps the best weights it saw on its experience
+    trials (this costs one extra forward pass), so learning never makes it worse there.
+12. **Sensing design decides learnability** (compass sensors, before the switch to local sensing). With 2c − 1 sensors, one
+    sensor→motor axon is mostly a constant bias (the sensors read ≈ −1 away from food), and every
+    run collapsed to an empty network. With adapting (Weber) compass sensors, one correct axon is
+    worth 0.11, and the learning runs held 25 connections and reached 0.07 (11% found) by iteration 100. Local
+    sensing (the default now, at the user's request) is harder again. Runs: tonic vs 2 phasic sensors vs
+    phasic + GRU.
 
 ## 9. Files
 

@@ -243,7 +243,7 @@ def test_forage_roles_and_empty_network_stands_still():
 
 
 def test_forage_chemotaxis_finds_food_and_learning_helps():
-    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0)
+    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0, sensor_mode="weber", motor_frame="world")
     env.reset(layout_seed=0)
     _chemotaxis(env)
     env._evaluate()
@@ -258,7 +258,7 @@ def test_forage_chemotaxis_finds_food_and_learning_helps():
 
 def test_forage_learning_generalizes_and_trials_do_not_leak():
     torch.manual_seed(0)
-    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0)
+    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0, sensor_mode="weber", motor_frame="world")
     env.reset(layout_seed=0)
     o = env.out_idx
     # random dense sensor -> motor wiring: lifetime learning on experience trials improves the
@@ -276,6 +276,39 @@ def test_forage_learning_generalizes_and_trials_do_not_leak():
     env._evaluate()
     assert not torch.allclose(food, env.task.food)
     assert not torch.allclose(env.task.food, env.task.train_food)
+
+
+def test_forage_local_sensing_needs_movement():
+    """Local patch + egocentric moves: direction must come from comparing readings over time."""
+    torch.manual_seed(0)
+    # tonic sensors: a hidden agent holds the previous reading; turn left when food decreases
+    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0, w_max=15.0)
+    env.reset(layout_seed=0)
+    o, h = env.out_idx, env.out_idx + 9
+    assert env.task.sense(torch.full((1, 1, 2), 0.3), torch.full((1, 1, 2), 0.6))[0].std() < 0.01
+    env.bias[:, o] = 1.0
+    env._evaluate()
+    straight = env.task_score.mean()
+    env.W[:, 0, h], env.E[:, 0, h] = 1.0, True
+    env.W[:, 0, o + 2], env.E[:, 0, o + 2] = -10.0, True
+    env.W[:, h, o + 2], env.E[:, h, o + 2] = 12.5, True
+    env._evaluate()
+    assert straight < 0 and env.task_score.mean() > 0.1
+    # keep-best lifetime learning never makes a network worse on its experience trials
+    Wm = env.W * env.E
+    before = env.task.learn_loss(env, Wm, env.bias)
+    env.cfg.learn_steps, env.cfg.learn_lr = 5, 2.0
+    Wl, bl = env.learn(Wm, env.bias)
+    assert (env.task.learn_loss(env, Wl, bl) <= before + 1e-6).all()
+    # phasic sensor: one axon (decrease -> turn left) plus learning finds food
+    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0, w_max=10.0, local_phasic=1,
+                    learn_steps=10, learn_lr=0.5)
+    env.reset(layout_seed=0)
+    o = env.out_idx
+    env.bias[:, o] = 1.0
+    env.W[:, 4, o + 2], env.E[:, 4, o + 2] = -5.0, True
+    env._evaluate()
+    assert env.task_score.mean() > 0.1
 
 
 def test_gru_trunk_carries_memory_and_trains():
