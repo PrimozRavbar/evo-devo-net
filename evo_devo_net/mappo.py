@@ -48,10 +48,10 @@ class MAPPO:
         buf = {k: [] for k in OBS_KEYS + ("op", "target", "u", "logp", "values", "rG", "rD")}
         for _ in range(T):
             op, target, u, logp, values = self.model.act(obs)
-            value = env.cfg.w_max * torch.tanh(u)
+            value, move = self.model.decode(u, env.cfg.w_max)
             for k in OBS_KEYS:
                 buf[k].append(obs[k])
-            obs, rG, rD, done, info = env.step(op, target, value)
+            obs, rG, rD, done, info = env.step(op, target, value, move)
             for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp),
                          ("values", values), ("rG", rG), ("rD", rD)):
                 buf[k].append(v)
@@ -64,7 +64,7 @@ class MAPPO:
             "cost": info["cost"].mean().item(),
             "conns": env.E.sum((1, 2)).float().mean().item(),
             "D_hidden": env.D[:, env.cfg.n_inputs + 1 :].mean().item(),
-            "ops": torch.bincount(batch["op"].flatten(), minlength=4).float().div(batch["op"].numel()).tolist(),
+            "ops": torch.bincount(batch["op"].flatten(), minlength=5).float().div(batch["op"].numel()).tolist(),
         }
         return batch, stats
 

@@ -25,8 +25,8 @@ import torch
 from .config import EnvConfig
 
 # operations
-OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP = 0, 1, 2, 3
-N_OPS = 4
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_MOVE = 0, 1, 2, 3, 4
+N_OPS = 5
 
 # roles
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
@@ -108,15 +108,18 @@ class HyperNeuronEnv:
             g = torch.Generator(device=self.device)
             g.manual_seed(layout_seed + 1)
         self.markers = torch.randn(B, N, self.cfg.n_markers, generator=g, device=self.device)
-        diff = self.pos[:, None, :, :] - self.pos[:, :, None, :]           # (B,i,j,2) = pos_j - pos_i
-        self.dxy = diff
-        self.dist = diff.norm(dim=-1)                                      # (B,N,N)
+        self._update_geometry()
         self.W = torch.zeros(B, N, N, device=self.device)
         self.E = torch.zeros(B, N, N, dtype=torch.bool, device=self.device)
         self.bias = torch.zeros(B, N, device=self.device)
         self.t = 0
         self._evaluate()
         return self.observe()
+
+    def _update_geometry(self):
+        diff = self.pos[:, None, :, :] - self.pos[:, :, None, :]           # (B,i,j,2) = pos_j - pos_i
+        self.dxy = diff
+        self.dist = diff.norm(dim=-1)                                      # (B,N,N)
 
     # -------------------------------------------------------------- evaluation
     def run_network(self, W: torch.Tensor, bias: torch.Tensor, alive: torch.Tensor | None = None):
@@ -207,7 +210,7 @@ class HyperNeuronEnv:
 
     # ---------------------------------------------------------- observations
     def masks(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """op_mask (B,N,4), set_mask (B,N,N), prune_mask (B,N,N)."""
+        """op_mask (B,N,5), set_mask (B,N,N), prune_mask (B,N,N)."""
         cfg = self.cfg
         out_deg = self.E.sum(2)
         in_deg = self.E.sum(1)
@@ -220,6 +223,7 @@ class HyperNeuronEnv:
                 (~self.is_input)[None].expand(self.B, -1),
                 prune_mask.any(-1),
                 torch.ones(self.B, self.N, dtype=torch.bool, device=self.device),
+                (self.role == ROLE_HID)[None].expand(self.B, -1) & cfg.allow_move,
             ],
             dim=-1,
         )
@@ -275,8 +279,10 @@ class HyperNeuronEnv:
         }
 
     # ------------------------------------------------------------------ step
-    def step(self, op: torch.Tensor, target: torch.Tensor, value: torch.Tensor):
-        """All agents act at once. op, target (B,N) long; value (B,N) in [-w_max, w_max].
+    def step(self, op: torch.Tensor, target: torch.Tensor, value: torch.Tensor,
+             move: torch.Tensor | None = None):
+        """All agents act at once. op, target (B,N) long; value (B,N) in [-w_max, w_max];
+        move (B,N,2) in [-1, 1] (scaled by move_step), used by agents whose op is "move".
 
         Returns obs, reward_G (B,), reward_D (B,N), done (bool), info."""
         cfg, B, N = self.cfg, self.B, self.N
@@ -312,6 +318,12 @@ class HyperNeuronEnv:
         upd = (req & self.E) | accepted
         self.W = torch.where(upd, val, self.W)
         self.E = self.E | accepted
+
+        # migration
+        if move is not None and cfg.allow_move:
+            is_m = (op == OP_MOVE)[..., None]
+            self.pos = (self.pos + is_m * cfg.move_step * move).clamp(0, 1)
+            self._update_geometry()
 
         self.t += 1
         self._evaluate()

@@ -17,7 +17,7 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal
 
 from .config import ModelConfig
-from .env import N_OPS, OP_PRUNE, OP_SET_B, OP_SET_W
+from .env import N_OPS, OP_MOVE, OP_PRUNE, OP_SET_B, OP_SET_W
 
 NEG = -1e9
 
@@ -37,7 +37,7 @@ class ActorCritic(nn.Module):
         # candidate scorer: f(cand_ij) + g(h_i) -> [logit_set, logit_prune, weight_mean]
         self.cand_in = nn.Linear(cand_dim, C)
         self.cand_ctx = nn.Linear(H, C)
-        self.cand_out = nn.Sequential(nn.ReLU(), nn.Linear(C, C), nn.ReLU(), nn.Linear(C, 3))
+        self.cand_out = nn.Sequential(nn.ReLU(), nn.Linear(C, C), nn.ReLU(), nn.Linear(C, 4))
 
         # signalling: each agent emits a learned message; messages travel along axons (both
         # directions) and as a broadcast mean, and candidates expose their message to scorers
@@ -52,6 +52,8 @@ class ActorCritic(nn.Module):
 
         self.op_head = nn.Sequential(nn.Linear(H + 2 * C, H), nn.ReLU(), nn.Linear(H, N_OPS))
         self.bias_head = nn.Linear(H, 1)
+        self.move_gain = nn.Linear(H, 1)          # >0 towards attractive agents, <0 away
+        self.log_std_move = nn.Parameter(torch.full((1,), cfg.init_log_std))
         self.log_std = nn.Parameter(torch.full((2,), cfg.init_log_std))  # [weight, bias]
         self.mean_bound = cfg.mean_bound
         self.log_std_range = cfg.log_std_range
@@ -70,13 +72,18 @@ class ActorCritic(nn.Module):
         if self.signal_dim:
             m = torch.tanh(self.sig_final(h))                              # (B,N,Sd) final signal
             c = c + self.cand_sig(m)[:, None, :, :]                        # candidate j shows its signal
-        out = self.cand_out(c)                                             # (B,N,N,3)
+        out = self.cand_out(c)                                     # (B,N,N,4): set, prune, w, attract
         pooled = torch.cat([torch.relu(c).mean(2), torch.relu(c).amax(2)], -1)
         op_logits = self.op_head(torch.cat([h, pooled], -1))
         mb = self.mean_bound
         w_mean = mb * torch.tanh(out[..., 2] / mb)
         b_mean = mb * torch.tanh(self.bias_head(h).squeeze(-1) / mb)
-        return h, op_logits, out[..., 0], out[..., 1], w_mean, b_mean
+        # chemotaxis: direction = attraction-weighted mean of directions to the other agents
+        attract = torch.softmax(out[..., 3], dim=-1)                      # (B,N,N)
+        direction = (attract[..., None] * obs["cand"][..., :2]).sum(2)    # (B,N,2)
+        direction = direction / (direction.norm(dim=-1, keepdim=True) + 1e-3)
+        m_mean = mb * torch.tanh(self.move_gain(h) * direction / mb)
+        return h, op_logits, out[..., 0], out[..., 1], w_mean, b_mean, m_mean
 
     def _signal(self, h: torch.Tensor, adj: torch.Tensor) -> torch.Tensor:
         """Rounds of message passing. adj[b,i,j] = weight of axon i->j (normalized)."""
@@ -101,9 +108,9 @@ class ActorCritic(nn.Module):
         return self.critic(torch.cat([h, g[:, None].expand(B, N, -1)], -1))
 
     def _dists(self, obs: dict, op: torch.Tensor | None = None):
-        h, op_logits, set_l, prune_l, w_mean, b_mean = self._actor(obs)
+        h, op_logits, set_l, prune_l, w_mean, b_mean, m_mean = self._actor(obs)
         op_dist = Categorical(logits=op_logits.masked_fill(~obs["op_mask"], NEG))
-        return h, op_dist, set_l, prune_l, w_mean, b_mean
+        return h, op_dist, set_l, prune_l, w_mean, b_mean, m_mean
 
     @staticmethod
     def _target_logits(op, set_l, prune_l, set_mask, prune_mask):
@@ -120,34 +127,55 @@ class ActorCritic(nn.Module):
         std = torch.where(op == OP_SET_W, log_std[0].exp(), log_std[1].exp())
         return Normal(mean, std)
 
+    def _move_dist(self, m_mean):
+        log_std = self.log_std_move.clamp(*self.log_std_range)
+        return Normal(m_mean, log_std.exp())
+
     # ------------------------------------------------------------- interface
+    # The continuous action u has 3 numbers per agent: u[...,0] is the weight / bias
+    # (value = w_max * tanh(u0)), u[...,1:3] is the move (step = move_step * tanh(u12)).
+    @staticmethod
+    def decode(u: torch.Tensor, w_max: float):
+        """u (B,N,3) -> value (B,N), move (B,N,2)."""
+        return w_max * torch.tanh(u[..., 0]), torch.tanh(u[..., 1:])
+
     @torch.no_grad()
     def act(self, obs: dict, deterministic: bool = False):
-        h, op_dist, set_l, prune_l, w_mean, b_mean = self._dists(obs)
+        h, op_dist, set_l, prune_l, w_mean, b_mean, m_mean = self._dists(obs)
         op = op_dist.probs.argmax(-1) if deterministic else op_dist.sample()
         tl = self._target_logits(op, set_l, prune_l, obs["set_mask"], obs["prune_mask"])
         t_dist = Categorical(logits=tl)
         target = tl.argmax(-1) if deterministic else t_dist.sample()
         v_dist = self._value_dist(op, target, w_mean, b_mean)
-        u = v_dist.mean if deterministic else v_dist.sample()
-        logp = self._joint_logp(op, target, u, op_dist, t_dist, v_dist)
+        mv_dist = self._move_dist(m_mean)
+        u0 = v_dist.mean if deterministic else v_dist.sample()
+        um = mv_dist.mean if deterministic else mv_dist.sample()
+        u = torch.cat([u0[..., None], um], -1)
+        logp = self._joint_logp(op, target, u, op_dist, t_dist, v_dist, mv_dist)
         values = self.values(obs, h)
         return op, target, u, logp, values
 
     @staticmethod
-    def _joint_logp(op, target, u, op_dist, t_dist, v_dist):
+    def _uses(op):
         uses_t = (op == OP_SET_W) | (op == OP_PRUNE)
         uses_v = (op == OP_SET_W) | (op == OP_SET_B)
-        return op_dist.log_prob(op) + uses_t * t_dist.log_prob(target) + uses_v * v_dist.log_prob(u)
+        uses_m = op == OP_MOVE
+        return uses_t, uses_v, uses_m
+
+    def _joint_logp(self, op, target, u, op_dist, t_dist, v_dist, mv_dist):
+        uses_t, uses_v, uses_m = self._uses(op)
+        return (op_dist.log_prob(op) + uses_t * t_dist.log_prob(target)
+                + uses_v * v_dist.log_prob(u[..., 0]) + uses_m * mv_dist.log_prob(u[..., 1:]).sum(-1))
 
     def evaluate(self, obs: dict, op, target, u):
         """log-prob, entropy (B,N) and values (B,N,2) of stored actions."""
-        h, op_dist, set_l, prune_l, w_mean, b_mean = self._dists(obs)
+        h, op_dist, set_l, prune_l, w_mean, b_mean, m_mean = self._dists(obs)
         tl = self._target_logits(op, set_l, prune_l, obs["set_mask"], obs["prune_mask"])
         t_dist = Categorical(logits=tl)
         v_dist = self._value_dist(op, target, w_mean, b_mean)
-        logp = self._joint_logp(op, target, u, op_dist, t_dist, v_dist)
-        uses_t = ((op == OP_SET_W) | (op == OP_PRUNE)).float()
-        uses_v = ((op == OP_SET_W) | (op == OP_SET_B)).float()
-        ent = op_dist.entropy() + uses_t * t_dist.entropy() + uses_v * v_dist.entropy()
+        mv_dist = self._move_dist(m_mean)
+        logp = self._joint_logp(op, target, u, op_dist, t_dist, v_dist, mv_dist)
+        uses_t, uses_v, uses_m = (x.float() for x in self._uses(op))
+        ent = (op_dist.entropy() + uses_t * t_dist.entropy() + uses_v * v_dist.entropy()
+               + uses_m * mv_dist.entropy().sum(-1))
         return logp, ent, self.values(obs, h)

@@ -28,6 +28,8 @@ class EnvConfig:
     learn_steps: int = 0         # >0: lifetime learning. The grown network's existing weights and biases
                                  # get this many gradient steps before G is measured (Baldwin effect)
     learn_lr: float = 0.5
+    allow_move: bool = False     # hidden agents may migrate (op "move": a small 2D step)
+    move_step: float = 0.05      # largest step per growth step (unit square)
     alpha: float = 0.5           # r_i = alpha*G + (1-alpha)*D_i
     dense_reward: bool = True    # potential-based: reward = change of G / D_i per step
 

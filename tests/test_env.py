@@ -149,7 +149,7 @@ def test_model_act_and_evaluate_match():
     assert op_mask.gather(-1, op[..., None]).all()
     logp2, ent, _ = model.evaluate(obs, op, tgt, u)
     assert torch.allclose(logp, logp2, atol=1e-4)
-    env.step(op, tgt, cfg.env.w_max * torch.tanh(u))
+    env.step(op, tgt, *model.decode(u, cfg.env.w_max))
 
 
 def test_model_with_signalling():
@@ -183,3 +183,20 @@ def test_lifetime_learning_improves_and_keeps_topology():
     env._evaluate()
     assert (env.task_score > before + 0.1).all()
     assert ((env.W_learned != 0) == env.E).all()          # no axon created or removed by learning
+
+
+def test_migration_moves_hidden_agents_only():
+    cfg, env = make("xor", allow_move=True, move_step=0.1)
+    env.reset()
+    pos0 = env.pos.clone()
+    op_mask, _, _ = env.masks()
+    from evo_devo_net.env import OP_MOVE
+    assert op_mask[:, 4:, OP_MOVE].all() and not op_mask[:, :4, OP_MOVE].any()
+    op, tgt, val = noop(env)
+    op[:, 10] = OP_MOVE
+    mv = torch.zeros(env.B, env.N, 2)
+    mv[:, 10] = torch.tensor([1.0, -1.0])
+    env.step(op, tgt, val, mv)
+    moved = (env.pos - pos0).abs().sum(-1) > 0
+    assert moved[:, 10].all() and moved.sum() <= env.B
+    assert torch.allclose(env.dist[:, 10, 11], (env.pos[:, 11] - env.pos[:, 10]).norm(dim=-1))
