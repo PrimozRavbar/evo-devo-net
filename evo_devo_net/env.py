@@ -31,9 +31,9 @@ N_OPS = 4
 # roles
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 
-OWN_DIM_BASE = 3 + 2 + 4 + 4     # role, pos, (out_deg, in_deg, bias, t), (G, score, D_i, corr)
-CAND_DIM_BASE = 3 + 3 + 4 + 3 + 2  # dxy+dist, role, conn i<->j, j degrees, is_self, corr_j
-NODE_DIM_BASE = 3 + 2 + 4        # role, pos, (out_deg, in_deg, bias, corr)
+OWN_DIM_BASE = 3 + 2 + 4 + 5     # role, pos, (out_deg, in_deg, bias, t), (G, score, D_i, corr, rescorr)
+CAND_DIM_BASE = 3 + 3 + 4 + 3 + 3  # dxy+dist, role, conn i<->j, j degrees, is_self, corr_j, rescorr_j
+NODE_DIM_BASE = 3 + 2 + 5        # role, pos, (out_deg, in_deg, bias, corr, rescorr)
 
 
 def make_task(task: str, n_inputs: int, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -189,11 +189,15 @@ class HyperNeuronEnv:
         role = self.role_oh[None].expand(B, -1, -1)
         y = self.Y[None, None].expand(B, N, P)
         corr = (self.acts * self.Y).mean(-1)                               # (B,N) agent's match to target
+        # cascade-correlation style: does my (centered) activity match the network's remaining error?
+        resid = self.Y - self.acts[:, self.out_idx]                        # (B,P)
+        centered = self.acts - self.acts.mean(-1, keepdim=True)
+        rescorr = (centered * resid[:, None, :]).mean(-1)                  # (B,N)
         own = torch.cat(
             [
                 role, self.pos,
                 torch.stack([out_deg, in_deg, bias, tfrac], -1),
-                torch.stack([self.G[:, None].expand(B, N), self.task_score[:, None].expand(B, N), self.D, corr], -1),
+                torch.stack([self.G[:, None].expand(B, N), self.task_score[:, None].expand(B, N), self.D, corr, rescorr], -1),
                 self.acts, y,
             ],
             dim=-1,
@@ -211,11 +215,12 @@ class HyperNeuronEnv:
                 full_in[:, None, :, None].expand(B, N, N, 1),
                 self.eye[None, ..., None].expand(B, N, N, 1).float(),
                 corr[:, None, :, None].expand(B, N, N, 1),
+                rescorr[:, None, :, None].expand(B, N, N, 1),
                 self.acts[:, None].expand(B, N, N, P),
             ],
             dim=-1,
         )
-        node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr], -1), self.acts], -1)
+        node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr, rescorr], -1), self.acts], -1)
         op_mask, set_mask, prune_mask = self.masks()
         return {
             "own": own, "cand": cand, "node": node, "adj": Wn,
