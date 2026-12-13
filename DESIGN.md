@@ -163,6 +163,17 @@ Each of these was added to fix a specific problem found in training. All are con
    - Training is slow on CPU (about 13 s per iteration with 32 agents). More iterations, a GPU,
      `agent_subsample`, or a gentler step (8 → 16 → 24 → 32 agents) are the obvious next things to try.
 
+7. **A gentler curriculum, 8 → 16 → 32, works much better** (with sparse D_i and
+   `agent_subsample=8`, about 2.5 s/iteration with 16 agents and 7 s with 32):
+   - xor: 45–53% solved with 16 agents after 150 iterations, then **41% with 32 agents**
+     (mean of the last 10 iterations), against 16% for a direct 8 → 32 jump.
+8. **Signaling** (xor, 8 agents, 4 seeds, `signal_dim=4`): 35% solved and G 0.52, against 40% and
+   0.55 without it. No benefit on this task, which is probably too simple to need communication.
+9. **Migration** (branch `...-migration`; xor, 8 agents, cost 0.006, 1 seed): 64% solved and
+   G 0.62, against 59% and 0.59 without movement. Agents use "move" in about 9% of actions, but
+   wiring cost didn't fall (0.094 vs 0.091), so they don't yet use movement to shorten axons.
+   Inconclusive.
+
 ## 9. Files
 
 ```
@@ -180,7 +191,7 @@ tests/test_env.py        environment and model checks
 ## 10. Milestones
 
 1. ✅ Environment, tests, MAPPO with a feedforward trunk.
-2. ⏳ Solve the easy tasks (copy ✅, xor ✅ with lifetime learning), then parity3, then 32 agents.
+2. ✅ copy, xor and parity3 with 8 agents (with lifetime learning); ⏳ 32 agents: xor 41% via 8 → 16 → 32, parity3 still poor.
 3. Experiments sweeping α (1, 0.5, 0): compare final G and network structure.
 4. GRU trunk.
 5. Option 2: the agent *is* the neuron's transfer function at run time.
