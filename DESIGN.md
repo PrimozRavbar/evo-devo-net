@@ -198,6 +198,17 @@ Each of these was added to fix a specific problem found in training. All are con
    G 0.62, against 59% and 0.59 without movement. Agents use "move" in about 9% of actions, but
    wiring cost didn't fall (0.094 vs 0.091), so they don't yet use movement to shorten axons.
    Inconclusive.
+10. **Foraging: the policy overfit the scored trials.** In the first version, each episode drew 8
+    food/start trials once, and every observation (activity, G, D, dScore/dbias) came from those same
+    trials. The policy learned to grow **no connections at all** and to set the 9 motor biases
+    so the animal drifted toward that episode's food on average: score +0.08, without sensing
+    anything. Lifetime learning made it worse, since it also trained on the scored trials. Fix
+    (`Task.fresh_trials`): forage draws new trials at **every** evaluation, and lifetime learning
+    uses a separate set of **experience trials**. The network is always scored on trials it has
+    never seen. Now a bias-only drift scores −0.04 to −0.07, hand-built chemotaxis +0.37, and random dense
+    sensor→motor wiring improves from −0.01 to +0.09 (20 learning steps, lr 2) and +0.13 (40 steps) on held-out trials,
+    so learning generalizes. Learning that is too weak (10 steps, lr 0.5) gives only +0.03, which is not enough
+    to make wiring worth its cost. Training runs use 20 steps at lr 2.
 
 ## 9. Files
 

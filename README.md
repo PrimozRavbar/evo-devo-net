@@ -40,7 +40,7 @@ python train.py --task xor --n-agents 32 --learn-steps 20 --wire-cost 0.002 --al
 Foraging with 16 agents (needs at least 5 + 9 = 14 agents):
 
 ```bash
-python train.py --task forage --n-agents 16 --learn-steps 10 --wire-cost 0.002 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 300
+python train.py --task forage --n-agents 16 --learn-steps 20 --learn-lr 2.0 --wire-cost 0.002 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 300
 ```
 
 Options: `--gru` (MLP encoder → GRU(512)), `--signal-dim 8` (learned signaling between agents),
