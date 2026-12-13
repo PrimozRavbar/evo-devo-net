@@ -100,6 +100,7 @@ class HyperNeuronEnv:
         self.bias = torch.zeros(B, N, device=self.device)
         self.t = 0
         self.phiD = torch.zeros(B, N, device=self.device)                  # potential for sparse-D rewards
+        self.trial_gen = g
         self.task.resample(B, g)                                           # trial conditions
         self._evaluate()
         return self.observe()
@@ -151,6 +152,10 @@ class HyperNeuronEnv:
         exact_D=False (only matters with lifetime learning): the full network learns, but the
         N ablated networks are evaluated without learning. Their D_i is an estimate for observations."""
         B, N = self.B, self.N
+        if self.task.fresh_trials:
+            # new trials at every evaluation: what agents observed (activity, G, D, gradients)
+            # tells them about the task in general, not about the trials that will be scored next
+            self.task.resample(B, self.trial_gen)
         keep = self.keep                                                   # (N+1, N)
         Wm = self.W * self.E
         if not exact_D and self.cfg.learn_steps > 0:

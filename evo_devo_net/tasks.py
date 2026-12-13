@@ -21,6 +21,7 @@ class Task:
     n_inputs: int
     n_outputs: int
     P: int                      # length of each agent's activity pattern (observation feature)
+    fresh_trials = False        # True: new trial conditions at every evaluation (no overfitting to them)
 
     def resample(self, B: int, gen: torch.Generator):
         """New random trial conditions for each of the B environments (called at reset)."""
@@ -112,6 +113,8 @@ class ForageTask(Task):
     found_radius of the food.
     """
 
+    fresh_trials = True
+
     DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
 
     def __init__(self, cfg, device):
@@ -130,19 +133,21 @@ class ForageTask(Task):
         self.device = device
 
     def resample(self, B, gen):
-        self.start = torch.rand(B, self.P, 2, generator=gen, device=self.device)
-        self.food = torch.rand(B, self.P, 2, generator=gen, device=self.device)
+        # test trials (score, observations) and separate experience trials (lifetime learning only)
+        r = torch.rand(4, B, self.P, 2, generator=gen, device=self.device)
+        self.start, self.food, self.train_start, self.train_food = r
 
     def conc(self, p, food):
         return torch.exp(-(p - food).pow(2).sum(-1) / (2 * self.sigma ** 2))
 
-    def simulate(self, env, W, bias, alive=None, rep=1, record=False):
+    def simulate(self, env, W, bias, alive=None, rep=1, record=False, train=False):
         M, N = W.shape[0], env.N
         if alive is None:
             alive = torch.ones(M, N, device=W.device)
         alive3 = alive[:, None, :]
-        food = self.food.repeat_interleave(rep, 0)                         # (M,P,2)
-        a = self.start.repeat_interleave(rep, 0)
+        food, start = (self.train_food, self.train_start) if train else (self.food, self.start)
+        food = food.repeat_interleave(rep, 0)                              # (M,P,2)
+        a = start.repeat_interleave(rep, 0)
         c0 = self.conc(a, food)
         x = torch.zeros(M, self.P, N, device=W.device)
         out_sl = env.out_slice
@@ -167,6 +172,10 @@ class ForageTask(Task):
 
     def evaluate(self, env, W, bias, alive=None, rep=1):
         return self.simulate(env, W, bias, alive, rep)
+
+    def learn_loss(self, env, W, bias, alive=None, rep=1):
+        # learn from experience trials, never from the trials that are scored
+        return -self.simulate(env, W, bias, alive, rep, train=True)["score"].sum()
 
 
 def make_task(cfg, device) -> Task:

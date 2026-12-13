@@ -251,9 +251,28 @@ def test_forage_chemotaxis_finds_food_and_learning_helps():
     assert base > 0.25 and env.accuracy.mean() > 0.6
     # removing the east sensor hurts: it has a positive difference reward
     assert env.D[:, 1].mean() > 0.01
-    env.cfg.learn_steps = 20
+
+
+def test_forage_learning_generalizes_and_trials_do_not_leak():
+    torch.manual_seed(0)
+    cfg, env = make("forage", B=32, n_agents=16, wire_cost=0.0)
+    env.reset(layout_seed=0)
+    o = env.out_idx
+    # random dense sensor -> motor wiring: lifetime learning on experience trials improves the
+    # score on separate test trials
+    for s in range(5):
+        env.W[:, s, o : o + 9] = 0.5 * torch.randn(env.B, 9)
+        env.E[:, s, o : o + 9] = True
     env._evaluate()
-    assert env.task_score.mean() > base
+    before = env.task_score.mean()
+    env.cfg.learn_steps, env.cfg.learn_lr = 20, 2.0
+    env._evaluate()
+    assert env.task_score.mean() > before + 0.03
+    # fresh trials at each evaluation: the scored trials change, the experience trials differ
+    food = env.task.food.clone()
+    env._evaluate()
+    assert not torch.allclose(food, env.task.food)
+    assert not torch.allclose(env.task.food, env.task.train_food)
 
 
 def test_gru_trunk_carries_memory_and_trains():
