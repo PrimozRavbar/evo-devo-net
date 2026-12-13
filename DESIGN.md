@@ -113,6 +113,8 @@ Each of these was added to fix a specific problem found in training. All are con
 | `grad_features` (on) | Agents sense dScore/dw for each existing or potential axon, and dScore/db, by backprop through the S steps | A local error signal, like neuromodulation. Weak when units are saturated |
 | `signal_dim` (0 = off), `signal_rounds` | Learned signaling: each agent emits a message, which travels along axons in both directions and as a broadcast. Candidates show their message to the agents scoring them. Fully differentiable | Agents can tell each other what they compute, like guidance cues in development |
 | `learn_steps` (0 = off), `learn_lr` | **Lifetime learning (Baldwin effect):** after growth, the network's existing weights and biases get K gradient steps before G is measured. Topology never changes during learning, and each ablated network learns separately, so D_i stays exact | The decisive fix for xor; see below |
+| `dense_D` (on); `--sparse-D` | With lifetime learning, the exact learned D_i is computed only at the episode end. During growth, each agent gets its **own wiring cost** (its incoming and outgoing axons) as a per-step potential, so rewards still add up to exactly the final D_i | About 4× faster rollouts with 32 agents (ablated networks learn only once per episode) |
+| `agent_subsample` (0 = all) | The PPO update uses a random subset of agents per environment (only without signaling, where each agent's action depends only on its own rows) | The update is O(N²) in candidates and is the bottleneck with 32 agents |
 | `init_from` / `curriculum.run_curriculum` | Start from a checkpoint, or chain stages with different settings | The policy doesn't depend on N, so learning with 8 agents and moving to 32 works (see below) |
 
 ## 8. Findings so far
@@ -147,6 +149,36 @@ Each of these was added to fix a specific problem found in training. All are con
    heavily as with 8 agents and floods the network. Fine-tuning with 16 agents recovers: 42% solved
    after 80 iterations, still rising.
 
+6. **Scaling to 32 agents is the open problem.** Starting from the 8-agent policies and using
+   lifetime learning with sparse D_i:
+   - xor (cost 0.002): 10–30% of games solved after 150 iterations, fluctuating, against 69% with 8 agents.
+   - parity3 (8 → 16 → 32 agents): 50% solved with 16 agents; with 32 agents (cost 0.006), 2–8% solved after 150 iterations.
+   - **Tragedy of the commons over input slots:** with 32 agents, almost every incoming slot is taken
+     (about 110 connections). When one agent prunes, another fills the slot at once, so the total
+     wiring cost doesn't fall even at high cost. The first version of sparse D_i made this worse,
+     because during growth each agent felt wiring cost only through the shared G. **Giving each
+     agent its own wiring cost as a per-step potential fixed the direction:** at cost 0.006,
+     connections fell from 109 to about 75 and pruning rose from 8% to 14–16% of actions. Task
+     performance hasn't caught up yet.
+   - Training is slow on CPU (about 13 s per iteration with 32 agents). More iterations, a GPU,
+     `agent_subsample`, or a gentler step (8 → 16 → 24 → 32 agents) are the obvious next things to try.
+
+7. **A gentler curriculum, 8 → 16 → 32, works much better** (with sparse D_i and
+   `agent_subsample=8`, about 2.5 s/iteration with 16 agents and 7 s with 32):
+   - xor: 45–53% solved with 16 agents after 150 iterations, then **41% with 32 agents**
+     (mean of the last 10 iterations), against 16% for a direct 8 → 32 jump.
+   - parity3: 45% solved with 16 agents. Going to 32 agents needs a **lower learning rate**:
+     about 3% at lr 1e-3 (the policy drifts and entropy rises), **20–25% at 3e-4**, and 15–19% at
+     1e-4 (with steady pruning, 106 → 80 connections).
+   - Lifetime learning isn't the limit for parity with 32 agents: 60 instead of 20 learning steps
+     raises the average score (0.40 → 0.52) but not the fraction solved.
+8. **Signaling** (xor, 8 agents, 4 seeds, `signal_dim=4`): 35% solved and G 0.52, against 40% and
+   0.55 without it. No benefit on this task, which is probably too simple to need communication.
+9. **Migration** (branch `...-migration`; xor, 8 agents, cost 0.006, 1 seed): 64% solved and
+   G 0.62, against 59% and 0.59 without movement. Agents use "move" in about 9% of actions, but
+   wiring cost didn't fall (0.094 vs 0.091), so they don't yet use movement to shorten axons.
+   Inconclusive.
+
 ## 9. Files
 
 ```
@@ -164,7 +196,7 @@ tests/test_env.py        environment and model checks
 ## 10. Milestones
 
 1. ✅ Environment, tests, MAPPO with a feedforward trunk.
-2. ⏳ Solve the easy tasks (copy ✅, xor ✅ with lifetime learning), then parity3, then 32 agents.
+2. ✅ copy, xor and parity3 with 8 agents (with lifetime learning); ⏳ 32 agents: xor 41% and parity3 about 22% via 8 → 16 → 32.
 3. Experiments sweeping α (1, 0.5, 0): compare final G and network structure.
 4. GRU trunk.
 5. Option 2: the agent *is* the neuron's transfer function at run time.

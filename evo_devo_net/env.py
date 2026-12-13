@@ -113,6 +113,7 @@ class HyperNeuronEnv:
         self.E = torch.zeros(B, N, N, dtype=torch.bool, device=self.device)
         self.bias = torch.zeros(B, N, device=self.device)
         self.t = 0
+        self.phiD = torch.zeros(B, N, device=self.device)                  # potential for sparse-D rewards
         self._evaluate()
         return self.observe()
 
@@ -169,6 +170,11 @@ class HyperNeuronEnv:
     def score(self, out: torch.Tensor) -> torch.Tensor:
         """Smooth task score in [-1, 1]: mean_p y_p * out_p (0 for a constant output)."""
         return (out * self.Y).mean(-1)
+
+    def own_cost(self) -> torch.Tensor:
+        """(B,N) wiring cost of each agent's incoming and outgoing axons (grown weights)."""
+        c = self.cfg.wire_cost * (self.W * self.E).abs() * self.dist
+        return c.sum(2) + c.sum(1) - torch.diagonal(c, dim1=1, dim2=2)
 
     def wiring_cost(self, W: torch.Tensor, dist: torch.Tensor) -> torch.Tensor:
         return self.cfg.wire_cost * (W.abs() * dist).sum((-1, -2))
@@ -361,12 +367,13 @@ class HyperNeuronEnv:
         done = self.t >= cfg.growth_steps
         exact = cfg.dense_D or cfg.learn_steps == 0 or done
         self._evaluate(exact_D=exact)
-        if cfg.dense_reward and not exact:
+        if cfg.dense_reward and not (cfg.dense_D or cfg.learn_steps == 0):
+            # sparse D: potential = -(own wiring cost) during growth, exact D_i at the end;
+            # rewards telescope to the final D_i, and each agent feels its axons' cost at once
+            phi = self.D if done else -self.own_cost()
             rG = self.G - G_prev
-            rD = torch.zeros_like(self.D)
-        elif cfg.dense_reward and not (cfg.dense_D or cfg.learn_steps == 0):
-            rG = self.G - G_prev
-            rD = self.D                                                    # exact D_i, paid once at the end
+            rD = phi - self.phiD
+            self.phiD = phi
         elif cfg.dense_reward:
             rG = self.G - G_prev
             rD = self.D - D_prev
