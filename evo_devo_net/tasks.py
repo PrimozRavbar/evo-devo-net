@@ -134,6 +134,9 @@ class ForageTask(Task):
         assert 0 <= self.n_phasic <= 5
         assert self.sensor_mode in ("local", "weber", "absolute"), self.sensor_mode
         self.ego = cfg.motor_frame == "ego"
+        self.drive = cfg.forage_drive
+        self.drive_vec = torch.zeros(9, device=device)
+        self.drive_vec[0] = cfg.forage_drive                               # index 0 = forward (ego) / east
         assert cfg.motor_frame in ("ego", "world"), cfg.motor_frame
         r = cfg.local_patch if self.sensor_mode == "local" else cfg.sensor_offset
         self.offsets = torch.tensor([[0, 0], [r, 0], [0, r], [-r, 0], [0, -r]], dtype=torch.float32, device=device)
@@ -194,7 +197,10 @@ class ForageTask(Task):
             s, sstate = self.sense(a, food, sstate)
             clamp[:, :, : self.n_inputs] = s * alive3[:, :, : self.n_inputs]
             x = propagate(env, x, W, bias, alive3, clamp, self.net_steps)
-            probs = torch.softmax(self.beta * x[:, :, out_sl], dim=-1)    # (M,P,9)
+            logits = self.beta * x[:, :, out_sl]
+            if self.drive:
+                logits = logits + self.drive_vec                           # innate forward drive
+            probs = torch.softmax(logits, dim=-1)                          # (M,P,9)
             v = self.step_size * probs @ self.dirs                         # (M,P,2)
             if self.ego:
                 # moves are relative to the heading; the heading follows the actual movement

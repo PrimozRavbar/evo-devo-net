@@ -21,6 +21,7 @@ class EnvConfig:
     sensor_offset: float = 0.08  # distance of the 4 compass sensors from the animal
     forage_step_size: float = 0.05
     forage_beta: float = 5.0     # softness of the move choice
+    forage_drive: float = 0.0    # innate forward drive: logit bonus for 'forward' (ego frame), like a CPG
     found_radius: float = 0.1
     sensor_mode: str = "local"   # local: 5 sensors in a tiny patch (local_patch) at the body, each
                                  # tanh(1 + log c / 3); direction must be inferred from movement.
