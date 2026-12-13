@@ -200,3 +200,29 @@ def test_migration_moves_hidden_agents_only():
     moved = (env.pos - pos0).abs().sum(-1) > 0
     assert moved[:, 10].all() and moved.sum() <= env.B
     assert torch.allclose(env.dist[:, 10, 11], (env.pos[:, 11] - env.pos[:, 10]).norm(dim=-1))
+
+
+def test_sparse_D_pays_exact_D_at_the_end():
+    script = [  # (agent, op, target, value) per step
+        [(0, OP_SET_W, 4, 1.0), (1, OP_SET_W, 4, 1.0), (2, OP_SET_W, 5, -1.0)],
+        [(4, OP_SET_W, 3, 2.0), (5, OP_SET_W, 3, 1.5)],
+        [(4, OP_SET_B, 0, -0.5), (6, OP_SET_W, 7, 1.0)],
+        [(7, OP_SET_W, 3, -1.0)],
+    ]
+    results = {}
+    for dense in (True, False):
+        cfg, env = make("xor", B=2, learn_steps=5, dense_D=dense, growth_steps=len(script))
+        env.reset(layout_seed=0)
+        total = torch.zeros(env.B, env.N)
+        for acts in script:
+            op, tgt, val = noop(env)
+            for i, o, j, v in acts:
+                op[:, i], tgt[:, i], val[:, i] = o, j, v
+            _, rG, rD, done, _ = env.step(op, tgt, val)
+            if not dense and not done:
+                assert (rD == 0).all()
+            total += rD
+        results[dense] = (total, env.D.clone())
+    assert torch.allclose(results[True][1], results[False][1], atol=1e-5)   # same exact final D_i
+    assert torch.allclose(results[False][0], results[False][1], atol=1e-5)  # sparse: paid once
+    assert torch.allclose(results[True][0], results[True][1], atol=1e-5)    # dense: telescopes

@@ -36,6 +36,7 @@ def parse() -> Config:
     ap.add_argument("--learn-lr", type=float, default=cfg.env.learn_lr)
     ap.add_argument("--allow-move", action="store_true")
     ap.add_argument("--move-step", type=float, default=cfg.env.move_step)
+    ap.add_argument("--sparse-D", action="store_true", help="exact learned D_i only at episode end (faster)")
     ap.add_argument("--seed", type=int, default=cfg.seed)
     ap.add_argument("--force-cpu", action="store_true")
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = default)")
@@ -52,6 +53,7 @@ def parse() -> Config:
     cfg.env.n_markers = a.n_markers
     cfg.env.learn_steps, cfg.env.learn_lr = a.learn_steps, a.learn_lr
     cfg.env.allow_move, cfg.env.move_step = a.allow_move, a.move_step
+    cfg.env.dense_D = not a.sparse_D
     cfg.seed, cfg.force_cpu, cfg.log_every = a.seed, a.force_cpu, a.log_every
     cfg.out_dir = a.out_dir or f"runs/{a.task}_a{a.alpha}_s{a.seed}"
     if a.threads:

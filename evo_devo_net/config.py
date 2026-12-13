@@ -30,6 +30,9 @@ class EnvConfig:
     learn_lr: float = 0.5
     allow_move: bool = False     # hidden agents may migrate (op "move": a small 2D step)
     move_step: float = 0.05      # largest step per growth step (unit square)
+    dense_D: bool = True         # False (with learn_steps>0): exact learned D_i only at the episode end
+                                 # (paid as a final reward); during growth agents see a cheap estimate
+                                 # without learning. About N times less learning per episode.
     alpha: float = 0.5           # r_i = alpha*G + (1-alpha)*D_i
     dense_reward: bool = True    # potential-based: reward = change of G / D_i per step
 

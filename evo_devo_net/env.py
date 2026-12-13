@@ -173,11 +173,16 @@ class HyperNeuronEnv:
     def wiring_cost(self, W: torch.Tensor, dist: torch.Tensor) -> torch.Tensor:
         return self.cfg.wire_cost * (W.abs() * dist).sum((-1, -2))
 
-    def _evaluate(self):
-        """Global objective G and difference rewards D_i for all envs (batched ablations)."""
+    def _evaluate(self, exact_D: bool = True):
+        """Global objective G and difference rewards D_i for all envs (batched ablations).
+
+        exact_D=False (only matters with lifetime learning): the full network learns, but the
+        N ablated networks are evaluated without learning. Their D_i is an estimate for observations."""
         B, N = self.B, self.N
         keep = self.keep                                                   # (N+1, N)
         Wm = self.W * self.E
+        if not exact_D and self.cfg.learn_steps > 0:
+            return self._evaluate_cheap(Wm)
         Wa = Wm[:, None] * keep[None, :, :, None] * keep[None, :, None, :]  # (B,N+1,N,N)
         ba = self.bias[:, None] * keep[None]
         alive = keep[None].expand(B, -1, -1)
@@ -197,16 +202,43 @@ class HyperNeuronEnv:
         out = x[:, N, :, self.out_idx]
         self.accuracy = ((out > 0) == (self.Y > 0)).float().mean(-1)
         if self.cfg.grad_features:
-            # local error signal: how the task score would change with each weight (existing or
-            # potential axon) and each bias, by backprop through the S propagation steps
-            with torch.enable_grad():
-                Wg = self.W_learned.detach().clone().requires_grad_(True)
-                bg = self.bias_learned.detach().clone().requires_grad_(True)
-                xg = self.run_network(Wg, bg)
-                sc = self.score(xg[..., self.out_idx]).sum()
-                gW, gb = torch.autograd.grad(sc, (Wg, bg))
-            k = self.cfg.grad_scale
-            self.gW, self.gb = torch.tanh(k * gW), torch.tanh(k * gb)
+            self._grad_features()
+
+    def _grad_features(self):
+        # local error signal: how the task score would change with each weight (existing or
+        # potential axon) and each bias, by backprop through the S propagation steps
+        with torch.enable_grad():
+            Wg = self.W_learned.detach().clone().requires_grad_(True)
+            bg = self.bias_learned.detach().clone().requires_grad_(True)
+            xg = self.run_network(Wg, bg)
+            sc = self.score(xg[..., self.out_idx]).sum()
+            gW, gb = torch.autograd.grad(sc, (Wg, bg))
+        k = self.cfg.grad_scale
+        self.gW, self.gb = torch.tanh(k * gW), torch.tanh(k * gb)
+
+    def _evaluate_cheap(self, Wm: torch.Tensor):
+        B, N = self.B, self.N
+        # full network with lifetime learning -> G, activations, accuracy
+        Wl, bl = self.learn(Wm, self.bias)
+        self.W_learned, self.bias_learned = Wl, bl
+        x = self.run_network(Wl, bl)                                       # (B,P,N)
+        out = x[..., self.out_idx]
+        self.task_score = self.score(out)
+        self.cost = self.wiring_cost(Wl, self.dist)
+        self.G = self.task_score - self.cost
+        self.acts = x.transpose(1, 2)
+        self.accuracy = ((out > 0) == (self.Y > 0)).float().mean(-1)
+        # D_i estimate: ablations of the grown (not learned) network
+        keep = self.keep
+        Wa = Wm[:, None] * keep[None, :, :, None] * keep[None, :, None, :]
+        ba = self.bias[:, None] * keep[None]
+        alive = keep[None].expand(B, -1, -1)
+        xa = self.run_network(Wa.reshape(-1, N, N), ba.reshape(-1, N), alive.reshape(-1, N))
+        xa = xa.reshape(B, N + 1, self.P, N)
+        G_all = self.score(xa[..., self.out_idx]) - self.wiring_cost(Wa, self.dist[:, None])
+        self.D = G_all[:, N:N + 1] - G_all[:, :N]
+        if self.cfg.grad_features:
+            self._grad_features()
 
     # ---------------------------------------------------------- observations
     def masks(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -326,9 +358,16 @@ class HyperNeuronEnv:
             self._update_geometry()
 
         self.t += 1
-        self._evaluate()
         done = self.t >= cfg.growth_steps
-        if cfg.dense_reward:
+        exact = cfg.dense_D or cfg.learn_steps == 0 or done
+        self._evaluate(exact_D=exact)
+        if cfg.dense_reward and not exact:
+            rG = self.G - G_prev
+            rD = torch.zeros_like(self.D)
+        elif cfg.dense_reward and not (cfg.dense_D or cfg.learn_steps == 0):
+            rG = self.G - G_prev
+            rD = self.D                                                    # exact D_i, paid once at the end
+        elif cfg.dense_reward:
             rG = self.G - G_prev
             rD = self.D - D_prev
         else:
