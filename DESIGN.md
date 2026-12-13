@@ -100,7 +100,47 @@ There are two sources of competition, both aligned with G:
   gradient clipping, Adam.
 - **Device:** CUDA when available, otherwise CPU (`get_device`). `force_cpu` keeps it on CPU.
 
-## 7. Files
+## 7. Additions made during tuning
+
+Each of these was added to fix a specific problem found in training. All are config options.
+
+| Option (default) | What it does | Why it was added |
+|---|---|---|
+| target correlation `corr` (always on) | Each agent and candidate exposes mean(act·y), how well its activity matches the target | Otherwise the policy first has to learn a dot product before it can tell which signals are useful |
+| residual correlation `rescorr` (always on) | Correlation of an agent's centered activity with the remaining error, y − output (the idea behind cascade-correlation) | Hidden agents can see whether they could fix what the network still gets wrong |
+| `n_markers` (4) | Random identity features per agent, re-drawn each episode, seen by the agent and by others when it's a candidate | Breaks symmetry: with a shared policy and similar observations, all hidden agents did the same thing (every one became an OR unit) |
+| `mean_bound` (2.5), `log_std_range` | Bounds the pre-tanh Gaussian mean and the log-std | The weight distribution collapsed to "+3 always", so negative weights were never sampled |
+| `grad_features` (on) | Agents sense dScore/dw for each existing or potential axon, and dScore/db, by backprop through the S steps | A local error signal, like neuromodulation. Weak when units are saturated |
+| `signal_dim` (0 = off), `signal_rounds` | Learned signaling: each agent emits a message, which travels along axons in both directions and as a broadcast. Candidates show their message to the agents scoring them. Fully differentiable | Agents can tell each other what they compute, like guidance cues in development |
+| `learn_steps` (0 = off), `learn_lr` | **Lifetime learning (Baldwin effect):** after growth, the network's existing weights and biases get K gradient steps before G is measured. Topology never changes during learning, and each ablated network learns separately, so D_i stays exact | The decisive fix for xor; see below |
+| `init_from` / `curriculum.run_curriculum` | Start from a checkpoint, or chain stages with different settings | The policy doesn't depend on N, so learning with 8 agents and moving to 32 works (see below) |
+
+## 8. Findings so far
+
+1. **The learning code works.** copy with 8 agents is solved in about 20 iterations (97% of games).
+2. **Training with 32 agents from scratch is slow**, because with 28 hidden agents wiring at
+   random, the one useful connection is rarely found (6% of random episodes). **A curriculum over
+   agent count fixes it:** a policy trained with 8 agents solves copy in 88% of 32-agent games
+   with no extra training.
+3. **xor without lifetime learning is stuck at 75% accuracy.** Agents build several redundant OR
+   units, so turning one into an AND detector changes nothing and earns nothing. Escaping needs
+   several agents to change exact weights at once. Markers, bounded weights, gradient sensing,
+   wiring cost (which either collapses the network or ends at the same plateau), α and entropy
+   all failed to escape it.
+4. **Lifetime learning breaks the trap.** Development builds the structure and learning tunes it.
+   xor with 8 agents, `learn_steps=20`, 200 iterations, seed 0:
+
+   | Setting | Solved | Accuracy |
+   |---|---|---|
+   | cost 0.002, **α = 0.5** | **69%** | 92% |
+   | cost 0.002, α = 1 | 34% | 80% |
+   | cost 0.002, α = 0 | 16% | 75% |
+   | cost 0, α = 0.5 | 16% | 76% |
+
+   First sign that **mixing cooperation (G) and competition (D_i) beats either one alone**, and
+   that the wiring cost helps. More seeds are being run to check this.
+
+## 9. Files
 
 ```
 evo_devo_net/config.py   dataclass configs + device selection
@@ -108,20 +148,23 @@ evo_devo_net/env.py      batched growth environment, network evaluation, G and D
 evo_devo_net/model.py    shared actor-critic
 evo_devo_net/mappo.py    rollouts, GAE, PPO update, training loop
 evo_devo_net/viz.py      training curves, network drawing, truth table
+evo_devo_net/curriculum.py   multi-stage training (e.g. 8 agents, then 32)
 train.py                 command-line training (writes runs/<name>/{config.json,log.csv,model.pt})
 notebooks/colab_demo.ipynb   run everything in Colab
 tests/test_env.py        environment and model checks
 ```
 
-## 8. Milestones
+## 10. Milestones
 
 1. ✅ Environment, tests, MAPPO with a feedforward trunk.
-2. ⏳ Solve the easy tasks (copy, xor), then parity3.
+2. ⏳ Solve the easy tasks (copy ✅, xor ✅ with lifetime learning), then parity3, then 32 agents.
 3. Experiments sweeping α (1, 0.5, 0): compare final G and network structure.
 4. GRU trunk.
 5. Option 2: the agent *is* the neuron's transfer function at run time.
 6. Agents that change during the run: die, divide, specialize.
-7. **Sequential task, a foraging "animal".** The grown network controls an animal in a 2D world
+7. **Migration:** a "move" operation (small 2D step) so agents can move closer to partners and cut
+   wiring cost, guided by other agents' signals (like chemotaxis).
+8. **Sequential task, a foraging "animal".** The grown network controls an animal in a 2D world
    with food spread as a Gaussian concentration field. A small patch of input agents senses the
    local food concentration. The outputs are 8 movement directions plus "stay". The task reward
    is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,
