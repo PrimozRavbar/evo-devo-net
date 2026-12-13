@@ -18,6 +18,7 @@ from .env import HyperNeuronEnv
 from .model import ActorCritic
 
 OBS_KEYS = ("own", "cand", "node", "adj", "glob", "op_mask", "set_mask", "prune_mask")
+AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask")   # indexed by acting agent
 
 
 def gae(rewards, values, gamma, lam):
@@ -94,11 +95,20 @@ class MAPPO:
             for s in range(0, n, mb):
                 idx = perm[s : s + mb]
                 obs = {k: flat[k][idx] for k in OBS_KEYS}
-                logp, ent, v = self.model.evaluate(obs, flat["op"][idx], flat["target"][idx], flat["u"][idx])
-                ratio = (logp - flat["logp"][idx]).exp()
-                a = flat["adv"][idx]
+                sel = lambda x: x[idx]
+                k_sub = p.agent_subsample
+                if k_sub and k_sub < N and not self.cfg.model.signal_dim:
+                    # without signalling an agent's action depends only on its own rows, so a random
+                    # subset of agents gives an unbiased, much cheaper policy/value gradient
+                    ag = torch.randperm(N, device=self.device)[:k_sub]
+                    for key in AGENT_KEYS:
+                        obs[key] = obs[key][:, ag]
+                    sel = lambda x: x[idx][:, ag]
+                logp, ent, v = self.model.evaluate(obs, sel(flat["op"]), sel(flat["target"]), sel(flat["u"]))
+                ratio = (logp - sel(flat["logp"])).exp()
+                a = sel(flat["adv"])
                 pi_loss = -torch.min(ratio * a, ratio.clamp(1 - p.clip, 1 + p.clip) * a).mean()
-                v_loss = (v - flat["ret"][idx]).pow(2).mean()
+                v_loss = (v - sel(flat["ret"])).pow(2).mean()
                 ent = ent.mean()
                 loss = pi_loss + p.value_coef * v_loss - p.entropy_coef * ent
                 self.opt.zero_grad()

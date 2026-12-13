@@ -62,6 +62,7 @@ class PPOConfig:
     value_coef: float = 0.5
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
+    agent_subsample: int = 0     # >0: agents per env used in each minibatch update (0 = all)
 
 
 @dataclass
