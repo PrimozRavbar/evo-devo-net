@@ -128,17 +128,18 @@ Each of these was added to fix a specific problem found in training. All are con
    wiring cost (which either collapses the network or ends at the same plateau), α and entropy
    all failed to escape it.
 4. **Lifetime learning breaks the trap.** Development builds the structure and learning tunes it.
-   xor with 8 agents, `learn_steps=20`, 200 iterations, seed 0:
+   xor with 8 agents, `learn_steps=20`, cost 0.002, 200 iterations. Fraction of games solved exactly:
 
-   | Setting | Solved | Accuracy |
+   | α | seed 0 | seed 1 |
    |---|---|---|
-   | cost 0.002, **α = 0.5** | **69%** | 92% |
-   | cost 0.002, α = 1 | 34% | 80% |
-   | cost 0.002, α = 0 | 16% | 75% |
-   | cost 0, α = 0.5 | 16% | 76% |
+   | 0 (pure competition, D_i) | 16% | 8% |
+   | 0.5 (mixed) | **69%** | 25% |
+   | 1 (pure cooperation, G) | 34% | **86%** |
 
-   First sign that **mixing cooperation (G) and competition (D_i) beats either one alone**, and
-   that the wiring cost helps. More seeds are being run to check this.
+   Seed 0 without wiring cost (α = 0.5): 16%. Seeds vary a lot, so **no conclusion about α yet**;
+   more seeds are running. So far, pure competition (α = 0) is the weakest in both seeds.
+5. **parity3** (8 agents, α = 0.5, same settings) reaches 45% of games solved at 200 iterations
+   and is still rising.
 
 ## 9. Files
 
