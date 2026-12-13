@@ -146,6 +146,7 @@ class HyperNeuronEnv:
                 if i == cfg.learn_steps:
                     break
                 gW, gb = torch.autograd.grad(loss.sum(), (Wg, bg))
+                gW, gb = gW.nan_to_num(0.0, 0.0, 0.0), gb.nan_to_num(0.0, 0.0, 0.0)
                 W = (W - cfg.learn_lr * gW * conn).clamp(-cfg.w_max, cfg.w_max)
                 W = W + (W == 0).float() * conn * 1e-6   # a learned weight never vanishes the axon
                 bias = (bias - cfg.learn_lr * gb * bmask).clamp(-cfg.w_max, cfg.w_max)
@@ -203,6 +204,7 @@ class HyperNeuronEnv:
             sc = self.run(Wg, bg)["score"].sum()
             gW, gb = torch.autograd.grad(sc, (Wg, bg))
         k = self.cfg.grad_scale
+        gW, gb = gW.nan_to_num(0.0, 0.0, 0.0), gb.nan_to_num(0.0, 0.0, 0.0)
         self.gW, self.gb = torch.tanh(k * gW), torch.tanh(k * gb)
 
     def _evaluate_cheap(self, Wm: torch.Tensor):
@@ -289,6 +291,7 @@ class HyperNeuronEnv:
         )
         node = torch.cat([role, self.pos, torch.stack([out_deg, in_deg, bias, corr, rescorr], -1), self.acts, self.markers], -1)
         op_mask, set_mask, prune_mask = self.masks()
+        own, cand, node = own.nan_to_num(0.0, 1.0, -1.0), cand.nan_to_num(0.0, 1.0, -1.0), node.nan_to_num(0.0, 1.0, -1.0)
         return {
             "own": own, "cand": cand, "node": node, "adj": Wn,
             "glob": torch.stack([self.G, torch.full((B,), self.t / cfg.growth_steps, device=self.device)], -1),

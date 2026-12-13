@@ -91,6 +91,8 @@ def main():
     fields = None
     f = open(log_path, "w", newline="")
 
+    recent, best = [], [float("-inf")]
+
     def cb(rec):
         nonlocal fields
         row = {k: v for k, v in rec.items() if k != "ops"}
@@ -101,6 +103,14 @@ def main():
             w.writeheader()
         csv.DictWriter(f, fields).writerow(row)
         f.flush()
+        recent.append(rec["G"])
+        if rec["iter"] % 50 == 0:                    # checkpoints: latest and best (mean G of last 20)
+            ck = {"model": algo.model.state_dict(), "config": cfg.to_dict(), "iter": rec["iter"]}
+            torch.save(ck, os.path.join(cfg.out_dir, "model.pt"))
+            g = sum(recent[-20:]) / len(recent[-20:])
+            if g > best[0]:
+                best[0] = g
+                torch.save(ck, os.path.join(cfg.out_dir, "model_best.pt"))
         if rec["iter"] % cfg.log_every == 0 or rec["iter"] == 1:
             print(f"it {rec['iter']:4d}  G {rec['G']:+.3f}  score {rec['score']:+.3f}  acc {rec['acc']:.3f}  "
                   f"solved {rec['solved']:.2f}  cost {rec['cost']:.3f}  conns {rec['conns']:5.1f}  "

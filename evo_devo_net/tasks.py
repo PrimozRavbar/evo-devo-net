@@ -206,8 +206,10 @@ class ForageTask(Task):
                 # moves are relative to the heading; the heading follows the actual movement
                 cos, sin = th.cos(), th.sin()
                 v = torch.stack([cos * v[..., 0] - sin * v[..., 1], sin * v[..., 0] + cos * v[..., 1]], -1)
-                speed = v.norm(dim=-1)
-                th = torch.where(speed > 1e-4, torch.atan2(v[..., 1], v[..., 0] + 1e-12), th)
+                moving = v.pow(2).sum(-1) > 1e-8
+                vx = torch.where(moving, v[..., 0], torch.ones_like(th))      # safe inputs: no inf/NaN
+                vy = torch.where(moving, v[..., 1], torch.zeros_like(th))     # gradients when not moving
+                th = torch.where(moving, torch.atan2(vy, vx), th)
             a = (a + v).clamp(0, 1)
             eaten = eaten + self.conc(a, food)
             if record:
