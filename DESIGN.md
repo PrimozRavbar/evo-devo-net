@@ -113,6 +113,8 @@ Each of these was added to fix a specific problem found in training. All are con
 | `grad_features` (on) | Agents sense dScore/dw for each existing or potential axon, and dScore/db, by backprop through the S steps | A local error signal, like neuromodulation. Weak when units are saturated |
 | `signal_dim` (0 = off), `signal_rounds` | Learned signaling: each agent emits a message, which travels along axons in both directions and as a broadcast. Candidates show their message to the agents scoring them. Fully differentiable | Agents can tell each other what they compute, like guidance cues in development |
 | `learn_steps` (0 = off), `learn_lr` | **Lifetime learning (Baldwin effect):** after growth, the network's existing weights and biases get K gradient steps before G is measured. Topology never changes during learning, and each ablated network learns separately, so D_i stays exact | The decisive fix for xor; see below |
+| `dense_D` (on); `--sparse-D` | With lifetime learning, the exact learned D_i is computed only at the episode end. During growth, each agent gets its **own wiring cost** (its incoming and outgoing axons) as a per-step potential, so rewards still add up to exactly the final D_i | About 4× faster rollouts with 32 agents (ablated networks learn only once per episode) |
+| `agent_subsample` (0 = all) | The PPO update uses a random subset of agents per environment (only without signaling, where each agent's action depends only on its own rows) | The update is O(N²) in candidates and is the bottleneck with 32 agents |
 | `init_from` / `curriculum.run_curriculum` | Start from a checkpoint, or chain stages with different settings | The policy doesn't depend on N, so learning with 8 agents and moving to 32 works (see below) |
 
 ## 8. Findings so far
@@ -146,6 +148,20 @@ Each of these was added to fix a specific problem found in training. All are con
    extra training, 9% solved with 16 agents and 3% with 32, because the policy keeps wiring as
    heavily as with 8 agents and floods the network. Fine-tuning with 16 agents recovers: 42% solved
    after 80 iterations, still rising.
+
+6. **Scaling to 32 agents is the open problem.** Starting from the 8-agent policies and using
+   lifetime learning with sparse D_i:
+   - xor (cost 0.002): 10–30% of games solved after 150 iterations, fluctuating, against 69% with 8 agents.
+   - parity3 (8 → 16 → 32 agents): 50% solved with 16 agents; with 32 agents (cost 0.006), 2–8% solved after 150 iterations.
+   - **Tragedy of the commons over input slots:** with 32 agents, almost every incoming slot is taken
+     (about 110 connections). When one agent prunes, another fills the slot at once, so the total
+     wiring cost doesn't fall even at high cost. The first version of sparse D_i made this worse,
+     because during growth each agent felt wiring cost only through the shared G. **Giving each
+     agent its own wiring cost as a per-step potential fixed the direction:** at cost 0.006,
+     connections fell from 109 to about 75 and pruning rose from 8% to 14–16% of actions. Task
+     performance hasn't caught up yet.
+   - Training is slow on CPU (about 13 s per iteration with 32 agents). More iterations, a GPU,
+     `agent_subsample`, or a gentler step (8 → 16 → 24 → 32 agents) are the obvious next things to try.
 
 ## 9. Files
 
