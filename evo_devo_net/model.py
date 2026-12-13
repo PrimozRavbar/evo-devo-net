@@ -1,8 +1,10 @@
 """Shared actor-critic network for all hyper-neurons.
 
 One network, used by every agent:
-  * trunk  : 2-layer MLP encoder of the agent's own (local) observation
-             (a GRU on top of it is planned: ModelConfig.use_gru)
+  * trunk  : 2-layer MLP encoder of the agent's own (local) observation, optionally followed by
+             a GRU (ModelConfig.use_gru, 512 units) that carries each agent's memory across the
+             growth steps (obs["hx"] is the state before the step; act() leaves the new one in
+             self.next_hx)
   * actor  : op head (set weight / set bias / prune / no-op),
              candidate scorer (one score per possible target, plus the weight it would set),
              bias head; continuous values are Gaussian, squashed by tanh to [-w_max, w_max]
@@ -29,10 +31,14 @@ def mlp(i: int, h: int, o: int) -> nn.Sequential:
 class ActorCritic(nn.Module):
     def __init__(self, own_dim: int, cand_dim: int, node_dim: int, cfg: ModelConfig):
         super().__init__()
+        E, C, Hg = cfg.enc_hidden, cfg.cand_hidden, cfg.global_hidden
+        self.trunk = nn.Sequential(nn.Linear(own_dim, E), nn.ReLU(), nn.Linear(E, E), nn.ReLU())
+        self.use_gru = cfg.use_gru
+        self.gru_hidden = cfg.gru_hidden
         if cfg.use_gru:
-            raise NotImplementedError("GRU trunk is planned for a later milestone")
-        H, C, Hg = cfg.enc_hidden, cfg.cand_hidden, cfg.global_hidden
-        self.trunk = nn.Sequential(nn.Linear(own_dim, H), nn.ReLU(), nn.Linear(H, H), nn.ReLU())
+            self.gru = nn.GRUCell(E, cfg.gru_hidden)
+        H = cfg.gru_hidden if cfg.use_gru else E          # width of the per-agent features
+        self.next_hx = None
 
         # candidate scorer: f(cand_ij) + g(h_i) -> [logit_set, logit_prune, weight_mean]
         self.cand_in = nn.Linear(cand_dim, C)
@@ -64,8 +70,23 @@ class ActorCritic(nn.Module):
         self.critic = nn.Sequential(nn.Linear(H + 2 * Hg + 2, H), nn.ReLU(), nn.Linear(H, 2))
 
     # ------------------------------------------------------------------ parts
+    def _features(self, obs: dict) -> torch.Tensor:
+        e = self.trunk(obs["own"])                                         # (B,N,E)
+        if not self.use_gru:
+            return e
+        B, N, _ = e.shape
+        hx = obs.get("hx")
+        if hx is None:
+            hx = e.new_zeros(B, N, self.gru_hidden)
+        h = self.gru(e.reshape(B * N, -1), hx.reshape(B * N, -1)).reshape(B, N, -1)
+        self.next_hx = h.detach()
+        return h
+
+    def init_hidden(self, B: int, N: int, device) -> torch.Tensor | None:
+        return torch.zeros(B, N, self.gru_hidden, device=device) if self.use_gru else None
+
     def _actor(self, obs: dict):
-        h = self.trunk(obs["own"])                                         # (B,N,H)
+        h = self._features(obs)                                            # (B,N,H)
         if self.signal_dim:
             h = self._signal(h, obs["adj"])
         c = self.cand_in(obs["cand"]) + self.cand_ctx(h)[:, :, None, :]    # (B,N,N,C)

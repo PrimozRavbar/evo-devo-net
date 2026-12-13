@@ -38,6 +38,7 @@ def parse() -> Config:
     ap.add_argument("--move-step", type=float, default=cfg.env.move_step)
     ap.add_argument("--sparse-D", action="store_true", help="exact learned D_i only at episode end (faster)")
     ap.add_argument("--agent-subsample", type=int, default=cfg.ppo.agent_subsample)
+    ap.add_argument("--gru", action="store_true", help="2-layer MLP + GRU(512) trunk")
     ap.add_argument("--seed", type=int, default=cfg.seed)
     ap.add_argument("--cuda", action="store_true", help="use CUDA if available (default: CPU)")
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = default)")
@@ -56,6 +57,7 @@ def parse() -> Config:
     cfg.env.allow_move, cfg.env.move_step = a.allow_move, a.move_step
     cfg.env.dense_D = not a.sparse_D
     cfg.ppo.agent_subsample = a.agent_subsample
+    cfg.model.use_gru = a.gru
     cfg.seed, cfg.use_cuda, cfg.log_every = a.seed, a.cuda, a.log_every
     cfg.out_dir = a.out_dir or f"runs/{a.task}_a{a.alpha}_s{a.seed}"
     if a.threads:

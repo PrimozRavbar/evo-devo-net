@@ -254,3 +254,24 @@ def test_forage_chemotaxis_finds_food_and_learning_helps():
     env.cfg.learn_steps = 20
     env._evaluate()
     assert env.task_score.mean() > base
+
+
+def test_gru_trunk_carries_memory_and_trains():
+    from evo_devo_net import MAPPO
+    cfg = Config()
+    cfg.env.task, cfg.env.n_agents, cfg.env.growth_steps = "xor", 8, 3
+    cfg.model.use_gru, cfg.model.gru_hidden = True, 32
+    cfg.ppo.n_envs, cfg.ppo.epochs, cfg.ppo.minibatches = 4, 1, 1
+    algo = MAPPO(cfg, torch.device("cpu"))
+    obs = algo.env.reset()
+    obs["hx"] = algo.model.init_hidden(4, 8, "cpu")
+    op, tgt, u, logp, _ = algo.model.act(obs)
+    h1 = algo.model.next_hx
+    assert h1.shape == (4, 8, 32) and h1.abs().sum() > 0
+    logp2, _, _ = algo.model.evaluate(obs, op, tgt, u)
+    assert torch.allclose(logp, logp2, atol=1e-4)
+    batch, _ = algo.rollout()
+    assert batch["hx"].shape == (3, 4, 8, 32)
+    assert batch["hx"][0].abs().sum() == 0 and batch["hx"][1].abs().sum() > 0
+    algo.update(batch)
+    algo.play()

@@ -41,16 +41,36 @@ class MAPPO:
         self.env = HyperNeuronEnv(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
         self.model = ActorCritic(self.env.own_dim, self.env.cand_dim, self.env.node_dim, cfg.model).to(device)
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
+        self.obs_keys = OBS_KEYS + (("hx",) if cfg.model.use_gru else ())
+        self.agent_keys = AGENT_KEYS + (("hx",) if cfg.model.use_gru else ())
+
+    @torch.no_grad()
+    def play(self, deterministic: bool = True, layout_seed: int | None = None):
+        """Grow one episode in every environment with the current policy (no training)."""
+        env = self.env
+        obs = env.reset(layout_seed=layout_seed)
+        hx = self.model.init_hidden(env.B, env.N, self.device)
+        for _ in range(self.cfg.env.growth_steps):
+            if hx is not None:
+                obs["hx"] = hx
+            op, target, u, _, _ = self.model.act(obs, deterministic=deterministic)
+            hx = self.model.next_hx
+            obs, *_ = env.step(op, target, *self.model.decode(u, env.cfg.w_max))
+        return env
 
     # ---------------------------------------------------------------- rollout
     def rollout(self) -> tuple[dict, dict]:
         env, T = self.env, self.cfg.env.growth_steps
         obs = env.reset()
-        buf = {k: [] for k in OBS_KEYS + ("op", "target", "u", "logp", "values", "rG", "rD")}
+        buf = {k: [] for k in self.obs_keys + ("op", "target", "u", "logp", "values", "rG", "rD")}
+        hx = self.model.init_hidden(env.B, env.N, self.device)
         for _ in range(T):
+            if hx is not None:
+                obs["hx"] = hx
             op, target, u, logp, values = self.model.act(obs)
+            hx = self.model.next_hx
             value, move = self.model.decode(u, env.cfg.w_max)
-            for k in OBS_KEYS:
+            for k in self.obs_keys:
                 buf[k].append(obs[k])
             obs, rG, rD, done, info = env.step(op, target, value, move)
             for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp),
@@ -64,7 +84,7 @@ class MAPPO:
             "solved": (info["acc"] == 1).float().mean().item(),
             "cost": info["cost"].mean().item(),
             "conns": env.E.sum((1, 2)).float().mean().item(),
-            "D_hidden": env.D[:, env.cfg.n_inputs + 1 :].mean().item(),
+            "D_hidden": env.D[:, env.cfg.n_inputs + env.cfg.n_outputs :].mean().item(),
             "ops": torch.bincount(batch["op"].flatten(), minlength=5).float().div(batch["op"].numel()).tolist(),
         }
         return batch, stats
@@ -94,14 +114,14 @@ class MAPPO:
             perm = torch.randperm(n, device=self.device)
             for s in range(0, n, mb):
                 idx = perm[s : s + mb]
-                obs = {k: flat[k][idx] for k in OBS_KEYS}
+                obs = {k: flat[k][idx] for k in self.obs_keys}
                 sel = lambda x: x[idx]
                 k_sub = p.agent_subsample
                 if k_sub and k_sub < N and not self.cfg.model.signal_dim:
                     # without signalling an agent's action depends only on its own rows, so a random
                     # subset of agents gives an unbiased, much cheaper policy/value gradient
                     ag = torch.randperm(N, device=self.device)[:k_sub]
-                    for key in AGENT_KEYS:
+                    for key in self.agent_keys:
                         obs[key] = obs[key][:, ag]
                     sel = lambda x: x[idx][:, ag]
                 logp, ent, v = self.model.evaluate(obs, sel(flat["op"]), sel(flat["target"]), sel(flat["u"]))
