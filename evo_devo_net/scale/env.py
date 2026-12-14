@@ -1,0 +1,376 @@
+"""Phase 2 environment: many hyper-neurons, sparse local wiring, cheap credit.
+
+B environments with N agents each. What changes from phase 1 (evo_devo_net/env.py), all for cost
+roughly linear in N:
+
+* **Candidates.** Agent i may connect only to its K = k_near + k_far candidates: its k_near nearest
+  agents (itself included, so self-loops are possible) plus k_far random agents (long-range
+  options). Candidates are re-drawn with the layout every episode. Weights live on candidate
+  slots: W[b, i, k] is the axon i -> nbr[b, i, k], E[b, i, k] says whether it exists.
+  Each agent sends at most max_out and receives at most max_in axons (16 by default).
+* **Network.** Sparse synchronous updates x_j <- tanh(sum_i W_ij x_i + b_j) along candidate slots
+  (gather / index_add), one network step per world step.
+* **Body.** A ring of n_sensors level sensors, fixed to the body, each tanh(1 + log c / 3) at
+  angle 2*pi*k/n_sensors from the heading (k = 0 is the front). 9 motor agents vote for a move
+  relative to the heading (forward, forward-left, left, ..., forward-right, stay). No adapting
+  (phasic) sensors: the left-right difference across the ring carries the gradient.
+* **Credit without ablations.** One forward run gives G (food eaten; minus wiring cost). The
+  per-agent credit C_i comes from
+    - "taylor": the first-order ablation effect dG/dgate_i, where every agent's output is
+      multiplied by a gate of 1 (one backward pass for all agents; also yields dG/dw for every
+      candidate axon and dG/db, used as observations);
+    - "market": food is paid to the motors (each motor in proportion to how much its vote moved the
+      animal up the food gradient, weighted by how many later steps profit from it), and every
+      neuron passes a share market_pass of its income to its suppliers, split by their signed input
+      share, one network step back in time. The sum of all credit equals the sum paid to the motors;
+    - "exact": G - G(without i) from N+1 runs (a reference for small N only).
+  Agents are rewarded with alpha * G + (1 - alpha) * (C_i - fees and wiring costs paid + fees received), as potential-based
+  rewards over the growth steps.
+  Axons cost their owner axon_fee each; with fee_mode "transfer" the fee goes to the axon's
+  target, so the money stays in the system and agents are paid for being connected to.
+* **No lifetime learning.**
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+
+from .config import ScaleEnvConfig
+
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP = 0, 1, 2, 3
+N_OPS = 4
+ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
+# moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
+EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
+N_MOVES = len(EGO_DIRS)
+GLOB_DIM = 3
+
+
+class ScaleEnv:
+    def __init__(self, cfg: ScaleEnvConfig, n_envs: int, device: torch.device, seed: int = 0):
+        S = cfg.n_sensors
+        assert cfg.n_agents >= S + N_MOVES, "not enough agents for the sensors and motors"
+        self.cfg, self.B, self.N, self.device = cfg, n_envs, cfg.n_agents, device
+        self.S, self.K, self.T = S, cfg.k_near + cfg.k_far, cfg.growth_steps
+        assert cfg.k_near <= self.N
+        self.out_slice = slice(S, S + N_MOVES)
+        self.gen = torch.Generator(device=device)
+        self.gen.manual_seed(seed)
+
+        role = torch.full((self.N,), ROLE_HID, dtype=torch.long, device=device)
+        role[:S] = ROLE_IN
+        role[self.out_slice] = ROLE_OUT
+        self.role = role
+        self.role_oh = torch.nn.functional.one_hot(role, 3).float()
+        self.is_input = role == ROLE_IN
+        # what each sensor / motor means for the body (hidden agents: zeros)
+        self.sensor_ang = 2 * math.pi * torch.arange(S, device=device) / S
+        d = torch.tensor(EGO_DIRS, dtype=torch.float32, device=device)
+        self.dirs = d / d.norm(dim=-1, keepdim=True).clamp(min=1)          # (9,2) unit steps, stay = 0
+        port = torch.zeros(self.N, 3, device=device)
+        port[:S, 0], port[:S, 1] = self.sensor_ang.cos(), self.sensor_ang.sin()
+        port[S : S + 8, :2] = self.dirs[:8]
+        port[S + 8, 2] = 1.0
+        self.port = port
+
+        M, gf = cfg.n_markers, int(cfg.grad_features)
+        self.own_dim = 3 + 3 + 2 + 4 + M + 2 + 2 + 2 + gf
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 1 + 2 + 2 + 1 + 1 + M + gf
+        self.glob_dim = GLOB_DIM
+
+    # ------------------------------------------------------------------ layout
+    def _gen(self, layout_seed, offset=0):
+        if layout_seed is None:
+            return self.gen
+        g = torch.Generator(device=self.device)
+        g.manual_seed(layout_seed + offset)
+        return g
+
+    def reset(self, layout_seed: int | None = None) -> dict:
+        cfg, B, N, dev = self.cfg, self.B, self.N, self.device
+        g = self._gen(layout_seed)
+        pos = torch.rand(B, N, 2, generator=g, device=dev)
+        w = cfg.strip_width
+        pos[:, self.is_input, 0] *= w                                      # sensors: left strip
+        out = self.role == ROLE_OUT
+        pos[:, out, 0] = 1 - w + pos[:, out, 0] * w                        # motors: right strip
+        self.pos = pos
+        self.markers = torch.randn(B, N, cfg.n_markers, generator=g, device=dev)
+        # candidates: k_near nearest (self first) + k_far random
+        near = torch.cdist(pos, pos).topk(cfg.k_near, dim=-1, largest=False).indices
+        far = torch.randint(0, N, (B, N, cfg.k_far), generator=g, device=dev)
+        self.set_candidates(torch.cat([near, far], -1))
+        self.W = torch.zeros(B, N, self.K, device=dev)
+        self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
+        self.bias = torch.zeros(B, N, device=dev)
+        self.t = 0
+        self.trial_gen = self._gen(layout_seed, 1)
+        self._evaluate()
+        return self.observe()
+
+    def set_candidates(self, nbr: torch.Tensor):
+        """nbr (B,N,K): candidate targets of every agent (clears no axons; reset() calls it)."""
+        B, N, dev = self.B, self.N, self.device
+        self.nbr = nbr                                                     # (B,N,K)
+        offs = (torch.arange(B, device=dev) * N)[:, None, None]
+        self.dst = (nbr + offs).reshape(-1)                                # global target per slot
+        self.src = (torch.arange(N, device=dev)[None, :, None] + offs).expand(B, N, self.K).reshape(-1)
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        self.cdxy = self.pos[bidx, nbr] - self.pos[:, :, None, :]          # (B,N,K,2)
+        self.cdist = self.cdxy.norm(dim=-1)
+        self.is_self = nbr == torch.arange(N, device=dev)[None, :, None]
+        self.target_ok = ~self.is_input[nbr]                               # sensors are clamped
+
+    # -------------------------------------------------------------- the animal
+    def _resample_trials(self):
+        P, B, dev, g = self.cfg.forage_trials, self.B, self.device, self.trial_gen
+        r = torch.rand(2, P, B, 2, generator=g, device=dev)
+        self.start, self.food = r                                          # (P,B,2)
+        self.heading = 2 * math.pi * torch.rand(P, B, generator=g, device=dev)
+
+    def _log_conc(self, p, food):
+        return -(p - food).pow(2).sum(-1) / (2 * self.cfg.food_sigma ** 2)
+
+    def sense(self, a, th, food):
+        """Level readings of the sensor ring. a (...,P,B,2), th (...,P,B) -> (...,P,B,S)."""
+        ang = th[..., None] + self.sensor_ang
+        p = a[..., None, :] + self.cfg.sensor_radius * torch.stack([ang.cos(), ang.sin()], -1)
+        return torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3)
+
+    def simulate(self, W, bias, gate=None, record=False):
+        """Run the trials. W (B,N,K) (zeros where no axon), bias (B,N), gate (*lead,B,N) or None.
+
+        Returns {"score": (*lead,B), "found": (*lead,B)} and, with record, per-step tensors."""
+        cfg, B, N, S = self.cfg, self.B, self.N, self.S
+        P, Ksteps = cfg.forage_trials, cfg.forage_steps
+        lead = () if gate is None else gate.shape[:-2]
+        gate_p = None if gate is None else gate.unsqueeze(-3)              # (*lead,1,B,N)
+        wf, bf = W.reshape(-1), bias.reshape(-1)
+        food, a, th = self.food, self.start, self.heading
+        c0 = self._log_conc(a, food).exp()
+        x = torch.zeros(*lead, P, B, N, device=self.device)
+        eaten = 0.0
+        rec = {k: [] for k in ("xh", "pre", "x", "probs", "a", "th")} if record else None
+        for t in range(Ksteps):
+            s = self.sense(a, th, food)                                    # (...,P,B,S)
+            s = s.expand(*lead, P, B, S) if s.dim() < x.dim() else s
+            if gate_p is not None:
+                s = s * gate_p[..., :S]
+            xh = torch.cat([s, x[..., S:]], -1)                            # presynaptic state, sensors at t
+            xf = xh.reshape(*lead, P, B * N)
+            msg = xf[..., self.src] * wf
+            pre = torch.zeros_like(xf).index_add(-1, self.dst, msg) + bf
+            x_new = torch.tanh(pre).reshape(*lead, P, B, N)
+            if gate_p is not None:
+                x_new = x_new * gate_p
+            x = torch.cat([s, x_new[..., S:]], -1)
+            probs = torch.softmax(cfg.beta * x[..., self.out_slice], -1)   # (...,P,B,9)
+            v = cfg.step_size * probs @ self.dirs                          # ego frame
+            cos, sin = th.cos(), th.sin()
+            v = torch.stack([cos * v[..., 0] - sin * v[..., 1], sin * v[..., 0] + cos * v[..., 1]], -1)
+            if record:
+                rec["xh"].append(xh), rec["pre"].append(pre.reshape(*lead, P, B, N)), rec["x"].append(x)
+                rec["probs"].append(probs), rec["a"].append(a), rec["th"].append(th)
+            moving = v.pow(2).sum(-1) > 1e-8                               # heading follows the movement
+            vx = torch.where(moving, v[..., 0], torch.ones_like(v[..., 0]))
+            vy = torch.where(moving, v[..., 1], torch.zeros_like(v[..., 1]))
+            th = torch.where(moving, torch.atan2(vy, vx), th)
+            a = (a + v).clamp(0, 1)
+            eaten = eaten + self._log_conc(a, food).exp()
+        out = {"score": (eaten / Ksteps - c0).mean(-2),
+               "found": ((a - food).norm(dim=-1) < cfg.found_radius).float().mean(-2)}
+        if record:
+            out["rec"] = {k: torch.stack(v) for k, v in rec.items()}       # (Ksteps,P,B,...)
+            out["a_end"] = a
+        return out
+
+    # ------------------------------------------------------------------ credit
+    def market_credit(self, rec, W, bias):
+        """Budget-balanced payments: motors are paid for the food their votes gain, every neuron
+        passes market_pass of its income back to its suppliers (by |input| share, or signed) one step
+        earlier. Returns (B,N) credit; its sum over agents equals the sum paid to the motors."""
+        cfg, B, N, S = self.cfg, self.B, self.N, self.S
+        Ksteps, P = rec["xh"].shape[:2]
+        sig2 = cfg.food_sigma ** 2
+        wf, bf = W.reshape(-1), bias.reshape(-1)
+        nz = (W != 0).reshape(-1)
+        src, dst, wf = self.src[nz], self.dst[nz], wf[nz]
+        carry = torch.zeros(P, B * N, device=self.device)
+        kept = torch.zeros(P, B * N, device=self.device)
+        for t in reversed(range(Ksteps)):
+            a, th, probs = rec["a"][t], rec["th"][t], rec["probs"][t]
+            c = self._log_conc(a, self.food).exp()
+            grad = c[..., None] * (self.food - a) / sig2                   # (P,B,2) food gradient
+            cos, sin = th.cos()[..., None], th.sin()[..., None]
+            dx, dy = self.dirs[:, 0], self.dirs[:, 1]
+            dw = torch.stack([cos * dx - sin * dy, sin * dx + cos * dy], -1)   # (P,B,9,2) world dirs
+            pay = cfg.step_size * (Ksteps - t) / Ksteps * probs * (dw * grad[..., None, :]).sum(-1)
+            R = carry.reshape(P, B, N).clone()
+            R[..., self.out_slice] += pay
+            R = R.reshape(P, B * N)
+            z = rec["xh"][t].reshape(P, B * N)[:, src] * wf                # (P,E)
+            denom = torch.zeros_like(R).index_add(-1, dst, z.abs()) + bf.abs() + 1e-6
+            if cfg.market_signed:
+                sgn = torch.sign(rec["pre"][t].reshape(P, B * N))
+                share = z * sgn[:, dst] / denom[:, dst]
+            else:
+                share = z.abs() / denom[:, dst]
+            passed = cfg.market_pass * R[:, dst] * share
+            carry = torch.zeros_like(R).index_add(-1, src, passed)
+            kept = kept + R - torch.zeros_like(R).index_add(-1, dst, passed)
+        kept = kept + carry                                                # sensors keep what they get at t = 0
+        return kept.reshape(P, B, N).mean(0)
+
+    def exact_credit(self, W, bias, chunk: int = 64):
+        """G - G(without agent i) for every agent (N+1 runs; reference only)."""
+        B, N = self.B, self.N
+        base = self.simulate(W, bias)["score"]
+        D = torch.zeros(B, N, device=self.device)
+        for s in range(0, N, chunk):
+            idx = torch.arange(s, min(N, s + chunk), device=self.device)
+            gate = torch.ones(len(idx), B, N, device=self.device)
+            gate[torch.arange(len(idx)), :, idx] = 0
+            D[:, idx] = (base[None] - self.simulate(W, bias, gate)["score"]).T
+        return D
+
+    # -------------------------------------------------------------- evaluation
+    def own_cost(self):
+        """(B,N) what each agent pays (+) or receives (-) for axons: length cost and axon fees."""
+        cfg = self.cfg
+        cost = cfg.wire_cost * ((self.W * self.E).abs() * self.cdist).sum(-1)
+        if cfg.axon_fee:
+            outdeg, indeg = self.degrees()
+            cost = cost + cfg.axon_fee * outdeg
+            if cfg.fee_mode == "transfer":
+                cost = cost - cfg.axon_fee * indeg
+            elif cfg.fee_mode != "sink":
+                raise ValueError(cfg.fee_mode)
+        return cost
+
+    def _evaluate(self):
+        cfg, B, N = self.cfg, self.B, self.N
+        self._resample_trials()                                            # fresh trials every time
+        Wm = self.W * self.E
+        gf = cfg.grad_features
+        need_rec = True
+        with torch.enable_grad():
+            Wl = Wm.detach().clone().requires_grad_(gf)
+            bl = self.bias.detach().clone().requires_grad_(gf)
+            gate = torch.ones(B, N, device=self.device, requires_grad=cfg.credit == "taylor")
+            r = self.simulate(Wl, bl, gate, record=need_rec)
+            leaves = [x for x in (gate, Wl, bl) if x.requires_grad]
+            if leaves:
+                grads = torch.autograd.grad(r["score"].sum(), leaves)
+                grads = [g.nan_to_num(0.0, 0.0, 0.0) for g in grads]
+                gd = dict(zip([id(x) for x in leaves], grads))
+        score = r["score"].detach()
+        rec = {k: v.detach() for k, v in r["rec"].items()}
+        if cfg.credit == "taylor":
+            credit = gd[id(gate)]
+        elif cfg.credit == "market":
+            credit = self.market_credit(rec, Wm, self.bias)
+        elif cfg.credit == "exact":
+            credit = self.exact_credit(Wm, self.bias)
+        else:
+            raise ValueError(cfg.credit)
+        self.gW = gd[id(Wl)] if gf else None
+        self.gb = gd[id(bl)] if gf else None
+        self.score, self.found, self.credit = score, r["found"].detach(), credit
+        self.cost = self.own_cost()
+        self.G = score - self.cost.sum(-1)
+        self.phi_G, self.phi_own = self.G, credit - self.cost
+        # activity statistics for observations
+        x = rec["x"]                                                       # (Ksteps,P,B,N)
+        self.act_mean = x.mean((0, 1))
+        self.act_std = x.std((0, 1))
+        Ks, P = x.shape[:2]
+        flat = x.reshape(Ks * P, B, N)
+        pick = torch.randint(0, Ks * P, (cfg.corr_samples,), generator=self.trial_gen, device=self.device)
+        z = flat[pick].permute(1, 2, 0)                                    # (B,N,samples)
+        self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
+        self.last_rec, self.a_end = rec, r["a_end"].detach()
+
+    # -------------------------------------------------------------- dynamics
+    def degrees(self):
+        outdeg = self.E.sum(-1)
+        indeg = torch.zeros(self.B * self.N, device=self.device).index_add(
+            0, self.dst, self.E.reshape(-1).float()).reshape(self.B, self.N)
+        return outdeg, indeg
+
+    def masks(self):
+        cfg = self.cfg
+        outdeg, indeg = self.degrees()
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
+        room = (outdeg < cfg.max_out)[..., None] & (indeg[bidx, self.nbr] < cfg.max_in)
+        set_mask = self.target_ok & (self.E | room)
+        prune_mask = self.E
+        op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
+                               prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool)], -1)
+        return op_mask, set_mask, prune_mask
+
+    def step(self, op, target, value):
+        """op, target (slot index), value (weight or bias): (B,N)."""
+        cfg = self.cfg
+        _, set_mask, _ = self.masks()
+        E_old = self.E
+        tk = target[..., None]
+        ok_set = (op == OP_SET_W) & set_mask.gather(-1, tk).squeeze(-1)
+        ok_pr = (op == OP_PRUNE) & self.E.gather(-1, tk).squeeze(-1)
+        hit = torch.zeros_like(self.E).scatter_(-1, tk, True)
+        setw = hit & ok_set[..., None]
+        prune = hit & ok_pr[..., None]
+        W = torch.where(setw, value[..., None], self.W)
+        E = (self.E | setw) & ~prune
+        # simultaneous new axons may exceed a target's max_in: drop the new ones to that target
+        indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())
+        over = (indeg > cfg.max_in)[self.dst].reshape(E.shape)
+        E = E & ~(over & ~E_old)
+        self.E, self.W = E, W * E
+        setb = (op == OP_SET_B) & ~self.is_input[None]
+        self.bias = torch.where(setb, value, self.bias)
+        self.t += 1
+        done = self.t >= self.T
+        oldG, oldown = self.phi_G, self.phi_own
+        if done or self.t % cfg.eval_every == 0:
+            self._evaluate()
+        rG, rown = self.phi_G - oldG, self.phi_own - oldown
+        info = {"G": self.G, "score": self.score, "found": self.found, "cost": self.cost.sum(-1)}
+        return self.observe(), rG, rown, done, info
+
+    # ----------------------------------------------------------- observation
+    def observe(self) -> dict:
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        op_mask, set_mask, prune_mask = self.masks()
+        outdeg, indeg = self.degrees()
+        bidx = torch.arange(B, device=self.device)[:, None, None]
+        gs = cfg.grad_scale
+        Gb = self.G[:, None].expand(B, N)
+        own = [self.role_oh[None].expand(B, -1, -1), self.port[None].expand(B, -1, -1), self.pos,
+               (outdeg.float() / cfg.max_out)[..., None], (indeg / cfg.max_in)[..., None],
+               (self.bias / cfg.w_max)[..., None], torch.full((B, N, 1), self.t / self.T, device=self.device),
+               self.markers, self.act_mean[..., None], self.act_std[..., None],
+               Gb[..., None], self.score[:, None, None].expand(B, N, 1),
+               torch.tanh(gs * N / 16 * self.credit)[..., None], (self.cost * N)[..., None]]
+        if cfg.grad_features:
+            own.append(torch.tanh(gs * self.gb)[..., None])
+        own = torch.cat(own, -1)
+        # candidates
+        j = self.nbr
+        okeys = (bidx * N + torch.arange(N, device=self.device)[None, :, None]) * N + j   # i -> j
+        rkeys = (bidx * N + j) * N + torch.arange(N, device=self.device)[None, :, None]   # j -> i
+        e_ji = torch.isin(rkeys, okeys[self.E]).float()
+        zj = self.act_z.reshape(B * N, -1)[(j + bidx * N).reshape(-1)].reshape(B, N, K, -1)
+        corr = (self.act_z[:, :, None, :] * zj).mean(-1)
+        cand = [self.cdxy, self.cdist[..., None], self.role_oh[j], self.port[j],
+                self.E.float()[..., None], (self.W / cfg.w_max)[..., None], e_ji[..., None],
+                (indeg[bidx, j] / cfg.max_in)[..., None], (outdeg[bidx, j].float() / cfg.max_out)[..., None],
+                self.act_mean[bidx, j][..., None], torch.tanh(gs * N / 16 * self.credit[bidx, j])[..., None],
+                corr[..., None], self.is_self.float()[..., None], self.markers[bidx, j]]
+        if cfg.grad_features:
+            cand.append(torch.tanh(gs * self.gW)[..., None])
+        cand = torch.cat(cand, -1)
+        glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T)], -1)
+        pooled = torch.cat([own.mean(1), own.amax(1)], -1)                 # (B, 2*own_dim)
+        return {"own": own, "cand": cand, "glob": glob, "pooled": pooled,
+                "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask}

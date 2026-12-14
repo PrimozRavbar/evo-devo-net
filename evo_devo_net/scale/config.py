@@ -1,0 +1,99 @@
+"""Configuration for phase 2: many hyper-neurons, local candidates, cheap credit."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+
+@dataclass
+class ScaleEnvConfig:
+    n_agents: int = 256
+    # body: a ring of level sensors fixed to the body, 9 moves relative to the heading
+    n_sensors: int = 8           # sensor k sits at angle 2*pi*k/n_sensors from the heading (k=0 front)
+    sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
+    forage_trials: int = 8
+    forage_steps: int = 30
+    food_sigma: float = 0.25
+    step_size: float = 0.05
+    beta: float = 5.0            # softness of the move choice
+    found_radius: float = 0.1
+    # graph
+    k_near: int = 24             # candidate partners: the k_near nearest agents (self included) ...
+    k_far: int = 8               # ... plus k_far random agents (long-range options), re-drawn each episode
+    max_out: int = 16            # outgoing axons per agent
+    max_in: int = 16             # incoming axons per agent
+    strip_width: float = 0.15    # sensors in the left strip, motors in the right strip
+    growth_steps: int = 16
+    w_max: float = 10.0
+    wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
+    axon_fee: float = 0.0        # owner pays this per outgoing axon (the value in use; the trainer ramps it)
+    fee_mode: str = "transfer"   # transfer: the fee goes to the axon's target (money stays in the system,
+                                 # agents are paid for being connected to); sink: the fee is a cost
+    n_markers: int = 4
+    # credit (per-agent reward) without ablations
+    credit: str = "market"       # taylor: first-order D_i = dG/dgate_i (one backward pass)
+                                 # market: food is paid to the motors and flows back along axons
+                                 # exact : N+1 ablated runs (reference only; small N)
+    market_pass: float = 0.8     # market: share of its income a neuron passes on to its suppliers
+    market_signed: bool = False  # market: split by signed input share (inputs against the net drive are
+                                 # charged) instead of |input| share
+    alpha: float = 0.5           # A_i = alpha * A_G + (1 - alpha) * A_own (each normalized)
+    eval_every: int = 1          # evaluate the network every k growth steps (potential-based rewards)
+    grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
+    grad_scale: float = 5.0
+    corr_samples: int = 32       # activity samples used for candidate correlations
+
+
+@dataclass
+class ScaleModelConfig:
+    enc_hidden: int = 256
+    cand_hidden: int = 64
+    init_log_std: float = -0.5
+    mean_bound: float = 2.5
+    log_std_range: tuple = (-1.5, 0.5)
+
+
+@dataclass
+class ScalePPOConfig:
+    n_envs: int = 16
+    iterations: int = 300
+    lr: float = 1e-3
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip: float = 0.2
+    epochs: int = 4
+    minibatches: int = 4
+    value_coef: float = 0.5
+    entropy_coef: float = 0.01
+    max_grad_norm: float = 0.5
+    store_agents: int = 64       # agents per env stored for the update (random each episode)
+    axon_fee: float = 5e-4       # final per-axon fee, ramped linearly from 0 ...
+    fee_start: int = 50          # ... starting at this iteration ...
+    fee_full: int = 150          # ... to the full fee at this one
+
+
+@dataclass
+class ScaleConfig:
+    env: ScaleEnvConfig = field(default_factory=ScaleEnvConfig)
+    model: ScaleModelConfig = field(default_factory=ScaleModelConfig)
+    ppo: ScalePPOConfig = field(default_factory=ScalePPOConfig)
+    seed: int = 0
+    use_cuda: bool = False
+    log_every: int = 10
+    out_dir: str = "runs/scale"
+    init_from: str | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ScaleConfig":
+        cfg = cls()
+        for k, v in d.items():
+            sub = getattr(cfg, k, None)
+            if isinstance(v, dict) and sub is not None:
+                for kk, vv in v.items():
+                    if hasattr(sub, kk):
+                        setattr(sub, kk, tuple(vv) if isinstance(vv, list) else vv)
+            elif hasattr(cfg, k):
+                setattr(cfg, k, v)
+        return cfg
