@@ -545,3 +545,14 @@ iteration on 4 CPU threads).
     gated approach/flee through 16 hidden units 0.13 at 1 tick, **0.35 at 2 ticks** (reaches the food on every
     food trial). Random overgrown wiring (4 axons per agent, N = 512), learned: full net 0.106 (1 tick) / 0.135
     (2 ticks); its 81 direct sensor → motor axons alone 0.008. Here the hidden wiring does the work.
+14. **Avoid world: sensor gain matters.** With `contrast_gain=1` the ring readings are about ±0.04, too weak to
+    pass through a gated unit at the weights agents set or learning reaches. Random overgrown wiring (4 per
+    agent, 2 ticks), learned: contrast gain 1 → 0.088; 3 (init w 0.3) → 0.183; 10 → 0.216; 10 (init w 0.3) →
+    0.243, above the best direct controller (0.199). Larger learning rates do not substitute (gain 1: lr 0.1 →
+    0.088, 0.3 → 0.055, 1.0 → 0.005; noise weights drift faster).
+    Training runs (17 sensors, 2 ticks, free connections, no cut, continuing the stage-1 policy):
+
+    | run | contrast gain | G | found | axons per agent |
+    |---|---|---|---|---|
+    | av1 | 1 | about 0.075 (iterations 2–20) | 0.06 | 5.3 → 4.4 |
+    | av2 | 10 | 0.296 at iteration 1, 0.22–0.23 through iteration 20 | 0.17–0.50 | 5.4 → 3.6 |
