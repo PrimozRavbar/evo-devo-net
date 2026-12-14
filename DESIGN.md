@@ -1,0 +1,300 @@
+# evo-devo-net: design (v1)
+
+A multi-agent system where **each agent is a hyper-neuron**. The agents grow a network
+of themselves, and that network has to solve a task. All agents share one actor-critic
+network and are trained with **MAPPO**. Agents compete with each other, but the reward stays
+tied to a global objective.
+
+## 1. Agents and layout
+
+- **N = 32 agents**, one node each: 3 **input** agents, 1 **output** agent and 28 **hidden** agents.
+- **Positions** are random in the unit square and **re-drawn every episode**.
+  - `role_placement="strips"` (default): input agents sit in a left strip (x ≤ 0.15), the output
+    agent in a right strip (x ≥ 0.85), and hidden agents anywhere. Signals have to cross the
+    square, so every episode is about as hard as any other and the wiring cost always matters.
+  - `role_placement="random"`: roles go anywhere. Use it to test generalization.
+- Agent indices are fixed (inputs first, then the output, then hidden), but **the policy never
+  sees an index**. It sees only features (role, positions, connections, activations).
+
+## 2. Episode = growth phase (Option 1, "growth cone")
+
+An episode has **T growth steps** (`growth_steps`, default 16). At every step **all agents act
+at once**. One action has three parts:
+
+| Part | Type | Meaning |
+|---|---|---|
+| operation | categorical | `set weight` · `set bias` · `prune` · `no-op` |
+| target j | categorical over all N agents, by **scoring each candidate** | the axon's target (for set weight / prune) |
+| value | Gaussian u, value = w_max·tanh(u) | the weight (set weight) or the agent's own bias (set bias) |
+
+Rules:
+- `set weight` on an existing connection i→j overwrites its weight. On a new one it uses one of
+  i's outgoing slots and one of j's incoming slots.
+- **Budgets:** at most `max_out` outgoing (4) and at most `max_in` incoming (4) connections per agent.
+- **Competition for slots:** when more agents request new connections to j than j has free
+  slots, a random priority decides the winners. The others' requests fail.
+- Inputs are held at the input bits, so nothing can connect *into* an input and inputs have no bias.
+- **Any topology**, cycles and self-loops included.
+- Invalid actions are masked out of the policy.
+
+The choice of target doesn't depend on agent IDs. Each candidate j is described *relative to the
+acting agent i*: dx, dy, distance, j's role, the weights i→j and j→i, j's in- and out-degree and
+whether j is full, self-flag, and **j's activation pattern** over the task inputs. A small shared
+MLP scores every candidate. This works for any N.
+
+> Change from the discussion: "no-op" is an operation, not an extra target candidate. It does
+> the same job without a second way to express it.
+
+## 3. What the grown network computes
+
+The network runs for **S synchronous steps** (`prop_steps`, default 10):
+
+    x_j ← tanh( Σ_i W_ij · x_i + b_j )        input agents held at the input bits (±1)
+
+The output agent is read at step S. Cycles are fine because tanh keeps values bounded.
+
+Tasks live in `tasks.py` (a `Task` gives the number of input and output agents, how to run the
+network, the score, the lifetime-learning loss, and the per-agent correlation features).
+
+**Boolean tasks** are functions of the 3 input bits, all balanced: `copy` (bit 0), `xor` (bits 0, 1),
+`majority3` and `parity3`. Training starts with the easy ones.
+
+**`forage` (closed loop, the "animal").** The grown network is an animal's brain in the unit square.
+Food is a Gaussian concentration field c(p) = exp(−|p − food|²/2σ²) (σ = 0.25). Each of 8 trials draws
+a new food position, start position and heading.
+
+- **Sensors (default `sensor_mode="local"`):** 5 input agents form a tiny patch at the body
+  (spacing 0.003), each reporting the level tanh(1 + log c / 3). The patch is too small to sense
+  direction: one move (0.05) changes a reading about 15× more than it varies across the patch.
+  **The animal has to infer the gradient from its own movement,** by comparing readings over time.
+  With `local_phasic=K`, the last K patch sensors adapt like real chemoreceptors: they report
+  the change since the last step, tanh(2·Δlog c).
+- **Moves (default `motor_frame="ego"`):** 9 output agents stand for 8 directions *relative to
+  the heading* (forward, forward-left, left, back-left, back, back-right, right, forward-right)
+  plus stay. The heading follows the actual movement. With world-frame moves, "keep going while
+  food increases" would need a remembered compass heading. With body-relative moves, it is a forward bias.
+- **Loop:** for 30 world steps, clamp the sensors, run the network for **1** step (its state persists
+  across world steps, so a hidden agent holds the previous reading), take softmax(β·outputs) (β = 5) as a soft
+  move choice, and step 0.05 along the expected direction.
+- **Score:** mean food concentration over the trajectory minus the concentration at the start (an
+  animal that stands still scores 0). acc = the fraction of trials that end within 0.1 of the food.
+  The soft choice keeps the trajectory differentiable, so lifetime learning and gradient features
+  backprop through the closed loop.
+
+Hand-built references (held-out trials):
+
+| Network | Score | Found |
+|---|---|---|
+| stand still / empty | 0 | 2% |
+| straight line (forward bias) | −0.05 | 2% |
+| tonic, time comparison: hidden h ← s (w 1); turn-left ← −10·s + 12.5·h; forward bias 1 | 0.17–0.19 | 6% |
+| phasic sensor → turn left (w −5), forward bias 1 | 0.03 | 1% |
+| the same + 20 learning steps (lr 0.5) | 0.26 | 45% |
+
+The tonic circuit is a knife edge: it subtracts two nearly equal signals with gain 10, so
+weight changes of 0.2 break it. That's why lifetime learning used to destroy it (0.20 → 0) and why
+it needs `w_max` ≈ 10. The older compass sensors (`sensor_mode="weber"` or `"absolute"`, offset 0.08,
+`motor_frame="world"`) are still available. There, hand-built chemotaxis scores 0.43 (weber) / 0.37
+(absolute).
+
+## 4. Rewards: mixed cooperation and competition
+
+- **Task score** (smooth, in [-1, 1]): `score = mean_p( y_p · out_p )`. A constant output scores 0.
+  Accuracy (sign of the output) is logged too.
+- **Global objective:** `G = score − c · Σ_ij |w_ij| · dist_ij`. This is wiring economy: strong,
+  long axons cost more.
+- **Difference reward:** `D_i = G − G(network without agent i)`. Removing agent i means removing
+  its connections and bias and silencing it. That covers its wiring cost as well, so `D_i` equals
+  i's contribution to the task minus its own wiring. All N ablations are one batched forward pass.
+- **Agent reward:** `r_i = α·G + (1−α)·D_i`, with α = 1 for pure cooperation, 0 for competing for credit.
+- **Dense, potential-based** (`dense_reward=True`): every step pays the *change* in G and in D_i.
+  Over an episode the rewards add up to the final G and D_i, so the optimal policy is unchanged
+  and agents get feedback at every step.
+
+There are two sources of competition, both aligned with G:
+1. **Competing for credit (D_i):** a redundant agent earns about nothing, and wiring that
+   doesn't help costs it directly.
+2. **Competing for resources:** limited outgoing budgets and limited, contested incoming slots.
+
+## 5. Model: one shared actor-critic network (`model.py`)
+
+- **Trunk:** a 2-layer MLP encoder (width 256) of the agent's own local observation: role,
+  position, degrees, bias, time, current G and score, its own D_i, its activation pattern, and
+  the target pattern. With `use_gru` (`--gru`) a **GRUCell (512)** sits on top of the encoder. Each
+agent's hidden state is carried through the 16 growth steps (stored in the rollout, so PPO
+re-evaluates every step with the hidden state it acted with; no BPTT through growth). Every later
+layer then reads the 512-dim state. Off by default.
+- **Actor heads:** the candidate scorer gives, for every j, [logit_set, logit_prune, weight mean].
+  The op head uses the trunk plus mean- and max-pooled candidate features. The bias head gives
+  the bias mean. A learned log-std is used for the weight and for the bias.
+- **Critic: centralized** (this is what makes it MAPPO rather than IPPO). It takes the trunk
+  features plus an embedding of the global state: a permutation-invariant node encoder with one
+  round of weighted message passing along the connections, mean- and max-pooled, plus G and t.
+  It has **two value heads, V_G and V_D**.
+- Parameters are shared across all agents. Agents behave differently because of their own observations.
+
+## 6. Training: MAPPO (`mappo.py`)
+
+- `n_envs` environments run in parallel as **batched torch tensors**, B × N agents. One rollout
+  is one episode per environment.
+- GAE runs separately for G and for D, and the advantages are mixed:
+  `A = α·A_G + (1−α)·A_D`, then normalized. α is applied only to advantages, so it can change
+  during training without retraining the critic.
+- Clipped PPO objective, value loss on both heads, entropy bonus (operation + target + Gaussian),
+  gradient clipping, Adam.
+- **Device:** always CPU. CUDA only when asked for (`use_cuda=True`, `--cuda`, or `USE_CUDA = True` in the notebook) and available.
+
+## 7. Additions made during tuning
+
+Each of these was added to fix a specific problem found in training. All are config options.
+
+| Option (default) | What it does | Why it was added |
+|---|---|---|
+| target correlation `corr` (always on) | Each agent and candidate exposes mean(act·y), how well its activity matches the target | Otherwise the policy first has to learn a dot product before it can tell which signals are useful |
+| residual correlation `rescorr` (always on) | Correlation of an agent's centered activity with the remaining error, y − output (the idea behind cascade-correlation) | Hidden agents can see whether they could fix what the network still gets wrong |
+| `n_markers` (4) | Random identity features per agent, re-drawn each episode, seen by the agent and by others when it's a candidate | Breaks symmetry: with a shared policy and similar observations, all hidden agents did the same thing (every one became an OR unit) |
+| `mean_bound` (2.5), `log_std_range` | Bounds the pre-tanh Gaussian mean and the log-std | The weight distribution collapsed to "+3 always", so negative weights were never sampled |
+| `grad_features` (on) | Agents sense dScore/dw for each existing or potential axon, and dScore/db, by backprop through the S steps | A local error signal, like neuromodulation. Weak when units are saturated |
+| `signal_dim` (0 = off), `signal_rounds` | Learned signaling: each agent emits a message, which travels along axons in both directions and as a broadcast. Candidates show their message to the agents scoring them. Fully differentiable | Agents can tell each other what they compute, like guidance cues in development |
+| `learn_steps` (0 = off), `learn_lr` | **Lifetime learning (Baldwin effect):** after growth, the network's existing weights and biases get K gradient steps before G is measured. Topology never changes during learning, and each ablated network learns separately, so D_i stays exact | The decisive fix for xor; see below |
+| `dense_D` (on); `--sparse-D` | With lifetime learning, the exact learned D_i is computed only at the episode end. During growth, each agent gets its **own wiring cost** (its incoming and outgoing axons) as a per-step potential, so rewards still add up to exactly the final D_i | About 4× faster rollouts with 32 agents (ablated networks learn only once per episode) |
+| `agent_subsample` (0 = all) | The PPO update uses a random subset of agents per environment (only without signaling, where each agent's action depends only on its own rows) | The update is O(N²) in candidates and is the bottleneck with 32 agents |
+| `init_from` / `curriculum.run_curriculum` | Start from a checkpoint, or chain stages with different settings | The policy doesn't depend on N, so learning with 8 agents and moving to 32 works (see below) |
+
+## 8. Findings so far
+
+1. **The learning code works.** copy with 8 agents is solved in about 20 iterations (97% of games).
+2. **Training with 32 agents from scratch is slow**, because with 28 hidden agents wiring at
+   random, the one useful connection is rarely found (6% of random episodes). **A curriculum over
+   agent count fixes it:** a policy trained with 8 agents solves copy in 88% of 32-agent games
+   with no extra training.
+3. **xor without lifetime learning is stuck at 75% accuracy.** Agents build several redundant OR
+   units, so turning one into an AND detector changes nothing and earns nothing. Escaping needs
+   several agents to change exact weights at once. Markers, bounded weights, gradient sensing,
+   wiring cost (which either collapses the network or ends at the same plateau), α and entropy
+   all failed to escape it.
+4. **Lifetime learning breaks the trap.** Development builds the structure and learning tunes it.
+   xor with 8 agents, `learn_steps=20`, cost 0.002, 200 iterations. Fraction of games solved exactly:
+
+   Mean over the last 20 iterations, 4 seeds each (fraction solved / G):
+
+   | α | seed 0 | seed 1 | seed 2 | seed 3 | **mean** |
+   |---|---|---|---|---|---|
+   | 0 (pure competition, D_i) | 0.20 / 0.44 | 0.11 / 0.38 | 0.50 / 0.61 | 0.45 / 0.59 | **0.32 / 0.51** |
+   | 0.5 (mixed) | 0.65 / 0.72 | 0.24 / 0.47 | 0.13 / 0.38 | 0.55 / 0.63 | **0.40 / 0.55** |
+   | 1 (pure cooperation, G) | 0.29 / 0.48 | 0.81 / 0.76 | 0.12 / 0.41 | 0.17 / 0.42 | **0.35 / 0.52** |
+
+   The mixed setting has the best average, but **seed-to-seed variance is far larger than the
+   differences between α values**, so 200 iterations can't separate them. Needed: longer runs,
+   more seeds, or lower-variance training (for example, larger batches).
+5. **parity3** (8 agents, α = 0.5, same settings): 73% of games solved exactly and 93% accuracy
+   after 300 iterations. Moving it to more agents works less well than it did for copy: with no
+   extra training, 9% solved with 16 agents and 3% with 32, because the policy keeps wiring as
+   heavily as with 8 agents and floods the network. Fine-tuning with 16 agents recovers: 42% solved
+   after 80 iterations, still rising.
+
+6. **Scaling to 32 agents is the open problem.** Starting from the 8-agent policies and using
+   lifetime learning with sparse D_i:
+   - xor (cost 0.002): 10–30% of games solved after 150 iterations, fluctuating, against 69% with 8 agents.
+   - parity3 (8 → 16 → 32 agents): 50% solved with 16 agents; with 32 agents (cost 0.006), 2–8% solved after 150 iterations.
+   - **Tragedy of the commons over input slots:** with 32 agents, almost every incoming slot is taken
+     (about 110 connections). When one agent prunes, another fills the slot at once, so the total
+     wiring cost doesn't fall even at high cost. The first version of sparse D_i made this worse,
+     because during growth each agent felt wiring cost only through the shared G. **Giving each
+     agent its own wiring cost as a per-step potential fixed the direction:** at cost 0.006,
+     connections fell from 109 to about 75 and pruning rose from 8% to 14–16% of actions. Task
+     performance hasn't caught up yet.
+   - Training is slow on CPU (about 13 s per iteration with 32 agents). More iterations, a GPU,
+     `agent_subsample`, or a gentler step (8 → 16 → 24 → 32 agents) are the obvious next things to try.
+
+7. **A gentler curriculum, 8 → 16 → 32, works much better** (with sparse D_i and
+   `agent_subsample=8`, about 2.5 s/iteration with 16 agents and 7 s with 32):
+   - xor: 45–53% solved with 16 agents after 150 iterations, then **41% with 32 agents**
+     (mean of the last 10 iterations), against 16% for a direct 8 → 32 jump.
+   - parity3: 45% solved with 16 agents. Going to 32 agents needs a **lower learning rate**:
+     about 3% at lr 1e-3 (the policy drifts and entropy rises), **20–25% at 3e-4**, and 15–19% at
+     1e-4 (with steady pruning, 106 → 80 connections).
+   - Lifetime learning isn't the limit for parity with 32 agents: 60 instead of 20 learning steps
+     raises the average score (0.40 → 0.52) but not the fraction solved.
+8. **Signaling** (xor, 8 agents, 4 seeds, `signal_dim=4`): 35% solved and G 0.52, against 40% and
+   0.55 without it. No benefit on this task, which is probably too simple to need communication.
+9. **Migration** (`--allow-move`; xor, 8 agents, cost 0.006, 1 seed): 64% solved and
+   G 0.62, against 59% and 0.59 without movement. Agents use "move" in about 9% of actions, but
+   wiring cost didn't fall (0.094 vs 0.091), so they don't yet use movement to shorten axons.
+   Inconclusive.
+10. **Foraging: the policy overfit the scored trials.** In the first version, each episode drew 8
+    food/start trials once, and every observation (activity, G, D, dScore/dbias) came from those same
+    trials. The policy learned to grow **no connections at all** and to set the 9 motor biases
+    so the animal drifted toward that episode's food on average: score +0.08, without sensing
+    anything. Lifetime learning made it worse, since it also trained on the scored trials. Fix
+    (`Task.fresh_trials`): forage draws new trials at **every** evaluation, and lifetime learning
+    uses a separate set of **experience trials**. The network is always scored on trials it has
+    never seen. Now a bias-only drift scores −0.04 to −0.07, hand-built chemotaxis +0.37, and random dense
+    sensor→motor wiring improves from −0.01 to +0.09 (20 learning steps, lr 2) and +0.13 (40 steps) on held-out trials,
+    so learning generalizes. Learning that is too weak (10 steps, lr 0.5) gives only +0.03, which is not enough
+    to make wiring worth its cost. Training runs use 20 steps at lr 2.
+11. **Lifetime learning keeps the best weights.** Gradient steps through 30 closed-loop world steps
+    can overshoot badly on sharp landscapes: 5 steps at lr 0.1 took the tonic forager from 0.20 to
+    0.00 on its own experience trials. Each network now keeps the best weights it saw on its experience
+    trials (this costs one extra forward pass), so learning never makes it worse there.
+12. **Sensing design decides learnability** (compass sensors, before the switch to local sensing). With 2c − 1 sensors, one
+    sensor→motor axon is mostly a constant bias (the sensors read ≈ −1 away from food), and every
+    run collapsed to an empty network. With adapting (Weber) compass sensors, one correct axon is
+    worth 0.11, and the learning runs held 25 connections and reached 0.07 (11% found) by iteration 100. Local
+    sensing (the default now, at the user's request) is harder again; see 13.
+13. **The agents grew a run-and-tumble forager (local sensing, 2 phasic sensors, no wiring cost).**
+    16 agents, α = 0.5, lr 1e-3, `--sparse-D --agent-subsample 8`, w_max 10, 20 learning steps at lr 0.5,
+    450 iterations. The run sits near 0 for ~250 iterations, then takes off as the policy turns sparse
+    (no-op share 0.8, 4–7 connections): G 0.20, 38% of trials end at the food (the logged values are
+    held-out trials). The trained policy is `checkpoints/forage_phasic16.pt`. Re-evaluated on 64
+    fresh layouts (sampled actions): score 0.20 ± 0.02, found 34%.
+    - **What it grows:** a phasic sensor (nodes 3, 4) → strong positive axons (w ≈ 7–10) onto the
+      forward, forward-left and forward-right outputs. When the concentration rises, the animal runs
+      straight. When it falls, the forward votes drop and the move spreads over left, back and right:
+      it turns. This is bacterial chemotaxis (klinokinesis), and the paths curve around and into the food
+      (`docs/forage_paths.png`).
+    - **Ablations:** without the phasic sensors, the score is 0.00. Without the tonic sensors, it is 0.20
+      (unchanged). The animal infers the gradient only from how its readings change as it moves.
+    - **Innate rather than learned:** with lifetime learning switched off, the grown network still scores 0.18
+      of 0.20.
+    - **Variance between seeds:** 2 of 3 seeds reach G ≈ 0.2. Seed 2 took off at iteration ~280 and ended at
+      0.17–0.20 (27–38% found). Seed 0 reached 0.08–0.10 (15% found) by iteration 450, with the same motif still forming.
+    - **Tonic only (open):** the network must compare readings itself with a hidden memory agent. A run from
+      scratch stayed at 0 for 320 iterations. A run started from the phasic policy stayed at 0 for 450 iterations: its motif
+      (sensor → forward) gives only a constant forward bias with tonic sensors, and the policy found no memory circuit.
+    - **Wiring cost:** at cost 0.0006, runs pruned to 2–5 connections before finding the motif and stalled
+      near 0.05. At cost 0, the runs keep enough connections to explore, and the policy prunes them anyway once
+      the motif is found.
+    - **Deterministic play** (argmax op) is mostly no-op and grows almost nothing. Evaluate by sampling,
+      as in training.
+
+## 9. Files
+
+```
+evo_devo_net/config.py   dataclass configs + device selection
+evo_devo_net/env.py      batched growth environment, G and D_i, lifetime learning, migration
+evo_devo_net/tasks.py    Boolean tasks and the foraging task
+evo_devo_net/model.py    shared actor-critic
+evo_devo_net/mappo.py    rollouts, GAE, PPO update, training loop
+evo_devo_net/viz.py      training curves, network drawing, truth table, foraging paths
+evo_devo_net/curriculum.py   multi-stage training (e.g. 8 agents, then 32)
+train.py                 command-line training (writes runs/<name>/{config.json,log.csv,model.pt})
+notebooks/colab_demo.ipynb   run everything in Colab
+tests/test_env.py        environment and model checks
+```
+
+## 10. Milestones
+
+1. ✅ Environment, tests, MAPPO with a feedforward trunk.
+2. ✅ copy, xor and parity3 with 8 agents (with lifetime learning); ⏳ 32 agents: xor 41% and parity3 about 22% via 8 → 16 → 32.
+3. Experiments sweeping α (1, 0.5, 0): compare final G and network structure.
+4. ✅ GRU trunk (`--gru`).
+5. Option 2: the agent *is* the neuron's transfer function at run time.
+6. Agents that change during the run: die, divide, specialize.
+7. ✅ **Migration** (`--allow-move`, now merged): a "move" operation (small 2D step) so agents can move closer to partners and cut
+   wiring cost, guided by other agents' signals (like chemotaxis).
+8. ✅ **Sequential task, a foraging "animal"**, learned with 2 phasic sensors (finding 13); tonic-only is still open. The grown network controls an animal in a 2D world
+   with food spread as a Gaussian concentration field. A small patch of input agents senses the
+   local food concentration. The outputs are 8 movement directions plus "stay". The task reward
+   is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,
+   which makes the recurrent (cyclic) structure useful.

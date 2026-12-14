@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evo-devo-net"
+version = "0.1.0"
+description = "Hyper-neuron agents grow a network with MAPPO"
+requires-python = ">=3.9"
+dependencies = ["torch>=2.0", "matplotlib"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["evo_devo_net"]
