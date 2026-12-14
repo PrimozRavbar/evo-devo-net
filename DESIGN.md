@@ -517,3 +517,18 @@ iteration on 4 CPU threads).
     agent: 0.095 → 0.034; 8: 0.024 → 0.041), so it is an option, not the default. Random overgrown starts learn
     badly (0.02–0.10), from the same interference. The market pays a supplier by |input| share, not by
     usefulness, so a noisy input into a motor still earns credit: removing it is the receiver's job (cut op).
+11. **No-direct runs** (each continues the stage-1 policy; free connections unless noted):
+
+    | run | change | G (iterations) | axons per agent |
+    |---|---|---|---|
+    | nd2 | none | 0.02–0.08 (60) | 5.3 → 3.4 |
+    | nd3 | + cut op | 0.050 → 0.007 (15), stopped | 3.4 → 1.9 |
+    | nd4 | + path features (hops from a sensor / to a motor, own and candidate) | 0.01–0.04 (25), stopped | 5.4 → 3.1 |
+    | nd5 | + path features, overgrown start (4 random axons per agent, w 0.05) | 0.02 → 0.005 (5), stopped | 8.1 |
+    | nd6 | as nd5, + L1 shrink in learning (`learn_l1=0.5`) | mean 0.055 (15), see below | 8.1 → 6.2 |
+
+    Offline, the L1 shrink is mixed like the RMS floor (grown nd2 net 0.014 → 0.044 at 0.2; stage-1 direct net
+    0.240 → 0.250 at 0.2, 0.202 at 0.5; random 4 per agent 0.095 → 0.035; random 8 per agent 0.024 → 0.071 at
+    0.5): it pays where much of the net is interference. In every run the agents prune: a random axon into a
+    foraging net more often hurts than helps, so a selfish sender is right to drop it; what is missing is
+    useful relays being built in their place.
