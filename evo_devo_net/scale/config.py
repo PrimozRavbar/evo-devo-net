@@ -57,9 +57,11 @@ class ScaleEnvConfig:
 class ScaleModelConfig:
     enc_hidden: int = 256
     cand_hidden: int = 64
-    init_log_std: float = -0.5
+    init_log_std: float = -2.5     # quiet start: weights and biases ~ +-0.8 (w = w_max * tanh(u)), so the
+                                   # first random networks do not drown the sensors (large random motor
+                                   # biases fix the vote and no axon can steer)
     mean_bound: float = 2.5
-    log_std_range: tuple = (-1.5, 0.5)
+    log_std_range: tuple = (-4.0, 0.5)
 
 
 @dataclass

@@ -27,6 +27,12 @@ class LocalActorCritic(nn.Module):
         self.ctx = nn.Sequential(nn.Linear(2 * own_dim + glob_dim, E), nn.ReLU())
         self.critic = nn.Sequential(nn.Linear(2 * E, E), nn.ReLU(), nn.Linear(E, 2))  # [V_G, V_own]
         self.mean_bound, self.log_std_range = cfg.mean_bound, cfg.log_std_range
+        # start with zero means for weights and biases (quiet networks)
+        with torch.no_grad():
+            self.cand_out[-1].weight[2].zero_()
+            self.cand_out[-1].bias[2].zero_()
+            self.bias_head.weight.zero_()
+            self.bias_head.bias.zero_()
 
     def _actor(self, obs):
         h = self.trunk(obs["own"])                                         # (...,E)
