@@ -424,7 +424,7 @@ class ScaleEnv:
                 bias = (bias + lr * sb * bmask).clamp(-cfg.w_max, cfg.w_max)
         return W, bias
 
-    def _evaluate(self, final: bool = False):
+    def _evaluate(self, final: bool = False, rewards: bool = True):
         cfg, B, N = self.cfg, self.B, self.N
         Wm = self.W * self.E
         gf = cfg.grad_features
@@ -447,8 +447,9 @@ class ScaleEnv:
             else:
                 self.gW = self.gb = None
         rec = {k: v.detach() for k, v in ro["rec"].items()}
-        self.W_learned, self.bias_learned = Wm, self.bias
-        self._score_reward_trials(Wm, self.bias)
+        if rewards:                                                        # (else: observation features only)
+            self.W_learned, self.bias_learned = Wm, self.bias
+            self._score_reward_trials(Wm, self.bias)
         # activity statistics for observations
         x = rec["x"]                                                       # (Ksteps,P,B,N)
         self.act_mean = x.mean((0, 1))
@@ -544,6 +545,8 @@ class ScaleEnv:
         oldG, oldown = self.phi_G, self.phi_own
         if done or self.t % cfg.eval_every == 0:
             self._evaluate(final=done)
+        elif cfg.feature_every > 0 and self.t % cfg.feature_every == 0:
+            self._evaluate(rewards=False)                                  # refresh observations, rewards unchanged
         rG, rown = self.phi_G - oldG, self.phi_own - oldown
         if cfg.actors_per_step > 0:
             # the actors' own reward: the change of G their edits caused (split), minus their cost changes

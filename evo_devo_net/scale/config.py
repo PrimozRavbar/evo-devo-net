@@ -69,6 +69,8 @@ class ScaleEnvConfig:
                                  # the value of its own edit (the network before the step is the
                                  # counterfactual), at no extra cost. Use with more growth steps.
     alpha: float = 0.5           # A_i = alpha * A_G + (1 - alpha) * A_own (each normalized)
+    feature_every: int = 0       # refresh observation features (gradients, activity) every k steps between
+                                 # reward evaluations; 0 = only at reward evaluations
     eval_every: int = 1          # evaluate the network every k growth steps (potential-based rewards)
     # lifetime learning, once per episode: after growth, the grown network's existing weights and
     # biases get learn_steps Adam steps on fresh experience trials;

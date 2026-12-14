@@ -54,6 +54,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--learn-bias", default=e.learn_bias, help="all | motors | none")
     ap.add_argument("--path-features", action="store_true", help="observe hops from sensors / to motors")
     ap.add_argument("--learn-l1", type=float, default=e.learn_l1)
+    ap.add_argument("--feature-every", type=int, default=e.feature_every, help="refresh observation features every k steps")
     ap.add_argument("--learn-norm", default=e.learn_norm, help="weight | network | mixed")
     ap.add_argument("--learn-full-gradient", action="store_true", help="gradient through the closed loop (no body cut)")
     ap.add_argument("--fixed-alpha", action="store_true", help="use --alpha for every env (no learned alpha)")
@@ -88,6 +89,7 @@ def parse() -> ScaleConfig:
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
+    e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1
     e.path_features = a.path_features
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
