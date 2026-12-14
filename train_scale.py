@@ -49,6 +49,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--learn-steps", type=int, default=e.learn_steps, help="lifetime learning steps per episode (0: off)")
     ap.add_argument("--learn-lr", type=float, default=e.learn_lr)
     ap.add_argument("--learn-trials", type=int, default=e.learn_trials)
+    ap.add_argument("--learn-bias", default=e.learn_bias, help="all | motors | none")
     ap.add_argument("--learn-full-gradient", action="store_true", help="gradient through the closed loop (no body cut)")
     ap.add_argument("--fixed-alpha", action="store_true", help="use --alpha for every env (no learned alpha)")
     ap.add_argument("--alpha-lr", type=float, default=p.alpha_lr)
@@ -79,6 +80,7 @@ def parse() -> ScaleConfig:
     e.actors_per_step = a.actors_per_step
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
     e.learn_cut_body = not a.learn_full_gradient
+    e.learn_bias = a.learn_bias
     p.learn_alpha, p.alpha_lr = not a.fixed_alpha, a.alpha_lr
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full

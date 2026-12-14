@@ -70,6 +70,8 @@ class ScaleEnvConfig:
     learn_steps: int = 20
     learn_lr: float = 0.1                 # Adam, cosine decay to 0
     learn_trials: int = 32
+    learn_bias: str = "none"           # biases learned: "all" non-sensor, "motors", or "none" (agents set them;
+                                       # learning hidden biases drove every hidden neuron on and drowned the motors)
     learn_norm: str = "weight"         # step scale: "weight" (Adam) or "network" (one RMS per network)
     learn_cut_body: bool = True           # gradient credits each step's food gain to that step's votes only
     allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");

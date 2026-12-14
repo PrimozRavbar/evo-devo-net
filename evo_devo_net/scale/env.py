@@ -327,7 +327,12 @@ class ScaleEnv:
         The learning rate decays to 0 (cosine). Returns the final weights."""
         cfg = self.cfg
         conn = (W != 0).float()
-        bmask = (~self.is_input).float()[None]
+        if cfg.learn_bias == "all":
+            bmask = (~self.is_input).float()[None]
+        elif cfg.learn_bias == "motors":                                   # hidden biases stay as the agents set them
+            bmask = (self.role == ROLE_OUT).float()[None]
+        else:
+            bmask = torch.zeros(1, self.N, device=self.device)
         W, bias = W.detach().clone(), bias.detach().clone()
         mW, mb = torch.zeros_like(W), torch.zeros_like(bias)
         if cfg.learn_norm == "network":
