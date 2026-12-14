@@ -477,3 +477,17 @@ iteration on 4 CPU threads).
    So the direct shortcut (the cue biases the vote, e.g. stay when B is food, climb A otherwise) is as good as real
    gating here; the world needs a redesign in which the shortcut fails (cost of staying, patches close together)
    before it can reward hidden computation.
+9. **Staged mechanisms** (N = 512, 16 contrast sensors, σ = 0.4, value_scale 0.1, 40 learning steps, end-only
+   reward; each stage continues the previous policy for 50 iterations; averages of the last 20 iterations):
+
+   | stage | G | found | axons per agent | cuts per env |
+   |---|---|---|---|---|
+   | 1: α only, free connections | 0.239 | 0.169 | 3.97 | 0 |
+   | 2: + cut | 0.263 | 0.191 | 2.86 | 811 |
+   | 3: + receiver prices, cap 1e-5 | 0.253 | 0.166 | 2.14 | 941 |
+
+   Food stays about the same; each mechanism mostly thins the net. Stage 2 final net: 1,333 axons per env, 923 on
+   sensor → motor paths, 318 hidden agents on them; ablations (re-learned): full 0.215, direct sensor → motor axons
+   alone 0.235, everything except them 0.061. As in stage 1, the direct axons do the foraging on this task.
+   Learned α stayed near 0.5 throughout (its spread grew to about 1.5): G differences between envs are too noisy
+   for the outer learner to move it.
