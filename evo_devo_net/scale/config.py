@@ -10,7 +10,9 @@ class ScaleEnvConfig:
     # body: a ring of level sensors fixed to the body, 9 moves relative to the heading
     n_sensors: int = 8           # sensor k sits at angle 2*pi*k/n_sensors from the heading (k=0 front)
     sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
-    forage_trials: int = 8
+    forage_trials: int = 8       # observation trials: fresh at every evaluation (features, activity)
+    reward_trials: int = 16      # reward trials: drawn once per episode, used for G and the market
+    common_trials: bool = True   # the reward trials are the same in every environment of the batch
     forage_steps: int = 30
     food_sigma: float = 0.25
     step_size: float = 0.05

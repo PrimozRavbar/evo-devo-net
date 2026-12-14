@@ -115,6 +115,9 @@ class ScaleEnv:
         self.bias = torch.zeros(B, N, device=dev)
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
+        # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
+        # credit between growth steps) reflects the change of the network, not new random trials
+        self.reward_set = self._draw_trials(cfg.reward_trials, cfg.common_trials)
         self._evaluate()
         return self.observe()
 
@@ -132,11 +135,19 @@ class ScaleEnv:
         self.target_ok = ~self.is_input[nbr]                               # sensors are clamped
 
     # -------------------------------------------------------------- the animal
+    def _draw_trials(self, P, common=False):
+        B, dev, g = self.B, self.device, self.trial_gen
+        nb = 1 if common else B
+        r = torch.rand(2, P, nb, 2, generator=g, device=dev)
+        h = 2 * math.pi * torch.rand(P, nb, generator=g, device=dev)
+        return r[0].expand(P, B, 2), r[1].expand(P, B, 2), h.expand(P, B)  # start, food, heading
+
+    def _use_trials(self, trials):
+        self.start, self.food, self.heading = trials                       # (P,B,2), (P,B,2), (P,B)
+
     def _resample_trials(self):
-        P, B, dev, g = self.cfg.forage_trials, self.B, self.device, self.trial_gen
-        r = torch.rand(2, P, B, 2, generator=g, device=dev)
-        self.start, self.food = r                                          # (P,B,2)
-        self.heading = 2 * math.pi * torch.rand(P, B, generator=g, device=dev)
+        """Fresh observation trials (also used by tests and tools that call simulate directly)."""
+        self._use_trials(self._draw_trials(self.cfg.forage_trials))
 
     def _log_conc(self, p, food):
         return -(p - food).pow(2).sum(-1) / (2 * self.cfg.food_sigma ** 2)
@@ -152,7 +163,7 @@ class ScaleEnv:
 
         Returns {"score": (*lead,B), "found": (*lead,B)} and, with record, per-step tensors."""
         cfg, B, N, S = self.cfg, self.B, self.N, self.S
-        P, Ksteps = cfg.forage_trials, cfg.forage_steps
+        P, Ksteps = self.food.shape[0], cfg.forage_steps
         lead = () if gate is None else gate.shape[:-2]
         gate_p = None if gate is None else gate.unsqueeze(-3)              # (*lead,1,B,N)
         wf, bf = W.reshape(-1), bias.reshape(-1)
@@ -266,36 +277,40 @@ class ScaleEnv:
 
     def _evaluate(self):
         cfg, B, N = self.cfg, self.B, self.N
-        self._resample_trials()                                            # fresh trials every time
         Wm = self.W * self.E
         gf = cfg.grad_features
-        need_rec = True
+        # 1) observation trials, fresh every time: gradient features and activity statistics
+        #    (agents never see the reward trials, so they cannot tune the network to them)
+        self._resample_trials()
         with torch.enable_grad():
             Wl = Wm.detach().clone().requires_grad_(gf)
             bl = self.bias.detach().clone().requires_grad_(gf)
+            ro = self.simulate(Wl, bl, record=True)
+            if gf:
+                gW, gb = torch.autograd.grad(ro["score"].sum(), (Wl, bl))
+                self.gW, self.gb = gW.nan_to_num(0.0, 0.0, 0.0), gb.nan_to_num(0.0, 0.0, 0.0)
+            else:
+                self.gW = self.gb = None
+        obs_rec = {k: v.detach() for k, v in ro["rec"].items()}
+        # 2) reward trials: G and credit
+        self._use_trials(self.reward_set)
+        with torch.enable_grad():
             gate = torch.ones(B, N, device=self.device, requires_grad=cfg.credit == "taylor")
-            r = self.simulate(Wl, bl, gate, record=need_rec)
-            leaves = [x for x in (gate, Wl, bl) if x.requires_grad]
-            if leaves:
-                grads = torch.autograd.grad(r["score"].sum(), leaves)
-                grads = [g.nan_to_num(0.0, 0.0, 0.0) for g in grads]
-                gd = dict(zip([id(x) for x in leaves], grads))
+            r = self.simulate(Wm, self.bias, gate, record=cfg.credit == "market")
+            if cfg.credit == "taylor":
+                credit = torch.autograd.grad(r["score"].sum(), gate)[0].nan_to_num(0.0, 0.0, 0.0)
         score = r["score"].detach()
-        rec = {k: v.detach() for k, v in r["rec"].items()}
-        if cfg.credit == "taylor":
-            credit = gd[id(gate)]
-        elif cfg.credit == "market":
-            credit = self.market_credit(rec, Wm, self.bias)
+        if cfg.credit == "market":
+            credit = self.market_credit({k: v.detach() for k, v in r["rec"].items()}, Wm, self.bias)
         elif cfg.credit == "exact":
             credit = self.exact_credit(Wm, self.bias)
-        else:
+        elif cfg.credit != "taylor":
             raise ValueError(cfg.credit)
-        self.gW = gd[id(Wl)] if gf else None
-        self.gb = gd[id(bl)] if gf else None
         self.score, self.found, self.credit = score, r["found"].detach(), credit
         self.cost = self.own_cost()
         self.G = score - self.cost.sum(-1)
         self.phi_G, self.phi_own = self.G, credit - self.cost
+        rec = obs_rec
         # activity statistics for observations
         x = rec["x"]                                                       # (Ksteps,P,B,N)
         self.act_mean = x.mean((0, 1))
@@ -305,7 +320,7 @@ class ScaleEnv:
         pick = torch.randint(0, Ks * P, (cfg.corr_samples,), generator=self.trial_gen, device=self.device)
         z = flat[pick].permute(1, 2, 0)                                    # (B,N,samples)
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
-        self.last_rec, self.a_end = rec, r["a_end"].detach()
+        self.last_rec = rec
 
     # -------------------------------------------------------------- dynamics
     def degrees(self):
