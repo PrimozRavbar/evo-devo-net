@@ -436,3 +436,20 @@ iteration on 4 CPU threads).
    With the fix, the learned score rises steadily with the number of random sensor → motor axons:
    0 → 0.001, 2 → 0.010, 8 → 0.022, 16 → 0.032, 32 → 0.046, 72 → 0.074. So the agents now get a
    graded signal for structure. Cost: about 51 s per iteration at N = 512 (was 22 s).
+
+6. **Why wiring collapsed at N = 512, and the fixes** (each tested offline, then in training):
+
+   | problem | evidence | fix |
+   |---|---|---|
+   | most agents' moves barely change food; the only reliable signal was the axon cost, and separate normalization of A_G and A_own blew it up to full size whatever the fee | a 10× lower fee still emptied the network | mix the advantages in food units, then normalize once (`joint_norm`); α sets the balance |
+   | the body agents (25 of 512) were rarely in the PPO batch | 64 random stored agents per env | always store the body agents (`store_body`) |
+   | a neuron kept its bias's share of its income, so cutting any supplier paid | motors cut sensor axons | every neuron keeps exactly 1 − market_pass (`market_fixed_keep`) |
+   | the shared sensor level saturates hidden tanh neurons, so hidden paths carry no direction | across-sensor spread 0.03 vs level spread 0.53; 8 hidden relays learn to 0.026 | sensors report level − ring mean (`sensor_contrast`): relays 0.16, direct 0.35 |
+   | per-weight Adam pushed every hidden bias by ~lr per step: every hidden neuron turned on and flooded the motors, so more wiring meant less food after learning | 16 random weak axons/agent: −0.032 after learning | biases are left to the agents (`learn_bias="none"`): +0.069; 16 hidden relays 0.217 > direct 0.182 |
+   | rewards came from the network as wired, before learning, so a new axon looked harmful | — | reward only the learned network, at the end of the episode (`eval_every = growth_steps`) |
+   | the agents' own weight/bias values (median \|w\| 0.6) made the grown recurrent net run hot (28% of hidden units saturated) | stage 1, iteration 50: 1,388 of 1,670 axons per env on sensor → motor paths, 399 hidden agents on them, food −0.004 | scale the values agents set by 0.1 (`value_scale`); lifetime learning grows what helps |
+
+   Result (N = 512, 16 contrast sensors, σ = 0.4, α only, free connections, no cut): continuing the
+   iteration-50 policy with `value_scale` 0.1, G went from about 0.01 to **0.078 at once and 0.144 by
+   iteration 5**, with about 3 axons per agent, most of them on sensor → motor paths through hidden agents,
+   and hidden agents earning the most market income.
