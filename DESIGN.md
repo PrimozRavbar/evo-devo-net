@@ -459,3 +459,14 @@ iteration on 4 CPU threads).
    axons; weights quiet (median |w| 0.07, no saturated units). Score −0.006 as wired, **0.137 after learning**.
    Ablations, each re-learned: full net 0.123; the 31 direct sensor → motor axons alone 0.039; everything
    except them 0.013. The direct axons are a backbone, and the hidden network triples the food on top of it.
+7. **Learning budget, and what the hidden network does.** On a grown net, lifetime learning with 20 steps / 16
+   trials scored 0.106, 40 / 16 0.255, 60 / 32 0.294; the default is now 40 / 16 (about 35 s per iteration at
+   N = 512). Stage 1 continued with 40 steps for 50 iterations: G averaged 0.22–0.25 per 10 iterations (phase 1's
+   best forager: 0.20); axons grew from 3.2 to 5.3 per agent.
+   Final net (4 envs): 2,707 axons per env, 2,656 (98%) on sensor → motor paths, 476 of 487 hidden agents on them,
+   score 0.002 as wired and 0.207 after learning. Ablations with 40 learning steps: full 0.194; the 47 direct
+   sensor → motor axons alone **0.185**; everything except them 0.045. With enough learning the direct axons do
+   almost all the foraging: on one smooth food patch the best controller is a direct sensor → motor map
+   (tropotaxis), so the agents build a complex net that the task does not need. A food world that needs
+   hidden computation (food vs a look-alike poison told apart by a second cue, several patches, moving food)
+   is the next step.
