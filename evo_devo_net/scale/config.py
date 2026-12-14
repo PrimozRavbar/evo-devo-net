@@ -37,6 +37,8 @@ class ScaleEnvConfig:
     body_radius: float = 0.1
     growth_steps: int = 16
     w_max: float = 10.0
+    init_out: int = 0            # start overgrown: each agent begins with this many random outgoing axons
+    init_w: float = 0.5          # ... with weights init_w * N(0, 1)
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
     axon_fee: float = 0.0        # owner pays this per outgoing axon (the value in use; the trainer ramps it)
     fee_mode: str = "price"      # price: each receiver posts its own price per incoming axon (op "price",
@@ -68,6 +70,7 @@ class ScaleEnvConfig:
     learn_steps: int = 20
     learn_lr: float = 0.1                 # Adam, cosine decay to 0
     learn_trials: int = 32
+    learn_norm: str = "weight"         # step scale: "weight" (Adam) or "network" (one RMS per network)
     learn_cut_body: bool = True           # gradient credits each step's food gain to that step's votes only
     allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");
                                  # the sender may not reconnect to it for the rest of the episode

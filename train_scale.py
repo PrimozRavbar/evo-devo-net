@@ -32,6 +32,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--max-out", type=int, default=e.max_out)
     ap.add_argument("--max-in", type=int, default=e.max_in)
     ap.add_argument("--growth-steps", type=int, default=e.growth_steps)
+    ap.add_argument("--init-out", type=int, default=e.init_out, help="random outgoing axons per agent at the start")
+    ap.add_argument("--init-w", type=float, default=e.init_w)
     ap.add_argument("--w-max", type=float, default=e.w_max)
     ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
     ap.add_argument("--credit", default=e.credit, help="market | taylor | exact (reference only)")
@@ -69,6 +71,7 @@ def parse() -> ScaleConfig:
     a = ap.parse_args()
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.sensor_contrast, e.contrast_gain, e.food_sigma = a.sensor_contrast, a.contrast_gain, a.food_sigma
+    e.init_out, e.init_w = a.init_out, a.init_w
     e.placement = a.placement
     e.k_near, e.k_far, e.max_out, e.max_in = a.k_near, a.k_far, a.max_out, a.max_in
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost

@@ -116,6 +116,21 @@ class ScaleEnv:
         self.set_candidates(torch.cat([near, far], -1))
         self.W = torch.zeros(B, N, self.K, device=dev)
         self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
+        if cfg.init_out > 0:                                               # start overgrown: agents sculpt it
+            score = torch.rand(B, N, self.K, generator=g, device=dev) * self.target_ok
+            pick = score.topk(cfg.init_out, dim=-1).indices
+            E = torch.zeros_like(self.E).scatter_(-1, pick, True) & self.target_ok
+            # keep each target within max_in: drop the surplus at random
+            Ef = E.reshape(-1)
+            rk = torch.rand(Ef.shape[0], generator=g, device=dev)
+            order = torch.argsort(rk + 2.0 * self.dst.float())             # by target, random within a target
+            d, e = self.dst[order], Ef[order].float()
+            rank = torch.cumsum(e, 0)
+            first = torch.full((B * N,), float(rank.numel()), device=dev).scatter_reduce(0, d, rank - e, "amin")
+            Ef = torch.zeros_like(Ef)
+            Ef[order] = (e > 0) & ((rank - first[d]) <= cfg.max_in)
+            self.E = Ef.reshape(E.shape)
+            self.W = cfg.init_w * torch.randn(B, N, self.K, generator=g, device=dev) * self.E
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
         self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap (starts free)
@@ -314,7 +329,12 @@ class ScaleEnv:
         conn = (W != 0).float()
         bmask = (~self.is_input).float()[None]
         W, bias = W.detach().clone(), bias.detach().clone()
-        mW, vW, mb, vb = (torch.zeros_like(W), torch.zeros_like(W), torch.zeros_like(bias), torch.zeros_like(bias))
+        mW, mb = torch.zeros_like(W), torch.zeros_like(bias)
+        if cfg.learn_norm == "network":
+            vW = torch.zeros(W.shape[0], 1, 1, device=W.device)
+            vb = vW[:, :, 0]
+        else:
+            vW, vb = torch.zeros_like(W), torch.zeros_like(bias)
         b1, b2, eps = 0.9, 0.999, 1e-8
         with torch.enable_grad():
             for i in range(cfg.learn_steps):
@@ -325,12 +345,21 @@ class ScaleEnv:
                 gW = gW.nan_to_num(0.0, 0.0, 0.0) * conn
                 gb = gb.nan_to_num(0.0, 0.0, 0.0) * bmask
                 lr = cfg.learn_lr * 0.5 * (1 + math.cos(math.pi * i / cfg.learn_steps))
-                mW, vW = b1 * mW + (1 - b1) * gW, b2 * vW + (1 - b2) * gW * gW
-                mb, vb = b1 * mb + (1 - b1) * gb, b2 * vb + (1 - b2) * gb * gb
+                mW, mb = b1 * mW + (1 - b1) * gW, b1 * mb + (1 - b1) * gb
+                if cfg.learn_norm == "network":                            # one scale per network: weak gradients
+                    sq = gW.pow(2).sum((1, 2)) + gb.pow(2).sum(1)          # give small steps
+                    nW = (gW != 0).sum((1, 2)) + (gb != 0).sum(1)
+                    vW = b2 * vW + (1 - b2) * (sq / nW.clamp(min=1))[:, None, None]
+                    vb = vW[:, :, 0]
+                else:                                                      # per weight (Adam)
+                    vW, vb = b2 * vW + (1 - b2) * gW * gW, b2 * vb + (1 - b2) * gb * gb
                 c1, c2 = 1 - b1 ** (i + 1), 1 - b2 ** (i + 1)
-                W = (W + lr * (mW / c1) / ((vW / c2).sqrt() + eps) * conn).clamp(-cfg.w_max, cfg.w_max)
+                sW, sb = (mW / c1) / ((vW / c2).sqrt() + eps), (mb / c1) / ((vb / c2).sqrt() + eps)
+                if cfg.learn_norm == "network":                            # no weight steps more than lr
+                    sW, sb = sW.clamp(-1, 1), sb.clamp(-1, 1)
+                W = (W + lr * sW * conn).clamp(-cfg.w_max, cfg.w_max)
                 W = W + (W == 0).float() * conn * 1e-6                     # a learned weight never removes the axon
-                bias = (bias + lr * (mb / c1) / ((vb / c2).sqrt() + eps) * bmask).clamp(-cfg.w_max, cfg.w_max)
+                bias = (bias + lr * sb * bmask).clamp(-cfg.w_max, cfg.w_max)
         return W, bias
 
     def _evaluate(self, final: bool = False):
