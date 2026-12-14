@@ -317,7 +317,7 @@ evaluation with learning. Phase 2 removes every O(N²) and O(N³) part.
 | network | dense N×N | sparse along candidate slots (gather / index_add) |
 | per-agent credit | D_i = G − G(without i): N+1 runs | **market** (one backward sweep along the axons) |
 | connection terms | wiring cost \|w\|·distance | **axon fee** per outgoing axon, paid to the target (transfer) or lost (sink); optional length cost |
-| lifetime learning | yes | **no** |
+| lifetime learning | yes, every step | **once per episode**, at the final growth step (P2.4) |
 | body | 5-sensor patch (optionally phasic) | **ring of 8 level sensors fixed to the body**, radius 0.02; 9 ego moves |
 | observations | N² gradient and correlation features | K candidates per agent: geometry, roles, body meaning ("port"), degrees, activity, credit, correlation, dG/dw |
 | critic | message passing over all nodes | own features + pooled env summary (mean, max) + globals |
@@ -394,3 +394,24 @@ Sensors keep all they receive. The sum of all credit equals the sum paid to the 
    - **Conclusion:** the hard part is the search, not the credit or N. A policy that edits one axon at a time,
      judged only by 30 steps of closed-loop behaviour, must find circuits where several axons are right
      together; lifetime learning bridged this in phase 1.
+
+## P2.4 Option 1: structure by selfish agents, weights by lifetime learning
+
+The agents still grow the network selfishly (market income + axon fees, potential-based rewards). Three changes:
+
+1. **Lifetime learning once per episode.** At the final growth step the grown network learns
+   (`learn_steps` = 20 gradient steps, lr 0.5, on `learn_trials` = 8 fresh experience trials). It learns only
+   on existing axons and non-sensor biases, never adds or removes an axon, and keeps the best weights it saw
+   on the experience trials (a Baldwin effect: the agents are paid for structure that learns well). The
+   learned network is then scored on the episode's fixed reward trials. Cost: one learning run per episode
+   instead of phase 1's run per step and per agent.
+2. **Learned α (selfishness).** Each env draws α = sigmoid(z), z ~ N(μ, σ). The policy sees α as an input,
+   and the advantage mix uses that env's α. An outer learner updates μ and log σ by REINFORCE on the envs'
+   final G (food), with G normalized across envs. It is never driven by the agents' own rewards.
+3. **Buyers choose their suppliers.** New op `cut` (5 ops: set weight, set bias, prune, no-op, cut). A
+   receiver may drop an incoming axon; that sender's slot to it stays blocked for the rest of the episode.
+   Each candidate's features now include its incoming weight w_ji and the blocked flag. Aim: stop parasites
+   that wire into paid neurons only to take a share of their income.
+
+Training run: N = 512, center placement, 16 envs, fee ramp 50 → 150, 300 iterations (about 23 s per
+iteration on 4 CPU threads).
