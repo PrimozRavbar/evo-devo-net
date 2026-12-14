@@ -15,6 +15,10 @@ class ScaleEnvConfig:
     food_sigma: float = 0.25
     step_size: float = 0.05
     beta: float = 5.0            # softness of the move choice
+    motor_readout: str = "linear"  # what the motors vote with: tanh = their activity x (in [-1, 1]);
+                                 # linear = their drive (pre-activation, clamped to +-vote_clip), so the
+                                 # vote softmax cancels a common level and keeps small differences
+    vote_clip: float = 5.0
     found_radius: float = 0.1
     # graph
     k_near: int = 24             # candidate partners: the k_near nearest agents (self included) ...

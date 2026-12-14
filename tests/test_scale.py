@@ -66,7 +66,7 @@ def test_axon_fee_transfer_conserves_money():
 def test_hand_built_ring_forager():
     """Tropotaxis with the level-sensor ring: left - right -> forward-left, right - left -> forward-right,
     back - front -> left, forward drive. Needs no memory and no adapting sensors."""
-    env = _env(N=32, B=32, sensor_radius=0.02)
+    env = _env(N=32, B=32, sensor_radius=0.02, motor_readout="tanh")
     B, N, K = env.B, env.N, env.K
     nbr = torch.arange(N)[None, :, None].expand(B, N, K).clone()
     for i in range(env.S):
@@ -81,6 +81,21 @@ def test_hand_built_ring_forager():
     assert r["score"].mean() > 0.3
     env.W.zero_(); env.E.zero_()
     assert env.simulate(env.W * env.E, env.bias)["score"].mean() < 0.0     # straight ahead loses
+
+
+def test_matched_port_rule_forages_with_linear_readout():
+    """One rule for every sensor: connect to the motor pointing the same way (weight 3). With motors
+    voting by their drive, the vote softmax cancels the common level and the animal climbs the gradient."""
+    env = _env(N=32, B=32, motor_readout="linear")
+    B, N, K = env.B, env.N, env.K
+    nbr = torch.arange(N)[None, :, None].expand(B, N, K).clone()
+    for i in range(env.S):
+        nbr[:, i, :9] = torch.arange(env.S, env.S + 9)
+    env.set_candidates(nbr)
+    for k in range(8):
+        env.W[:, k, k], env.E[:, k, k] = 3.0, True
+    env._resample_trials()
+    assert env.simulate(env.W * env.E, env.bias)["score"].mean() > 0.1
 
 
 def test_training_runs_and_learns_nothing_nan():

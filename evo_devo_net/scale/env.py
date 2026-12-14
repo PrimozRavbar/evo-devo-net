@@ -174,7 +174,14 @@ class ScaleEnv:
             if gate_p is not None:
                 x_new = x_new * gate_p
             x = torch.cat([s, x_new[..., S:]], -1)
-            probs = torch.softmax(cfg.beta * x[..., self.out_slice], -1)   # (...,P,B,9)
+            if cfg.motor_readout == "linear":
+                drive = pre.reshape(*lead, P, B, N)[..., self.out_slice]
+                if gate_p is not None:
+                    drive = drive * gate_p[..., self.out_slice]
+                drive = drive.clamp(-cfg.vote_clip, cfg.vote_clip)
+            else:
+                drive = x[..., self.out_slice]
+            probs = torch.softmax(cfg.beta * drive, -1)                     # (...,P,B,9)
             v = cfg.step_size * probs @ self.dirs                          # ego frame
             cos, sin = th.cos(), th.sin()
             v = torch.stack([cos * v[..., 0] - sin * v[..., 1], sin * v[..., 0] + cos * v[..., 1]], -1)
