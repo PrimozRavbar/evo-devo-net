@@ -257,9 +257,11 @@ Each of these was added to fix a specific problem found in training. All are con
       (unchanged). The animal infers the gradient only from how its readings change as it moves.
     - **Innate rather than learned:** with lifetime learning switched off, the grown network still scores 0.18
       of 0.20.
-    - **Variance between seeds:** a second seed reached 0.08–0.10 (15% found) by iteration 450, with the same motif
-      still forming. A tonic-only run (the animal must compare readings itself with a hidden
-      memory agent) stayed at 0 for 320 iterations and was stopped.
+    - **Variance between seeds:** 2 of 3 seeds reach G ≈ 0.2. Seed 2 took off at iteration ~280 and ended at
+      0.17–0.20 (27–38% found). Seed 0 reached 0.08–0.10 (15% found) by iteration 450, with the same motif still forming.
+    - **Tonic only (open):** the network must compare readings itself with a hidden memory agent. A run from
+      scratch stayed at 0 for 320 iterations. A run started from the phasic policy stayed at 0 for 450 iterations: its motif
+      (sensor → forward) gives only a constant forward bias with tonic sensors, and the policy found no memory circuit.
     - **Wiring cost:** at cost 0.0006, runs pruned to 2–5 connections before finding the motif and stalled
       near 0.05. At cost 0, the runs keep enough connections to explore, and the policy prunes them anyway once
       the motif is found.
