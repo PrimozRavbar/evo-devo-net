@@ -69,9 +69,9 @@ class ScaleEnvConfig:
     # lifetime learning, once per episode: after growth, the grown network's existing weights and
     # biases get learn_steps Adam steps on fresh experience trials;
     # the final G and market credit are measured on the learned network. Topology never changes.
-    learn_steps: int = 20
+    learn_steps: int = 40
     learn_lr: float = 0.1                 # Adam, cosine decay to 0
-    learn_trials: int = 32
+    learn_trials: int = 16
     learn_bias: str = "none"           # biases learned: "all" non-sensor, "motors", or "none" (agents set them;
                                        # learning hidden biases drove every hidden neuron on and drowned the motors)
     learn_norm: str = "weight"         # step scale: "weight" (Adam) or "network" (one RMS per network)
