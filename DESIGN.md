@@ -470,3 +470,10 @@ iteration on 4 CPU threads).
    (tropotaxis), so the agents build a complex net that the task does not need. A food world that needs
    hidden computation (food vs a look-alike poison told apart by a second cue, several patches, moving food)
    is the next step.
+8. **Food-vs-poison world (`poison=True`), first probe: not yet a test of depth.** Two odor rings (A, B, 8 sensors
+   each) and a cue sensor (+1: A is food); score = food − poison. Learned (40 steps): direct wiring 0.091, 16 hidden
+   relays 0.063, 32 relays 0.006. A hand-built gated circuit (hA_k = tanh(g·A_k + 3·cue − 3), the same for B with
+   −cue, both to the matched motor; the stay motor offset by −w so the gated-off ring cancels) scores 0.080–0.090.
+   So the direct shortcut (the cue biases the vote, e.g. stay when B is food, climb A otherwise) is as good as real
+   gating here; the world needs a redesign in which the shortcut fails (cost of staying, patches close together)
+   before it can reward hidden computation.
