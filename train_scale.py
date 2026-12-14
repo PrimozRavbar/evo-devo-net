@@ -23,6 +23,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--n-agents", type=int, default=e.n_agents)
     ap.add_argument("--n-sensors", type=int, default=e.n_sensors)
     ap.add_argument("--sensor-radius", type=float, default=e.sensor_radius)
+    ap.add_argument("--placement", default=e.placement, help="strips | random | center")
     ap.add_argument("--k-near", type=int, default=e.k_near)
     ap.add_argument("--k-far", type=int, default=e.k_far)
     ap.add_argument("--max-out", type=int, default=e.max_out)
@@ -52,6 +53,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-from", default=None)
     a = ap.parse_args()
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
+    e.placement = a.placement
     e.k_near, e.k_far, e.max_out, e.max_in = a.k_near, a.k_far, a.max_out, a.max_in
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
     e.credit, e.market_pass, e.fee_mode = a.credit, a.market_pass, a.fee_mode

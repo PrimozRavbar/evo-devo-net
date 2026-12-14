@@ -91,10 +91,19 @@ class ScaleEnv:
         cfg, B, N, dev = self.cfg, self.B, self.N, self.device
         g = self._gen(layout_seed)
         pos = torch.rand(B, N, 2, generator=g, device=dev)
-        w = cfg.strip_width
-        pos[:, self.is_input, 0] *= w                                      # sensors: left strip
         out = self.role == ROLE_OUT
-        pos[:, out, 0] = 1 - w + pos[:, out, 0] * w                        # motors: right strip
+        if cfg.placement == "strips":
+            w = cfg.strip_width
+            pos[:, self.is_input, 0] *= w                                  # sensors: left strip
+            pos[:, out, 0] = 1 - w + pos[:, out, 0] * w                    # motors: right strip
+        elif cfg.placement == "center":
+            body = self.is_input | out
+            n = int(body.sum())
+            r = cfg.body_radius * torch.rand(B, n, generator=g, device=dev).sqrt()
+            phi = 2 * math.pi * torch.rand(B, n, generator=g, device=dev)
+            pos[:, body] = 0.5 + torch.stack([r * phi.cos(), r * phi.sin()], -1)
+        elif cfg.placement != "random":
+            raise ValueError(cfg.placement)
         self.pos = pos
         self.markers = torch.randn(B, N, cfg.n_markers, generator=g, device=dev)
         # candidates: k_near nearest (self first) + k_far random

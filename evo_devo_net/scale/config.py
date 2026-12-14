@@ -21,7 +21,11 @@ class ScaleEnvConfig:
     k_far: int = 8               # ... plus k_far random agents (long-range options), re-drawn each episode
     max_out: int = 16            # outgoing axons per agent
     max_in: int = 16             # incoming axons per agent
-    strip_width: float = 0.15    # sensors in the left strip, motors in the right strip
+    placement: str = "strips"    # strips: sensors in the left strip, motors in the right strip;
+                                 # random: anywhere; center: sensors and motors in a disk of radius
+                                 # body_radius at the centre (hidden agents everywhere)
+    strip_width: float = 0.15
+    body_radius: float = 0.1
     growth_steps: int = 16
     w_max: float = 10.0
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
