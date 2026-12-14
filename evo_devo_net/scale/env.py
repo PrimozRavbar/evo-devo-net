@@ -461,7 +461,7 @@ class ScaleEnv:
         hit = torch.zeros_like(self.E).scatter_(-1, tk, True)
         setw = hit & ok_set[..., None]
         prune = hit & ok_pr[..., None]
-        W = torch.where(setw, value[..., None], self.W)
+        W = torch.where(setw, cfg.value_scale * value[..., None], self.W)
         E = (self.E | setw) & ~prune
         # simultaneous new axons may exceed a target's max_in: drop the new ones to that target
         indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())
@@ -479,7 +479,7 @@ class ScaleEnv:
             self.blocked = bl.reshape(self.E.shape)
         self.E, self.W = E, W * E
         setb = (op == OP_SET_B) & ~self.is_input[None]
-        self.bias = torch.where(setb, value, self.bias)
+        self.bias = torch.where(setb, cfg.value_scale * value, self.bias)
         setp = (op == OP_PRICE) & ~self.is_input[None]
         self.price = torch.where(setp, (value / cfg.w_max).clamp(0, 1), self.price)   # value <= 0: free
         self.t += 1
@@ -519,7 +519,7 @@ class ScaleEnv:
         Gb = self.G[:, None].expand(B, N)
         own = [self.role_oh[None].expand(B, -1, -1), self.port[None].expand(B, -1, -1), self.pos,
                (outdeg.float() / cfg.max_out)[..., None], (indeg / cfg.max_in)[..., None],
-               (self.bias / cfg.w_max)[..., None], torch.full((B, N, 1), self.t / self.T, device=self.device),
+               (self.bias / (cfg.value_scale * cfg.w_max))[..., None], torch.full((B, N, 1), self.t / self.T, device=self.device),
                self.markers, self.act_mean[..., None], self.act_std[..., None],
                Gb[..., None], self.score[:, None, None].expand(B, N, 1),
                torch.tanh(gs * N / 16 * self.credit)[..., None], (self.cost * N)[..., None],
@@ -530,11 +530,11 @@ class ScaleEnv:
         # candidates
         j = self.nbr
         e_ji = self.incoming()                                             # j -> i exists
-        w_ji = (self.W.reshape(-1)[self.in_flat].reshape(self.E.shape) * e_ji) / cfg.w_max
+        w_ji = (self.W.reshape(-1)[self.in_flat].reshape(self.E.shape) * e_ji) / (cfg.value_scale * cfg.w_max)
         zj = self.act_z.reshape(B * N, -1)[(j + bidx * N).reshape(-1)].reshape(B, N, K, -1)
         corr = (self.act_z[:, :, None, :] * zj).mean(-1)
         cand = [self.cdxy, self.cdist[..., None], self.role_oh[j], self.port[j],
-                self.E.float()[..., None], (self.W / cfg.w_max)[..., None], e_ji.float()[..., None],
+                self.E.float()[..., None], (self.W / (cfg.value_scale * cfg.w_max))[..., None], e_ji.float()[..., None],
                 w_ji[..., None], self.blocked.float()[..., None],
                 (indeg[bidx, j] / cfg.max_in)[..., None], (outdeg[bidx, j].float() / cfg.max_out)[..., None],
                 self.act_mean[bidx, j][..., None], torch.tanh(gs * N / 16 * self.credit[bidx, j])[..., None],
