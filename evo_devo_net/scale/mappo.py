@@ -73,12 +73,15 @@ class ScaleMAPPO:
         Sa = min(self.cfg.ppo.store_agents, N)
         keep = torch.rand(B, N, device=dev).argsort(-1)[:, :Sa]           # stored agents (B,Sa)
         bi = torch.arange(B, device=dev)[:, None]
+        sequential = env.cfg.actors_per_step > 0                          # store this step's actors
         obs = env.reset()
         buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown")}
         ops = torch.zeros(4, device=dev)
         with torch.no_grad():
             for _ in range(T):
                 ao = self._agent_obs(obs, N)
+                if sequential:
+                    keep = env.actor_idx
                 op, target, u, logp, values = self.model.act(ao)
                 for k in AGENT_KEYS + ENV_KEYS:
                     buf[k].append(ao[k][bi, keep])
@@ -86,7 +89,7 @@ class ScaleMAPPO:
                     buf[k].append(v[bi, keep])
                 ops += torch.bincount(op.flatten(), minlength=4).float()
                 obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
-                buf["rG"].append(rG[:, None].expand(B, Sa))
+                buf["rG"].append(rG[:, None].expand(B, keep.shape[1]))
                 buf["rown"].append(rown[bi, keep])
         batch = {k: torch.stack(v) for k, v in buf.items()}               # (T,B,Sa,...)
         outdeg, _ = env.degrees()
@@ -107,8 +110,10 @@ class ScaleMAPPO:
     def update(self, batch):
         p, alpha = self.cfg.ppo, self.cfg.env.alpha
         vals = batch["values"]
-        advG, retG = gae(batch["rG"], vals[..., 0], p.gamma, p.gae_lambda)
-        advO, retO = gae(batch["rown"], vals[..., 1], p.gamma, p.gae_lambda)
+        # sequential actors: every stored sample is a different agent's single edit, paid at once
+        gamma = 0.0 if self.cfg.env.actors_per_step > 0 else p.gamma
+        advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda)
+        advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda)
         adv = alpha * _norm(advG) + (1 - alpha) * _norm(advO)
         ret = torch.stack([retG, retO], -1)
         flat = {k: v.reshape(-1, *v.shape[3:]) for k, v in batch.items()}

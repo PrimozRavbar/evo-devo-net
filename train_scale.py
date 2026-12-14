@@ -37,6 +37,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--axon-fee", type=float, default=p.axon_fee, help="final per-axon fee")
     ap.add_argument("--fee-start", type=int, default=p.fee_start)
     ap.add_argument("--fee-full", type=int, default=p.fee_full)
+    ap.add_argument("--actors-per-step", type=int, default=e.actors_per_step,
+                    help=">0: only this many agents per env edit per growth step; each is paid the change of G")
     ap.add_argument("--alpha", type=float, default=e.alpha)
     ap.add_argument("--eval-every", type=int, default=e.eval_every)
     ap.add_argument("--no-grad-features", action="store_true")
@@ -57,6 +59,7 @@ def parse() -> ScaleConfig:
     e.k_near, e.k_far, e.max_out, e.max_in = a.k_near, a.k_far, a.max_out, a.max_in
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
     e.credit, e.market_pass, e.fee_mode = a.credit, a.market_pass, a.fee_mode
+    e.actors_per_step = a.actors_per_step
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef

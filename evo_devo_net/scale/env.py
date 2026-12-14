@@ -345,6 +345,7 @@ class ScaleEnv:
         cfg = self.cfg
         _, set_mask, _ = self.masks()
         E_old = self.E
+        self._cost_before, self._actors_before = self.cost, self.actor_idx
         tk = target[..., None]
         ok_set = (op == OP_SET_W) & set_mask.gather(-1, tk).squeeze(-1)
         ok_pr = (op == OP_PRUNE) & self.E.gather(-1, tk).squeeze(-1)
@@ -366,13 +367,31 @@ class ScaleEnv:
         if done or self.t % cfg.eval_every == 0:
             self._evaluate()
         rG, rown = self.phi_G - oldG, self.phi_own - oldown
+        if cfg.actors_per_step > 0:
+            # the actors' own reward: the change of G their edits caused (split), minus their cost changes
+            rown = -(self.cost - self._cost_before)
+            rown[torch.arange(self.B, device=self.device)[:, None], self._actors_before] += \
+                (rG / cfg.actors_per_step)[:, None]
         info = {"G": self.G, "score": self.score, "found": self.found, "cost": self.cost.sum(-1)}
         return self.observe(), rG, rown, done, info
 
     # ----------------------------------------------------------- observation
+    def _pick_actors(self):
+        k = self.cfg.actors_per_step
+        if k <= 0:
+            self.actor_idx = None
+            return
+        self.actor_idx = torch.rand(self.B, self.N, generator=self.trial_gen, device=self.device).argsort(-1)[:, :k]
+
     def observe(self) -> dict:
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
         op_mask, set_mask, prune_mask = self.masks()
+        self._pick_actors()
+        if self.actor_idx is not None:                                     # only the actors may edit
+            act = torch.zeros(B, N, dtype=torch.bool, device=self.device)
+            act[torch.arange(B, device=self.device)[:, None], self.actor_idx] = True
+            op_mask = op_mask & act[..., None]
+            op_mask[..., OP_NOOP] = True
         outdeg, indeg = self.degrees()
         bidx = torch.arange(B, device=self.device)[:, None, None]
         gs = cfg.grad_scale

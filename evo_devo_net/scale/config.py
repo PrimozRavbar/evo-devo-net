@@ -46,6 +46,11 @@ class ScaleEnvConfig:
     market_pass: float = 0.8     # market: share of its income a neuron passes on to its suppliers
     market_signed: bool = False  # market: split by signed input share (inputs against the net drive are
                                  # charged) instead of |input| share
+    actors_per_step: int = 0     # >0: only this many random agents per env may edit at each growth step
+                                 # (the others no-op). An actor's own reward is then the change of G
+                                 # caused by the step, split among the actors: with 1 actor it is exactly
+                                 # the value of its own edit (the network before the step is the
+                                 # counterfactual), at no extra cost. Use with more growth steps.
     alpha: float = 0.5           # A_i = alpha * A_G + (1 - alpha) * A_own (each normalized)
     eval_every: int = 1          # evaluate the network every k growth steps (potential-based rewards)
     grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
