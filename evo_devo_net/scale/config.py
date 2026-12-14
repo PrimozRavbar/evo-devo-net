@@ -92,6 +92,7 @@ class ScalePPOConfig:
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
     store_agents: int = 64       # agents per env stored for the update (random each episode)
+    store_body: bool = True      # always store the body agents (sensors, motors); hidden agents fill the rest
     learn_alpha: bool = True     # each env draws its alpha = sigmoid(z), z ~ N(mu, sigma); the policy sees
                                  # alpha; mu and sigma follow REINFORCE on the envs' final G (food)
     alpha_lr: float = 0.02

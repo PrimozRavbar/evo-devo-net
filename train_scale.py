@@ -51,6 +51,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--no-grad-features", action="store_true")
     ap.add_argument("--n-envs", type=int, default=p.n_envs)
     ap.add_argument("--store-agents", type=int, default=p.store_agents)
+    ap.add_argument("--no-store-body", action="store_true", help="store random agents only")
     ap.add_argument("--iterations", type=int, default=p.iterations)
     ap.add_argument("--lr", type=float, default=p.lr)
     ap.add_argument("--entropy-coef", type=float, default=p.entropy_coef)
@@ -73,6 +74,7 @@ def parse() -> ScaleConfig:
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
+    p.store_body = not a.no_store_body
     cfg.seed, cfg.use_cuda, cfg.log_every, cfg.init_from = a.seed, a.cuda, a.log_every, a.init_from
     cfg.out_dir = a.out_dir or f"runs/scale_n{a.n_agents}_s{a.seed}"
     if a.threads:

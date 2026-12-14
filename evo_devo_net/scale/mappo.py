@@ -95,7 +95,10 @@ class ScaleMAPPO:
         env, dev = self.env, self.device
         B, N, T = env.B, env.N, env.T
         Sa = min(self.cfg.ppo.store_agents, N)
-        keep = torch.rand(B, N, device=dev).argsort(-1)[:, :Sa]           # stored agents (B,Sa)
+        prio = torch.rand(B, N, device=dev)
+        if self.cfg.ppo.store_body:                                       # body agents first: they are few
+            prio[:, : env.S + 9] += 1.0                                   # but the circuit runs through them
+        keep = prio.argsort(-1, descending=True)[:, :Sa]                  # stored agents (B,Sa)
         bi = torch.arange(B, device=dev)[:, None]
         sequential = env.cfg.actors_per_step > 0                          # store this step's actors
         if self.cfg.ppo.learn_alpha:
