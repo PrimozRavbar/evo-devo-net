@@ -10,6 +10,11 @@ class ScaleEnvConfig:
     # body: a ring of level sensors fixed to the body, 9 moves relative to the heading
     n_sensors: int = 8           # sensor k sits at angle 2*pi*k/n_sensors from the heading (k=0 front)
     sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
+    ticks: int = 1               # network updates per world step (sensors held): a path of h hops reaches the
+                                 # motors within the step if h <= ticks, else a step later (the body has turned)
+    avoid: bool = False          # one patch and a cue: +1 it is food (approach), -1 poison (flee); value = cue *
+                                 # concentration. Sensors: ring (S - 1), cue. Turning the odor gradient by the cue
+                                 # is multiplicative: no sensor -> motor weights can do it, hidden units can
     poison: bool = False         # two patches A and B with their own odors, one food and one poison; a cue
                                  # sensor (+1: A is food, -1: B is food) must gate which gradient to climb.
                                  # Sensors: ring A (R), ring B (R), cue: n_sensors = 2R + 1. Score: food - poison

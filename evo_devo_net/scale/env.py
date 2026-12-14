@@ -68,7 +68,11 @@ class ScaleEnv:
         self._is_input_flat = self.is_input.repeat(n_envs)                 # (B*N,)
         self.price_cap = cfg.price_max
         # what each sensor / motor means for the body (hidden agents: zeros)
-        if cfg.poison:
+        if cfg.avoid:
+            assert not cfg.poison, "avoid and poison are separate worlds"
+            ring = 2 * math.pi * torch.arange(S - 1, device=device) / (S - 1)
+            self.sensor_ang = torch.cat([ring, torch.zeros(1, device=device)])
+        elif cfg.poison:
             assert S % 2 == 1, "poison: n_sensors = 2 * ring + 1"
             R = (S - 1) // 2
             ring = 2 * math.pi * torch.arange(R, device=device) / R
@@ -84,6 +88,8 @@ class ScaleEnv:
         if cfg.poison:                                                     # ring A +0.5, ring B -0.5, cue: (0, 0, 1)
             R = (S - 1) // 2
             port[:R, 2], port[R : 2 * R, 2] = 0.5, -0.5
+            port[S - 1] = torch.tensor([0.0, 0.0, 1.0], device=device)
+        if cfg.avoid:                                                      # cue: (0, 0, 1)
             port[S - 1] = torch.tensor([0.0, 0.0, 1.0], device=device)
         self.port = port
 
@@ -185,6 +191,9 @@ class ScaleEnv:
         nb = 1 if common else B
         r = torch.rand(3, P, nb, 2, generator=g, device=dev)
         h = 2 * math.pi * torch.rand(P, nb, generator=g, device=dev)
+        if self.cfg.avoid:                                                 # food = (patch, cue): +1 food, -1 poison
+            cue = torch.where(torch.rand(P, nb, 1, generator=g, device=dev) < 0.5, -1.0, 1.0)
+            return r[0].expand(P, B, 2), torch.cat([r[1], cue], -1).expand(P, B, 3), h.expand(P, B)
         if self.cfg.poison:                                                # food = (A, B, cue)
             cue = torch.where(torch.rand(P, nb, 1, generator=g, device=dev) < 0.5, -1.0, 1.0)
             food = torch.cat([r[1], r[2], cue], -1)
@@ -208,6 +217,8 @@ class ScaleEnv:
 
     def _value(self, a, food):
         """What being at a is worth: food concentration (minus poison concentration in poison mode)."""
+        if self.cfg.avoid:
+            return food[..., 2] * self._log_conc(a, food[..., :2]).exp()
         if not self.cfg.poison:
             return self._log_conc(a, food).exp()
         good, bad = self._good_bad(food)
@@ -215,6 +226,8 @@ class ScaleEnv:
 
     def _value_grad(self, a, food):
         sig2 = self.cfg.food_sigma ** 2
+        if self.cfg.avoid:
+            return (food[..., 2] * self._log_conc(a, food[..., :2]).exp())[..., None] * (food[..., :2] - a) / sig2
         if not self.cfg.poison:
             return self._log_conc(a, food).exp()[..., None] * (food - a) / sig2
         good, bad = self._good_bad(food)
@@ -225,6 +238,9 @@ class ScaleEnv:
         """Level readings of the sensor ring. a (...,P,B,2), th (...,P,B) -> (...,P,B,S)."""
         ang = th[..., None] + self.sensor_ang
         p = a[..., None, :] + self.cfg.sensor_radius * torch.stack([ang.cos(), ang.sin()], -1)
+        if self.cfg.avoid:
+            x = self._ring(torch.tanh(1 + self._log_conc(p[..., :-1, :], food[..., None, :2]) / 3))
+            return torch.cat([x, food[..., 2:3].expand(*x.shape[:-1], 1)], -1)
         if not self.cfg.poison:
             return self._ring(torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3))
         R = (self.S - 1) // 2
@@ -232,6 +248,14 @@ class ScaleEnv:
         xb = self._ring(torch.tanh(1 + self._log_conc(p[..., R : 2 * R, :], food[..., None, 2:4]) / 3))
         cue = food[..., 4:5].expand(*xa.shape[:-1], 1)
         return torch.cat([xa, xb, cue], -1)
+
+    def _found(self, a, food):
+        """Share of trials that end on the food (avoid: on food trials; poison trials count 0)."""
+        cfg = self.cfg
+        if cfg.avoid:
+            return (((a - food[..., :2]).norm(dim=-1) < cfg.found_radius) & (food[..., 2] > 0)).float().mean(-2)
+        target = self._good_bad(food)[0] if cfg.poison else food
+        return ((a - target).norm(dim=-1) < cfg.found_radius).float().mean(-2)
 
     def _ring(self, x):
         if self.cfg.sensor_contrast:
@@ -261,14 +285,15 @@ class ScaleEnv:
             s = s.expand(*lead, P, B, S) if s.dim() < x.dim() else s
             if gate_p is not None:
                 s = s * gate_p[..., :S]
-            xh = torch.cat([s, x[..., S:]], -1)                            # presynaptic state, sensors at t
-            xf = xh.reshape(*lead, P, B * N)
-            msg = xf[..., self.src] * wf
-            pre = torch.zeros_like(xf).index_add(-1, self.dst, msg) + bf
-            x_new = torch.tanh(pre).reshape(*lead, P, B, N)
-            if gate_p is not None:
-                x_new = x_new * gate_p
-            x = torch.cat([s, x_new[..., S:]], -1)
+            for _ in range(cfg.ticks):                                     # network ticks per world step: with
+                xh = torch.cat([s, x[..., S:]], -1)                        # k ticks a k-hop path acts this step
+                xf = xh.reshape(*lead, P, B * N)
+                msg = xf[..., self.src] * wf
+                pre = torch.zeros_like(xf).index_add(-1, self.dst, msg) + bf
+                x_new = torch.tanh(pre).reshape(*lead, P, B, N)
+                if gate_p is not None:
+                    x_new = x_new * gate_p
+                x = torch.cat([s, x_new[..., S:]], -1)
             if cfg.motor_readout == "linear":
                 drive = pre.reshape(*lead, P, B, N)[..., self.out_slice]
                 if gate_p is not None:
@@ -290,8 +315,7 @@ class ScaleEnv:
             a = (a + v).clamp(0, 1)
             eaten = eaten + self._value(a, food)
         out = {"score": (eaten / Ksteps - c0).mean(-2),
-               "found": ((a - (self._good_bad(food)[0] if cfg.poison else food)).norm(dim=-1)
-                         < cfg.found_radius).float().mean(-2)}
+               "found": self._found(a, food)}
         if record:
             out["rec"] = {k: torch.stack(v) for k, v in rec.items()}       # (Ksteps,P,B,...)
             out["a_end"] = a
