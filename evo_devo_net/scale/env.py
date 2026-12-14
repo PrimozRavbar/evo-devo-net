@@ -68,13 +68,23 @@ class ScaleEnv:
         self._is_input_flat = self.is_input.repeat(n_envs)                 # (B*N,)
         self.price_cap = cfg.price_max
         # what each sensor / motor means for the body (hidden agents: zeros)
-        self.sensor_ang = 2 * math.pi * torch.arange(S, device=device) / S
+        if cfg.poison:
+            assert S % 2 == 1, "poison: n_sensors = 2 * ring + 1"
+            R = (S - 1) // 2
+            ring = 2 * math.pi * torch.arange(R, device=device) / R
+            self.sensor_ang = torch.cat([ring, ring, torch.zeros(1, device=device)])
+        else:
+            self.sensor_ang = 2 * math.pi * torch.arange(S, device=device) / S
         d = torch.tensor(EGO_DIRS, dtype=torch.float32, device=device)
         self.dirs = d / d.norm(dim=-1, keepdim=True).clamp(min=1)          # (9,2) unit steps, stay = 0
         port = torch.zeros(self.N, 3, device=device)
         port[:S, 0], port[:S, 1] = self.sensor_ang.cos(), self.sensor_ang.sin()
         port[S : S + 8, :2] = self.dirs[:8]
         port[S + 8, 2] = 1.0
+        if cfg.poison:                                                     # ring A +0.5, ring B -0.5, cue: (0, 0, 1)
+            R = (S - 1) // 2
+            port[:R, 2], port[R : 2 * R, 2] = 0.5, -0.5
+            port[S - 1] = torch.tensor([0.0, 0.0, 1.0], device=device)
         self.port = port
 
         M, gf = cfg.n_markers, int(cfg.grad_features)
@@ -166,8 +176,12 @@ class ScaleEnv:
     def _draw_trials(self, P, common=False):
         B, dev, g = self.B, self.device, self.trial_gen
         nb = 1 if common else B
-        r = torch.rand(2, P, nb, 2, generator=g, device=dev)
+        r = torch.rand(3, P, nb, 2, generator=g, device=dev)
         h = 2 * math.pi * torch.rand(P, nb, generator=g, device=dev)
+        if self.cfg.poison:                                                # food = (A, B, cue)
+            cue = torch.where(torch.rand(P, nb, 1, generator=g, device=dev) < 0.5, -1.0, 1.0)
+            food = torch.cat([r[1], r[2], cue], -1)
+            return r[0].expand(P, B, 2), food.expand(P, B, 5), h.expand(P, B)
         return r[0].expand(P, B, 2), r[1].expand(P, B, 2), h.expand(P, B)  # start, food, heading
 
     def _use_trials(self, trials):
@@ -180,11 +194,39 @@ class ScaleEnv:
     def _log_conc(self, p, food):
         return -(p - food).pow(2).sum(-1) / (2 * self.cfg.food_sigma ** 2)
 
+    def _good_bad(self, food):
+        """poison mode: (food patch, poison patch) positions from (A, B, cue)."""
+        a_food = food[..., 4:5] > 0
+        return torch.where(a_food, food[..., 0:2], food[..., 2:4]), torch.where(a_food, food[..., 2:4], food[..., 0:2])
+
+    def _value(self, a, food):
+        """What being at a is worth: food concentration (minus poison concentration in poison mode)."""
+        if not self.cfg.poison:
+            return self._log_conc(a, food).exp()
+        good, bad = self._good_bad(food)
+        return self._log_conc(a, good).exp() - self._log_conc(a, bad).exp()
+
+    def _value_grad(self, a, food):
+        sig2 = self.cfg.food_sigma ** 2
+        if not self.cfg.poison:
+            return self._log_conc(a, food).exp()[..., None] * (food - a) / sig2
+        good, bad = self._good_bad(food)
+        return (self._log_conc(a, good).exp()[..., None] * (good - a)
+                - self._log_conc(a, bad).exp()[..., None] * (bad - a)) / sig2
+
     def sense(self, a, th, food):
         """Level readings of the sensor ring. a (...,P,B,2), th (...,P,B) -> (...,P,B,S)."""
         ang = th[..., None] + self.sensor_ang
         p = a[..., None, :] + self.cfg.sensor_radius * torch.stack([ang.cos(), ang.sin()], -1)
-        x = torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3)
+        if not self.cfg.poison:
+            return self._ring(torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3))
+        R = (self.S - 1) // 2
+        xa = self._ring(torch.tanh(1 + self._log_conc(p[..., :R, :], food[..., None, 0:2]) / 3))
+        xb = self._ring(torch.tanh(1 + self._log_conc(p[..., R : 2 * R, :], food[..., None, 2:4]) / 3))
+        cue = food[..., 4:5].expand(*xa.shape[:-1], 1)
+        return torch.cat([xa, xb, cue], -1)
+
+    def _ring(self, x):
         if self.cfg.sensor_contrast:
             x = self.cfg.contrast_gain * (x - x.mean(-1, keepdim=True))
         return x
@@ -201,7 +243,7 @@ class ScaleEnv:
         gate_p = None if gate is None else gate.unsqueeze(-3)              # (*lead,1,B,N)
         wf, bf = W.reshape(-1), bias.reshape(-1)
         food, a, th = self.food, self.start, self.heading
-        c0 = self._log_conc(a, food).exp()
+        c0 = self._value(a, food)
         x = torch.zeros(*lead, P, B, N, device=self.device)
         eaten = 0.0
         rec = {k: [] for k in ("xh", "pre", "x", "probs", "a", "th")} if record else None
@@ -239,9 +281,10 @@ class ScaleEnv:
             vy = torch.where(moving, v[..., 1], torch.zeros_like(v[..., 1]))
             th = torch.where(moving, torch.atan2(vy, vx), th)
             a = (a + v).clamp(0, 1)
-            eaten = eaten + self._log_conc(a, food).exp()
+            eaten = eaten + self._value(a, food)
         out = {"score": (eaten / Ksteps - c0).mean(-2),
-               "found": ((a - food).norm(dim=-1) < cfg.found_radius).float().mean(-2)}
+               "found": ((a - (self._good_bad(food)[0] if cfg.poison else food)).norm(dim=-1)
+                         < cfg.found_radius).float().mean(-2)}
         if record:
             out["rec"] = {k: torch.stack(v) for k, v in rec.items()}       # (Ksteps,P,B,...)
             out["a_end"] = a
@@ -262,8 +305,7 @@ class ScaleEnv:
         kept = torch.zeros(P, B * N, device=self.device)
         for t in reversed(range(Ksteps)):
             a, th, probs = rec["a"][t], rec["th"][t], rec["probs"][t]
-            c = self._log_conc(a, self.food).exp()
-            grad = c[..., None] * (self.food - a) / sig2                   # (P,B,2) food gradient
+            grad = self._value_grad(a, self.food)                          # (P,B,2) food (- poison) gradient
             cos, sin = th.cos()[..., None], th.sin()[..., None]
             dx, dy = self.dirs[:, 0], self.dirs[:, 1]
             dw = torch.stack([cos * dx - sin * dy, sin * dx + cos * dy], -1)   # (P,B,9,2) world dirs

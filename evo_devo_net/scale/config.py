@@ -10,6 +10,9 @@ class ScaleEnvConfig:
     # body: a ring of level sensors fixed to the body, 9 moves relative to the heading
     n_sensors: int = 8           # sensor k sits at angle 2*pi*k/n_sensors from the heading (k=0 front)
     sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
+    poison: bool = False         # two patches A and B with their own odors, one food and one poison; a cue
+                                 # sensor (+1: A is food, -1: B is food) must gate which gradient to climb.
+                                 # Sensors: ring A (R), ring B (R), cue: n_sensors = 2R + 1. Score: food - poison
     sensor_contrast: bool = False  # lateral inhibition: each sensor reports its level minus the ring's mean,
                                    # times contrast_gain (the shared level otherwise saturates hidden neurons)
     contrast_gain: float = 10.0
