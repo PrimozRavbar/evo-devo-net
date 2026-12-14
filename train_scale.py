@@ -52,6 +52,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--learn-lr", type=float, default=e.learn_lr)
     ap.add_argument("--learn-trials", type=int, default=e.learn_trials)
     ap.add_argument("--learn-bias", default=e.learn_bias, help="all | motors | none")
+    ap.add_argument("--path-features", action="store_true", help="observe hops from sensors / to motors")
     ap.add_argument("--learn-norm", default=e.learn_norm, help="weight | network | mixed")
     ap.add_argument("--learn-full-gradient", action="store_true", help="gradient through the closed loop (no body cut)")
     ap.add_argument("--fixed-alpha", action="store_true", help="use --alpha for every env (no learned alpha)")
@@ -86,6 +87,7 @@ def parse() -> ScaleConfig:
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
+    e.path_features = a.path_features
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
@@ -96,6 +98,22 @@ def parse() -> ScaleConfig:
     if a.threads:
         torch.set_num_threads(a.threads)
     return cfg
+
+
+def pad_inputs(old: dict, new: dict, own_dim: int, cand_dim: int) -> dict:
+    """Load a checkpoint whose observations had fewer features (appended at the end of own and cand):
+    the new input columns start at zero, so the loaded policy acts as before."""
+    out = dict(old)
+    o = old["trunk.0.weight"].shape[1]
+    c = old["cand_in.weight"].shape[1]
+    if (o, c) == (own_dim, cand_dim):
+        return out
+    w = torch.zeros_like(new["trunk.0.weight"]); w[:, :o] = old["trunk.0.weight"]; out["trunk.0.weight"] = w
+    w = torch.zeros_like(new["cand_in.weight"]); w[:, :c] = old["cand_in.weight"]; out["cand_in.weight"] = w
+    oc, w = old["ctx.0.weight"], torch.zeros_like(new["ctx.0.weight"])  # [mean(own), amax(own), glob]
+    w[:, :o], w[:, own_dim:own_dim + o], w[:, 2 * own_dim:] = oc[:, :o], oc[:, o:2 * o], oc[:, 2 * o:]
+    out["ctx.0.weight"] = w
+    return out
 
 
 def main():
@@ -109,7 +127,7 @@ def main():
     algo = ScaleMAPPO(cfg, device)
     if cfg.init_from:
         ck = torch.load(cfg.init_from, map_location=device)
-        algo.model.load_state_dict(ck["model"])
+        algo.model.load_state_dict(pad_inputs(ck["model"], algo.model.state_dict(), algo.env.own_dim, algo.env.cand_dim))
         if "alpha" in ck:
             algo.alpha.load_state_dict(ck["alpha"])
         print("loaded", cfg.init_from)

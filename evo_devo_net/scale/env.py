@@ -88,8 +88,9 @@ class ScaleEnv:
         self.port = port
 
         M, gf = cfg.n_markers, int(cfg.grad_features)
-        self.own_dim = 3 + 3 + 2 + 4 + M + 2 + 2 + 2 + 1 + gf
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + M + gf
+        pf = 2 if cfg.path_features else 0
+        self.own_dim = 3 + 3 + 2 + 4 + M + 2 + 2 + 2 + 1 + gf + pf
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + M + gf + pf
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)      # per-env alpha (the trainer may set it)
         self.glob_dim = GLOB_DIM
 
@@ -558,6 +559,22 @@ class ScaleEnv:
             return
         self.actor_idx = torch.rand(self.B, self.N, generator=self.trial_gen, device=self.device).argsort(-1)[:, :k]
 
+    def path_depth(self, hops: int = 4) -> torch.Tensor:
+        """Per agent: 1/(1+h) for h the fewest axon hops from a sensor and to a motor (0 if more than `hops`),
+        a morphogen-like signal of where an agent sits between the sensors and the motors."""
+        B, N = self.B, self.N
+        Ef = self.E.reshape(-1)
+        src, dst = self.src[Ef], self.dst[Ef]
+        out = []
+        for start, a, b in ((self.is_input, src, dst), (self.role == ROLE_OUT, dst, src)):
+            dist = torch.full((B * N,), hops + 1, dtype=torch.long, device=self.device)
+            dist.view(B, N)[:, start] = 0
+            for h in range(1, hops + 1):
+                nd = torch.full_like(dist, hops + 1); nd[b[dist[a] == h - 1]] = h
+                dist = torch.minimum(dist, nd)
+            out.append(torch.where(dist <= hops, 1.0 / (1 + dist.float()), torch.zeros_like(dist, dtype=torch.float)))
+        return torch.stack(out, -1).view(B, N, 2)
+
     def observe(self) -> dict:
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
         op_mask, set_mask, prune_mask, cut_mask = self.masks()
@@ -580,6 +597,9 @@ class ScaleEnv:
                self.price[..., None]]
         if cfg.grad_features:
             own.append(torch.tanh(gs * self.gb)[..., None])
+        if cfg.path_features:
+            depth = self.path_depth()                                      # (B, N, 2)
+            own.append(depth)
         own = torch.cat(own, -1)
         # candidates
         j = self.nbr
@@ -596,6 +616,8 @@ class ScaleEnv:
                 self.markers[bidx, j]]
         if cfg.grad_features:
             cand.append(torch.tanh(gs * self.gW)[..., None])
+        if cfg.path_features:
+            cand.append(depth[bidx, j])
         cand = torch.cat(cand, -1)
         glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
                             torch.full_like(self.G, 1000 * cfg.axon_fee + 1e4 * self.price_cap), self.alpha], -1)

@@ -197,3 +197,20 @@ def test_alpha_learner_follows_G():
         al.loss(z, a).backward()                                           # food rises with alpha
         opt.step()
     assert torch.sigmoid(al.mu) > 0.8
+
+
+def test_path_depth_counts_hops():
+    env = _env(path_features=True, learn_steps=0)
+    _random_wiring(env, steps=30)
+    d = env.path_depth()
+    S, out = env.S, env.role == 2
+    assert torch.all(d[:, :S, 0] == 1.0) and torch.all(d[:, out, 1] == 1.0)
+    Ef = env.E.reshape(-1)
+    src, dst = env.src[Ef], env.dst[Ef]
+    f = d.reshape(-1, 2)
+    # a target of an agent h hops from a sensor is at most h+1 hops away (and the same backwards)
+    h_in = torch.where(f[:, 0] > 0, 1 / f[:, 0] - 1, torch.full_like(f[:, 0], 99.0))
+    ok = (h_in[src] >= 4) | (h_in[dst] <= h_in[src] + 1 + 1e-4)
+    assert ok.all()
+    obs = env.observe()
+    assert obs["own"].shape[-1] == env.own_dim and obs["cand"].shape[-1] == env.cand_dim
