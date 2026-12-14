@@ -372,3 +372,25 @@ Sensors keep all they receive. The sum of all credit equals the sum paid to the 
      worse: removing the dominant vote for one step leaves a few small votes pointing anywhere.
    - Decision: no D in training at all (too costly); market with |input| shares plus axon fees, with the
      shared G term carrying cooperation.
+3. **Nothing learned the ring forager without D and without lifetime learning** (N = 32 unless noted; 400
+   iterations; G stays at 0 ± 0.01, found ≈ chance):
+
+   | variant | what happened |
+   |---|---|
+   | market + fee, strips, N = 512 | no income reached anyone; once the fee arrived agents pruned everything (0.1 axons/agent) |
+   | market, N = 32, with / without fee | flat; with the fee, axons collapse |
+   | motors vote with their drive (`motor_readout="linear"`) | makes a one-rule circuit possible: every sensor → the motor pointing the same way, w = 3, scores 0.16 (a single matched pair 0.13; the best single axon only 0.02). Training still flat |
+   | fixed reward trials per episode, shared by all envs | removes evaluation noise from the rewards; still flat |
+   | quiet start (zero-mean, small weights) | random motor biases of ±4 had fixed the vote: adding the correct axons gained +0.001 ± 0.003; at 1/10 of the random scale +0.033 ± 0.011. Training still flat |
+   | α = 1 (shared food score only), 2 seeds | flat |
+   | first-order "price" of an edit (dG/dw × Δw) | predictions off by >10× through the 30-step closed loop; dropped |
+   | sequential actors: 1 or 4 agents edit per step, each paid ΔG (exact per-edit credit, no extra cost) | flat at iteration 200 |
+
+   - **The market rewards parasites.** With |input| shares, any agent that feeds a paid neuron takes a cut, so
+     agents wired into the motors (89 axons into 9 motors after 400 iterations, from 20) and drowned the
+     sensors. A possible fix is that buyers choose their suppliers (receivers may drop incoming axons).
+   - **The pipeline itself learns:** with a stand-in reward (+1 per matched sensor → motor axon), matched
+     axons went from 0.6 to 5 per env in 40 iterations.
+   - **Conclusion:** the hard part is the search, not the credit or N. A policy that edits one axon at a time,
+     judged only by 30 steps of closed-loop behaviour, must find circuits where several axons are right
+     together; lifetime learning bridged this in phase 1.
