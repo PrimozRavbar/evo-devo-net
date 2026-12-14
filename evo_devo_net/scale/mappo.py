@@ -199,7 +199,6 @@ class ScaleMAPPO:
         for _ in range(iterations):
             self.iteration += 1
             self.env.cfg.axon_fee = self.fee_now(self.iteration)
-            self.env.price_cap = self.cfg.env.price_max * self.ramp(self.iteration)   # prices ramp in too
             t0 = time.time()
             batch, stats = self.rollout()
             t1 = time.time()

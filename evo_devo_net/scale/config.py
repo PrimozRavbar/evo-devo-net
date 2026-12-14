@@ -42,7 +42,8 @@ class ScaleEnvConfig:
     fee_mode: str = "price"      # price: each receiver posts its own price per incoming axon (op "price",
                                  # 0..price_max) and every sender pays it to that receiver (axon_fee unused);
                                  # transfer: the global axon_fee goes to the axon's target; sink: it is lost
-    price_max: float = 1e-4      # cap on a posted price (about a tenth of what a useful axon earns)
+    price_max: float = 1e-4      # cap on a posted price (about a tenth of what a useful axon earns); fixed.
+                                 # A price action maps value/w_max, clipped to 0..1, to the cap: 0 or less is free
     n_markers: int = 4
     # credit (per-agent reward) without ablations
     credit: str = "market"       # taylor: first-order D_i = dG/dgate_i (one backward pass)
@@ -107,7 +108,7 @@ class ScalePPOConfig:
     alpha_lr: float = 0.02
     alpha_sigma: float = 1.0     # initial sigma of z (mu starts at logit(env.alpha))
     axon_fee: float = 0.0        # global fee modes only: final per-axon fee, ramped linearly from 0 ...
-    fee_start: int = 50          # ... starting at this iteration (the price cap ramps the same way) ...
+    fee_start: int = 50          # ... starting at this iteration ...
     fee_full: int = 150          # ... to the full fee at this one
 
 

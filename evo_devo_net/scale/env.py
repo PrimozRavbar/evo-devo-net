@@ -66,7 +66,7 @@ class ScaleEnv:
         self.role_oh = torch.nn.functional.one_hot(role, 3).float()
         self.is_input = role == ROLE_IN
         self._is_input_flat = self.is_input.repeat(n_envs)                 # (B*N,)
-        self.price_cap = cfg.price_max                                     # the trainer ramps it
+        self.price_cap = cfg.price_max
         # what each sensor / motor means for the body (hidden agents: zeros)
         self.sensor_ang = 2 * math.pi * torch.arange(S, device=device) / S
         d = torch.tensor(EGO_DIRS, dtype=torch.float32, device=device)
@@ -118,7 +118,7 @@ class ScaleEnv:
         self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
-        self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap
+        self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap (starts free)
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
         # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
@@ -294,7 +294,7 @@ class ScaleEnv:
         if cfg.fee_mode == "price":
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             _, indeg = self.degrees()
-            p = self.price * self.price_cap                                # the cap ramps up during training
+            p = self.price * self.price_cap
             cost = cost + (self.E * p[bidx, self.nbr]).sum(-1) - p * indeg
         elif cfg.axon_fee:
             outdeg, indeg = self.degrees()
@@ -447,7 +447,7 @@ class ScaleEnv:
         setb = (op == OP_SET_B) & ~self.is_input[None]
         self.bias = torch.where(setb, value, self.bias)
         setp = (op == OP_PRICE) & ~self.is_input[None]
-        self.price = torch.where(setp, ((value / cfg.w_max).clamp(-1, 1) + 1) / 2, self.price)
+        self.price = torch.where(setp, (value / cfg.w_max).clamp(0, 1), self.price)   # value <= 0: free
         self.t += 1
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own
