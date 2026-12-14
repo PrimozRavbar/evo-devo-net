@@ -418,6 +418,8 @@ class ScaleEnv:
                 if cfg.learn_norm == "network":                            # no weight steps more than lr
                     sW, sb = sW.clamp(-1, 1), sb.clamp(-1, 1)
                 W = (W + lr * sW * conn).clamp(-cfg.w_max, cfg.w_max)
+                if cfg.learn_l1 > 0:                                       # proximal L1: inputs without a steady
+                    W = W.sign() * (W.abs() - lr * cfg.learn_l1).clamp(min=0)  # gradient settle at 0 (axon kept)
                 W = W + (W == 0).float() * conn * 1e-6                     # a learned weight never removes the axon
                 bias = (bias + lr * sb * bmask).clamp(-cfg.w_max, cfg.w_max)
         return W, bias
