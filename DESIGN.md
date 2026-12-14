@@ -556,3 +556,11 @@ iteration on 4 CPU threads).
     |---|---|---|---|---|
     | av1 | 1 | about 0.075 (iterations 2–20) | 0.06 | 5.3 → 4.4 |
     | av2 | 10 | 0.296 at iteration 1, 0.22–0.23 through iteration 20 | 0.17–0.50 | 5.4 → 3.6 |
+
+    av2 net at iteration 50 (re-learned, 8 envs): 1,955 axons per env (sensor → hidden 122, hidden → motor 42,
+    hidden → hidden 1,692, sensor → motor 42, motor → motor 14), 399 hidden agents on sensor → motor paths. Score
+    before learning 0.012, after 0.227. Ablations: full 0.253; without the direct sensor → motor axons 0.199;
+    "direct only" (no axon touching a hidden agent: 55 axons) 0.228. The direct set keeps motor → motor axons, and
+    motors are tanh units too, so with 2 ticks the motors compute nonlinearly among themselves: the body acts as
+    a small hidden layer, and the large hidden net adds only about 0.025. The avoid world rewards nonlinearity,
+    but not yet the big net.
