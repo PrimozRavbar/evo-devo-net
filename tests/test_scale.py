@@ -89,13 +89,15 @@ def test_posted_prices_are_paid_to_the_receiver():
     op = torch.full((env.B, env.N), OP_PRICE)
     value = torch.full((env.B, env.N), env.cfg.w_max)                      # the highest price
     env.step(op, torch.zeros(env.B, env.N, dtype=torch.long), value)
-    assert env.price[:, : env.S].eq(0).all() and env.price[:, env.S :].eq(1e-3).all()
+    assert env.price[:, : env.S].eq(0).all() and env.price[:, env.S :].eq(1.0).all()   # fraction of the cap
     cost = env.own_cost()
     assert cost.sum(-1).abs().max() < 1e-6                                 # transfers only
     bidx = torch.arange(env.B)[:, None, None]
     _, indeg = env.degrees()
-    paid = (env.E * env.price[bidx, env.nbr]).sum(-1)
-    assert torch.allclose(cost, paid - env.price * indeg)
+    p = env.price * env.price_cap
+    paid = (env.E * p[bidx, env.nbr]).sum(-1)
+    assert torch.allclose(cost, paid - p * indeg)
+    assert paid.sum() > 0
 
 
 def test_hand_built_ring_forager():

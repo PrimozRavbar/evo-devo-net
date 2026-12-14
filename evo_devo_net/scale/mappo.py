@@ -69,11 +69,14 @@ class ScaleMAPPO:
         self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
         self.iteration = 0
 
-    def fee_now(self, it: int) -> float:
+    def ramp(self, it: int) -> float:
         p = self.cfg.ppo
         if it <= p.fee_start:
             return 0.0
-        return p.axon_fee * min(1.0, (it - p.fee_start) / max(1, p.fee_full - p.fee_start))
+        return min(1.0, (it - p.fee_start) / max(1, p.fee_full - p.fee_start))
+
+    def fee_now(self, it: int) -> float:
+        return self.cfg.ppo.axon_fee * self.ramp(it)
 
     @staticmethod
     def _agent_obs(obs, N):
@@ -139,7 +142,7 @@ class ScaleMAPPO:
             "credit_motor": env.credit[:, env.out_slice].sum(-1).mean().item(),
             "credit_sensor": env.credit[:, :S].sum(-1).mean().item(),
             "credit_hidden": env.credit[:, S + 9 :].sum(-1).mean().item(),
-            "fee": env.price[:, env.S:].mean().item() if env.cfg.fee_mode == "price" else env.cfg.axon_fee,
+            "fee": (env.price[:, env.S:].mean() * env.price_cap).item() if env.cfg.fee_mode == "price" else env.cfg.axon_fee,
             "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
             "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
             "cuts": env.blocked.float().sum((1, 2)).mean().item(),
@@ -196,6 +199,7 @@ class ScaleMAPPO:
         for _ in range(iterations):
             self.iteration += 1
             self.env.cfg.axon_fee = self.fee_now(self.iteration)
+            self.env.price_cap = self.cfg.env.price_max * self.ramp(self.iteration)   # prices ramp in too
             t0 = time.time()
             batch, stats = self.rollout()
             t1 = time.time()

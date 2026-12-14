@@ -66,6 +66,7 @@ class ScaleEnv:
         self.role_oh = torch.nn.functional.one_hot(role, 3).float()
         self.is_input = role == ROLE_IN
         self._is_input_flat = self.is_input.repeat(n_envs)                 # (B*N,)
+        self.price_cap = cfg.price_max                                     # the trainer ramps it
         # what each sensor / motor means for the body (hidden agents: zeros)
         self.sensor_ang = 2 * math.pi * torch.arange(S, device=device) / S
         d = torch.tensor(EGO_DIRS, dtype=torch.float32, device=device)
@@ -117,7 +118,7 @@ class ScaleEnv:
         self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
-        self.price = torch.zeros(B, N, device=dev)                         # posted price per incoming axon
+        self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
         # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
@@ -293,7 +294,8 @@ class ScaleEnv:
         if cfg.fee_mode == "price":
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             _, indeg = self.degrees()
-            cost = cost + (self.E * self.price[bidx, self.nbr]).sum(-1) - self.price * indeg
+            p = self.price * self.price_cap                                # the cap ramps up during training
+            cost = cost + (self.E * p[bidx, self.nbr]).sum(-1) - p * indeg
         elif cfg.axon_fee:
             outdeg, indeg = self.degrees()
             cost = cost + cfg.axon_fee * outdeg
@@ -445,7 +447,7 @@ class ScaleEnv:
         setb = (op == OP_SET_B) & ~self.is_input[None]
         self.bias = torch.where(setb, value, self.bias)
         setp = (op == OP_PRICE) & ~self.is_input[None]
-        self.price = torch.where(setp, cfg.price_max * ((value / cfg.w_max).clamp(-1, 1) + 1) / 2, self.price)
+        self.price = torch.where(setp, ((value / cfg.w_max).clamp(-1, 1) + 1) / 2, self.price)
         self.t += 1
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own
@@ -487,7 +489,7 @@ class ScaleEnv:
                self.markers, self.act_mean[..., None], self.act_std[..., None],
                Gb[..., None], self.score[:, None, None].expand(B, N, 1),
                torch.tanh(gs * N / 16 * self.credit)[..., None], (self.cost * N)[..., None],
-               (self.price / cfg.price_max)[..., None]]
+               self.price[..., None]]
         if cfg.grad_features:
             own.append(torch.tanh(gs * self.gb)[..., None])
         own = torch.cat(own, -1)
@@ -502,13 +504,13 @@ class ScaleEnv:
                 w_ji[..., None], self.blocked.float()[..., None],
                 (indeg[bidx, j] / cfg.max_in)[..., None], (outdeg[bidx, j].float() / cfg.max_out)[..., None],
                 self.act_mean[bidx, j][..., None], torch.tanh(gs * N / 16 * self.credit[bidx, j])[..., None],
-                corr[..., None], self.is_self.float()[..., None], (self.price[bidx, j] / cfg.price_max)[..., None],
+                corr[..., None], self.is_self.float()[..., None], self.price[bidx, j][..., None],
                 self.markers[bidx, j]]
         if cfg.grad_features:
             cand.append(torch.tanh(gs * self.gW)[..., None])
         cand = torch.cat(cand, -1)
         glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
-                            torch.full_like(self.G, 1000 * cfg.axon_fee), self.alpha], -1)
+                            torch.full_like(self.G, 1000 * cfg.axon_fee + 1e4 * self.price_cap), self.alpha], -1)
         pooled = torch.cat([own.mean(1), own.amax(1)], -1)                 # (B, 2*own_dim)
         return {"own": own, "cand": cand, "glob": glob, "pooled": pooled,
                 "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}
