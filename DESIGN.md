@@ -564,3 +564,13 @@ iteration on 4 CPU threads).
     motors are tanh units too, so with 2 ticks the motors compute nonlinearly among themselves: the body acts as
     a small hidden layer, and the large hidden net adds only about 0.025. The avoid world rewards nonlinearity,
     but not yet the big net.
+15. **No-direct + avoid world + 2 ticks + contrast gain 10 (nd8, continuing the av2 policy): the agents grow a
+    large hidden net that does all the work.** G 0.20 at iteration 1 (nd2–nd7, with one tick and gain 1, never
+    passed 0.05 in no-direct); about 0.16 over iterations 26–50; axons rose from 3.8 to 4.9 per agent (no
+    pruning drift). Net at iteration 50 (re-learned, 8 envs): 2,630 axons per env (hidden → hidden 2,351,
+    sensor → hidden 175, hidden → motor 50, motor → hidden 39, motor → motor 15); 464 hidden agents and 2,525
+    axons on sensor → motor paths; every motor reached from the sensors in 2 hops. Score before learning 0.00,
+    after 0.14–0.16; with every axon touching a hidden agent removed: 0.000. Food is below av2 with direct
+    axons (0.25), but here all of it comes through the grown hidden net.
+    So depth failed earlier for two reasons unrelated to the agents: each hidden hop cost a world step of delay
+    (`ticks`), and the sensor signal (contrast gain 1) was too weak to pass through gated hidden units.
