@@ -491,3 +491,29 @@ iteration on 4 CPU threads).
    alone 0.235, everything except them 0.061. As in stage 1, the direct axons do the foraging on this task.
    Learned α stayed near 0.5 throughout (its spread grew to about 1.5): G differences between envs are too noisy
    for the outer learner to move it.
+10. **No-direct anatomy (`no_direct=True`): sensors cannot reach motors, so every path runs through hidden agents.**
+    Continuing the stage-1 policy with free connections and no cut (nd2, 60 iterations): G 0.02–0.08, axons
+    5.3 → 3.4 per agent. Diagnosis of its net at iteration 50 (re-learned, single seed, 8 envs):
+
+    | variant of the grown net | axons per env | learned (40 steps) | learned (80 steps) |
+    |---|---|---|---|
+    | as grown | 1,866 | 0.072 | 0.074 |
+    | only axons on sensor → motor paths | 1,457 | 0.069 | |
+    | only 2-hop relays (sensor → hidden → motor) | 57 | 0.073 | 0.184 |
+    | as grown, hidden biases set to 0 | 1,867 | | 0.102 |
+    | without the 48 non-sensor inputs into relays | 1,818 | | 0.090 |
+    | without the 22 non-relay inputs into motors | 1,844 | | 0.097 |
+    | without both (70 axons) | 1,795 | | 0.192 |
+    | all candidate relay edges wired, random w 0.05 / 0.3 | 350 | 0.201 / 0.237 | |
+    | a random quarter of those | 85 | 0.061 / 0.046 | |
+
+    Two limits. (a) Too few relays: only 14 hidden agents per env take a sensor input and feed a motor (the
+    candidate graph offers 50–70), and a motor hears 5 of 16 sensors on average; food tracks relay density.
+    (b) Interference: about 70 axons that carry hidden activity into the relays and motors keep learning from
+    working; the other ~1,700 hidden axons are harmless side branches. Per-weight Adam moves a weight whose
+    gradient is pure noise by a full step, so these inputs drift instead of being turned off. A floor on the
+    Adam denominator at the network RMS gradient (`learn_norm="mixed"`) helps on the grown nets (nd2 0.021 →
+    0.069 on another rollout, stage-1 direct net 0.208 → 0.227) but not on random overgrown nets (4 axons per
+    agent: 0.095 → 0.034; 8: 0.024 → 0.041), so it is an option, not the default. Random overgrown starts learn
+    badly (0.02–0.10), from the same interference. The market pays a supplier by |input| share, not by
+    usefulness, so a noisy input into a motor still earns credit: removing it is the receiver's job (cut op).
