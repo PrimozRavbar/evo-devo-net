@@ -298,3 +298,77 @@ tests/test_env.py        environment and model checks
    local food concentration. The outputs are 8 movement directions plus "stay". The task reward
    is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,
    which makes the recurrent (cyclic) structure useful.
+
+---
+
+# Phase 2: many hyper-neurons (`evo_devo_net/scale/`, `train_scale.py`)
+
+Goal: a high N with one shared actor-critic. Agents stay selfish; the ultimate objective is food.
+Phase 1 cost grew as O(N³) (difference rewards = N+1 reruns of an N×N network, ×40 with lifetime
+learning; N² candidates per step). Measured per growth episode: 19.5 s at N = 128 for one exact-D
+evaluation with learning. Phase 2 removes every O(N²) and O(N³) part.
+
+## P2.1 What changed
+
+| | Phase 1 | Phase 2 |
+|---|---|---|
+| partners an agent may choose | all N | K = k_near nearest (self included) + k_far random, re-drawn per episode |
+| connections per agent | 4 out / 4 in | **16 out / 16 in** |
+| network | dense N×N | sparse along candidate slots (gather / index_add) |
+| per-agent credit | D_i = G − G(without i): N+1 runs | **market** (one backward sweep along the axons) |
+| connection terms | wiring cost \|w\|·distance | **axon fee** per outgoing axon, paid to the target (transfer) or lost (sink); optional length cost |
+| lifetime learning | yes | **no** |
+| body | 5-sensor patch (optionally phasic) | **ring of 8 level sensors fixed to the body**, radius 0.02; 9 ego moves |
+| observations | N² gradient and correlation features | K candidates per agent: geometry, roles, body meaning ("port"), degrees, activity, credit, correlation, dG/dw |
+| critic | message passing over all nodes | own features + pooled env summary (mean, max) + globals |
+| update | all agents | 64 random agents per env are stored (actions depend only on own observation: unbiased) |
+
+Cost per iteration at N = 512 with 16 envs: about 10 s on 4 CPU threads (phase 1 at N = 16: about 25 s).
+One network evaluation (simulation + gradients + market): 0.5 s at N = 512, 1.1 s at N = 1024.
+
+## P2.2 Reward
+
+profit_i = market income kept_i − axon_fee·(outgoing axons) + axon_fee·(incoming axons, transfer mode) − length cost_i
+
+r_i = potential-based change of α·G and (1−α)·profit_i over the growth steps, where G = food score − fees
+that leave the system. The two advantages are normalized separately, then mixed with α = 0.5.
+The fee ramps from 0 (iteration 50) to its full value (iteration 150): in phase 1 a connection cost from
+the start made agents prune before they found a working circuit.
+
+**Market.** Each world step, every motor is paid step·p_o·(food gradient · its direction) (its vote's share
+of the food gain), weighted by the number of later steps that profit from the move. Every neuron passes
+market_pass = 0.8 of its income to its suppliers, split by |input| share, one network step back in time
+(the network runs one step per world step, so payments travel back through time and around loops).
+Sensors keep all they receive. The sum of all credit equals the sum paid to the motors.
+
+## P2.3 Findings
+
+1. **The level-sensor ring is easy for a hand-built circuit.** Tropotaxis (left − right → forward-left,
+   right − left → forward-right, back − front → left, forward drive):
+
+   | sensor radius | score (w ≤ 10) | found | score (w = 40) | found |
+   |---|---|---|---|---|
+   | 0.01 | 0.27 | 9% | 0.42 | 29% |
+   | 0.02 | 0.35 | 26% | 0.48 | 74% |
+   | 0.05 | 0.44 | 43% | 0.51 | 100% |
+
+   Straight ahead scores −0.07. (Phase 1's best forager: 0.20.)
+2. **Cheap credit rules disagree with exact ablation on this circuit** (exact D used here only as an offline
+   yardstick, never in training):
+
+   | agent | exact D | first-order (dG/dgate) | market, signed shares | market, \|input\| shares |
+   |---|---|---|---|---|
+   | left sensor | +0.35 | +2.54 | +0.03 | +0.04 |
+   | right sensor | +0.34 | −2.48 | −0.03 | +0.04 |
+   | forward motor | +0.12 | +0.04 | +0.34 | +0.34 |
+   | forward-left motor | +0.24 | +0.05 | +0.09 | +0.02 |
+
+   - Left and right sensors push in opposite directions (the circuit compares them), so any gradient or
+     signed-share rule credits them with opposite signs, even though removing either breaks the circuit.
+     |input| shares fix the signs.
+   - The forward motor keeps most of the market income: it earns because the animal faces the food,
+     and the heading is body state that no neuron owns, so the market cannot pay the steering that set it.
+     Two motor-pay variants (counterfactual vote removal; paying for the heading's alignment) made it
+     worse: removing the dominant vote for one step leaves a few small votes pointing anywhere.
+   - Decision: no D in training at all (too costly); market with |input| shares plus axon fees, with the
+     shared G term carrying cooperation.
