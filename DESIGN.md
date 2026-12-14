@@ -453,3 +453,9 @@ iteration on 4 CPU threads).
    iteration-50 policy with `value_scale` 0.1, G went from about 0.01 to **0.078 at once and 0.144 by
    iteration 5**, with about 3 axons per agent, most of them on sensor → motor paths through hidden agents,
    and hidden agents earning the most market income.
+
+   At iteration 50 of that continuation (checkpoint, 4 envs): 1,555 axons per env (3.0 per agent), 1,084 on
+   sensor → motor paths (1,048 touching hidden agents), 332 hidden agents on paths, 24.5 direct sensor → motor
+   axons; weights quiet (median |w| 0.07, no saturated units). Score −0.006 as wired, **0.137 after learning**.
+   Ablations, each re-learned: full net 0.123; the 31 direct sensor → motor axons alone 0.039; everything
+   except them 0.013. The direct axons are a backbone, and the hidden network triples the food on top of it.
