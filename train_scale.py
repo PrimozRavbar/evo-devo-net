@@ -1,0 +1,117 @@
+"""Phase 2: train many hyper-neurons (market credit, axon fees) to grow a forager.
+
+Example:
+    python train_scale.py --n-agents 512 --iterations 500
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+
+import torch
+
+from evo_devo_net import get_device
+from evo_devo_net.scale import ScaleConfig, ScaleMAPPO
+
+
+def parse() -> ScaleConfig:
+    cfg = ScaleConfig()
+    e, p = cfg.env, cfg.ppo
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n-agents", type=int, default=e.n_agents)
+    ap.add_argument("--n-sensors", type=int, default=e.n_sensors)
+    ap.add_argument("--sensor-radius", type=float, default=e.sensor_radius)
+    ap.add_argument("--k-near", type=int, default=e.k_near)
+    ap.add_argument("--k-far", type=int, default=e.k_far)
+    ap.add_argument("--max-out", type=int, default=e.max_out)
+    ap.add_argument("--max-in", type=int, default=e.max_in)
+    ap.add_argument("--growth-steps", type=int, default=e.growth_steps)
+    ap.add_argument("--w-max", type=float, default=e.w_max)
+    ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
+    ap.add_argument("--credit", default=e.credit, help="market | taylor | exact (reference only)")
+    ap.add_argument("--market-pass", type=float, default=e.market_pass)
+    ap.add_argument("--fee-mode", default=e.fee_mode, help="transfer | sink")
+    ap.add_argument("--axon-fee", type=float, default=p.axon_fee, help="final per-axon fee")
+    ap.add_argument("--fee-start", type=int, default=p.fee_start)
+    ap.add_argument("--fee-full", type=int, default=p.fee_full)
+    ap.add_argument("--alpha", type=float, default=e.alpha)
+    ap.add_argument("--eval-every", type=int, default=e.eval_every)
+    ap.add_argument("--no-grad-features", action="store_true")
+    ap.add_argument("--n-envs", type=int, default=p.n_envs)
+    ap.add_argument("--store-agents", type=int, default=p.store_agents)
+    ap.add_argument("--iterations", type=int, default=p.iterations)
+    ap.add_argument("--lr", type=float, default=p.lr)
+    ap.add_argument("--entropy-coef", type=float, default=p.entropy_coef)
+    ap.add_argument("--seed", type=int, default=cfg.seed)
+    ap.add_argument("--cuda", action="store_true", help="use CUDA if available (default: CPU)")
+    ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--log-every", type=int, default=cfg.log_every)
+    ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--init-from", default=None)
+    a = ap.parse_args()
+    e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
+    e.k_near, e.k_far, e.max_out, e.max_in = a.k_near, a.k_far, a.max_out, a.max_in
+    e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
+    e.credit, e.market_pass, e.fee_mode = a.credit, a.market_pass, a.fee_mode
+    e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
+    p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
+    p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
+    cfg.seed, cfg.use_cuda, cfg.log_every, cfg.init_from = a.seed, a.cuda, a.log_every, a.init_from
+    cfg.out_dir = a.out_dir or f"runs/scale_n{a.n_agents}_s{a.seed}"
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    return cfg
+
+
+def main():
+    cfg = parse()
+    torch.manual_seed(cfg.seed)
+    device = get_device(cfg.use_cuda)
+    os.makedirs(cfg.out_dir, exist_ok=True)
+    with open(os.path.join(cfg.out_dir, "config.json"), "w") as f:
+        json.dump(cfg.to_dict(), f, indent=2)
+    print(f"device={device}  out={cfg.out_dir}")
+    algo = ScaleMAPPO(cfg, device)
+    if cfg.init_from:
+        algo.model.load_state_dict(torch.load(cfg.init_from, map_location=device)["model"])
+        print("loaded", cfg.init_from)
+    log_path = os.path.join(cfg.out_dir, "log.csv")
+    writer, fh = None, open(log_path, "w", newline="")
+    recent, best = [], -1e9
+
+    def save(name, it):
+        torch.save({"model": algo.model.state_dict(), "config": cfg.to_dict(), "iter": it},
+                   os.path.join(cfg.out_dir, name))
+
+    def cb(rec):
+        nonlocal writer, best
+        row = {k: v for k, v in rec.items() if k != "ops"}
+        row["ops"] = "/".join(f"{x:.2f}" for x in rec["ops"])
+        if writer is None:
+            writer = csv.DictWriter(fh, fieldnames=list(row))
+            writer.writeheader()
+        writer.writerow(row)
+        fh.flush()
+        it = rec["iter"]
+        recent.append(rec["G"])
+        del recent[:-20]
+        if it % cfg.log_every == 0 or it == 1:
+            print(f"it {it:4d}  G {rec['G']:+.3f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
+                  f"active {rec['active']:.2f}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
+                  f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
+                  f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
+        if it % 50 == 0:
+            save("model.pt", it)
+            if len(recent) == 20 and sum(recent) / 20 > best:
+                best = sum(recent) / 20
+                save("model_best.pt", it)
+
+    algo.train(callback=cb)
+    save("model.pt", algo.iteration)
+    fh.close()
+
+
+if __name__ == "__main__":
+    main()

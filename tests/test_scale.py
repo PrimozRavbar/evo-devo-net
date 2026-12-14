@@ -1,0 +1,96 @@
+"""Phase 2 (evo_devo_net.scale): sparse network, market credit, caps, hand-built forager, training."""
+import torch
+
+from evo_devo_net.scale import ScaleConfig, ScaleEnv, ScaleEnvConfig, ScaleMAPPO
+from evo_devo_net.scale.env import OP_SET_W
+
+
+def _env(N=32, B=4, **kw):
+    cfg = ScaleEnvConfig(n_agents=N, forage_trials=8, **kw)
+    env = ScaleEnv(cfg, B, torch.device("cpu"))
+    env.reset(layout_seed=0)
+    return env
+
+
+def _random_wiring(env, steps=10, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    for _ in range(steps):
+        op = torch.full((env.B, env.N), OP_SET_W)
+        tg = torch.randint(0, env.K, (env.B, env.N), generator=g)
+        env.step(op, tg, 3 * torch.randn(env.B, env.N, generator=g))
+
+
+def test_sparse_network_matches_dense():
+    env = _env()
+    _random_wiring(env, 4)
+    B, N = env.B, env.N
+    Wm = env.W * env.E
+    dense = torch.zeros(B, N, N)
+    dense.scatter_add_(2, env.nbr, Wm)                                     # dense[b, i, j] = w(i->j)
+    x = torch.randn(B, N)
+    pre_dense = torch.einsum("bi,bij->bj", x, dense)
+    pre_sparse = torch.zeros(B * N).index_add(0, env.dst, x.reshape(-1)[env.src] * Wm.reshape(-1)).reshape(B, N)
+    assert torch.allclose(pre_dense, pre_sparse, atol=1e-5)
+
+
+def test_caps_and_masks():
+    env = _env(N=64, max_out=3, max_in=2)
+    _random_wiring(env, 20)
+    outdeg, indeg = env.degrees()
+    assert outdeg.max() <= 3 and indeg.max() <= 2
+    assert not (env.E & ~env.target_ok).any()                             # sensors never receive axons
+
+
+def test_market_credit_is_budget_balanced():
+    env = _env(credit="market")
+    _random_wiring(env, 6)
+    env._resample_trials()
+    Wm = env.W * env.E
+    r = env.simulate(Wm, env.bias, record=True)
+    credit = env.market_credit(r["rec"], Wm, env.bias)
+    env.cfg.market_pass = 0.0                                              # nobody passes: motors keep all
+    paid = env.market_credit(r["rec"], Wm, env.bias)
+    assert torch.allclose(credit.sum(-1), paid.sum(-1), atol=1e-5)
+    assert paid[:, : env.S].abs().max() == 0 and paid[:, env.S + 9 :].abs().max() == 0
+
+
+def test_axon_fee_transfer_conserves_money():
+    env = _env(axon_fee=1e-3, fee_mode="transfer")
+    _random_wiring(env, 6)
+    assert env.own_cost().sum(-1).abs().max() < 1e-6
+    env.cfg.fee_mode = "sink"
+    outdeg, _ = env.degrees()
+    assert torch.allclose(env.own_cost().sum(-1), 1e-3 * outdeg.sum(-1).float())
+
+
+def test_hand_built_ring_forager():
+    """Tropotaxis with the level-sensor ring: left - right -> forward-left, right - left -> forward-right,
+    back - front -> left, forward drive. Needs no memory and no adapting sensors."""
+    env = _env(N=32, B=32, sensor_radius=0.02)
+    B, N, K = env.B, env.N, env.K
+    nbr = torch.arange(N)[None, :, None].expand(B, N, K).clone()
+    for i in range(env.S):
+        nbr[:, i, :9] = torch.arange(env.S, env.S + 9)                     # sensors may reach the motors
+    env.set_candidates(nbr)
+    w = 10.0
+    for i, k, v in ((2, 1, w), (6, 1, -w), (6, 7, w), (2, 7, -w), (4, 2, w), (0, 2, -w)):
+        env.W[:, i, k], env.E[:, i, k] = v, True
+    env.bias[:, env.S] = 0.5
+    env._resample_trials()
+    r = env.simulate(env.W * env.E, env.bias)
+    assert r["score"].mean() > 0.3
+    env.W.zero_(); env.E.zero_()
+    assert env.simulate(env.W * env.E, env.bias)["score"].mean() < 0.0     # straight ahead loses
+
+
+def test_training_runs_and_learns_nothing_nan():
+    cfg = ScaleConfig()
+    cfg.env.n_agents, cfg.env.growth_steps = 48, 4
+    cfg.ppo.n_envs, cfg.ppo.store_agents, cfg.ppo.epochs = 2, 8, 1
+    cfg.ppo.fee_start, cfg.ppo.fee_full = 0, 2
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    hist = algo.train(3)
+    assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist)
+    assert hist[-1]["fee"] == cfg.ppo.axon_fee
+    env = algo.play()
+    assert env.E.any()

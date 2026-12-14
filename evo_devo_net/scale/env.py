@@ -44,7 +44,7 @@ ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
 N_MOVES = len(EGO_DIRS)
-GLOB_DIM = 3
+GLOB_DIM = 4
 
 
 class ScaleEnv:
@@ -370,7 +370,8 @@ class ScaleEnv:
         if cfg.grad_features:
             cand.append(torch.tanh(gs * self.gW)[..., None])
         cand = torch.cat(cand, -1)
-        glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T)], -1)
+        glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
+                            torch.full_like(self.G, 1000 * cfg.axon_fee)], -1)
         pooled = torch.cat([own.mean(1), own.amax(1)], -1)                 # (B, 2*own_dim)
         return {"own": own, "cand": cand, "glob": glob, "pooled": pooled,
                 "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask}
