@@ -167,8 +167,10 @@ class ScaleEnv:
         p = a[..., None, :] + self.cfg.sensor_radius * torch.stack([ang.cos(), ang.sin()], -1)
         return torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3)
 
-    def simulate(self, W, bias, gate=None, record=False):
+    def simulate(self, W, bias, gate=None, record=False, cut_body=False):
         """Run the trials. W (B,N,K) (zeros where no axon), bias (B,N), gate (*lead,B,N) or None.
+        cut_body: the body state (position, heading) is detached each step, so gradients credit each
+        step's food gain to that step's votes only (the network's own recurrence is kept).
 
         Returns {"score": (*lead,B), "found": (*lead,B)} and, with record, per-step tensors."""
         cfg, B, N, S = self.cfg, self.B, self.N, self.S
@@ -182,6 +184,8 @@ class ScaleEnv:
         eaten = 0.0
         rec = {k: [] for k in ("xh", "pre", "x", "probs", "a", "th")} if record else None
         for t in range(Ksteps):
+            if cut_body:
+                a, th = a.detach(), th.detach()
             s = self.sense(a, th, food)                                    # (...,P,B,S)
             s = s.expand(*lead, P, B, S) if s.dim() < x.dim() else s
             if gate_p is not None:
@@ -285,34 +289,32 @@ class ScaleEnv:
         return cost
 
     def learn(self, W, bias):
-        """Lifetime learning: gradient ascent on the food score of fresh experience trials, on existing
-        axons and non-sensor biases only; each network keeps the best weights it saw."""
+        """Lifetime learning: Adam ascent on the food score, on existing axons and non-sensor biases only.
+        Each step uses fresh experience trials; with learn_cut_body the gradient credits each world
+        step's food gain to that step's votes only (through the closed loop it is too noisy to use).
+        The learning rate decays to 0 (cosine). Returns the final weights."""
         cfg = self.cfg
         conn = (W != 0).float()
         bmask = (~self.is_input).float()[None]
-        self._use_trials(self._draw_trials(cfg.learn_trials))
-        W, bias = W.detach(), bias.detach()
-        best_W, best_b, best = W, bias, None
+        W, bias = W.detach().clone(), bias.detach().clone()
+        mW, vW, mb, vb = (torch.zeros_like(W), torch.zeros_like(W), torch.zeros_like(bias), torch.zeros_like(bias))
+        b1, b2, eps = 0.9, 0.999, 1e-8
         with torch.enable_grad():
-            for i in range(cfg.learn_steps + 1):
+            for i in range(cfg.learn_steps):
+                self._use_trials(self._draw_trials(cfg.learn_trials))
                 Wg, bg = W.clone().requires_grad_(True), bias.clone().requires_grad_(True)
-                score = self.simulate(Wg, bg)["score"]                     # (B,)
-                sc = score.detach()
-                if best is None:
-                    best = sc
-                else:
-                    better = sc > best
-                    best_W = torch.where(better[:, None, None], W, best_W)
-                    best_b = torch.where(better[:, None], bias, best_b)
-                    best = torch.maximum(sc, best)
-                if i == cfg.learn_steps:
-                    break
+                score = self.simulate(Wg, bg, cut_body=cfg.learn_cut_body)["score"]
                 gW, gb = torch.autograd.grad(score.sum(), (Wg, bg))
-                gW, gb = gW.nan_to_num(0.0, 0.0, 0.0), gb.nan_to_num(0.0, 0.0, 0.0)
-                W = (W + cfg.learn_lr * gW * conn).clamp(-cfg.w_max, cfg.w_max)
+                gW = gW.nan_to_num(0.0, 0.0, 0.0) * conn
+                gb = gb.nan_to_num(0.0, 0.0, 0.0) * bmask
+                lr = cfg.learn_lr * 0.5 * (1 + math.cos(math.pi * i / cfg.learn_steps))
+                mW, vW = b1 * mW + (1 - b1) * gW, b2 * vW + (1 - b2) * gW * gW
+                mb, vb = b1 * mb + (1 - b1) * gb, b2 * vb + (1 - b2) * gb * gb
+                c1, c2 = 1 - b1 ** (i + 1), 1 - b2 ** (i + 1)
+                W = (W + lr * (mW / c1) / ((vW / c2).sqrt() + eps) * conn).clamp(-cfg.w_max, cfg.w_max)
                 W = W + (W == 0).float() * conn * 1e-6                     # a learned weight never removes the axon
-                bias = (bias + cfg.learn_lr * gb * bmask).clamp(-cfg.w_max, cfg.w_max)
-        return best_W, best_b
+                bias = (bias + lr * (mb / c1) / ((vb / c2).sqrt() + eps) * bmask).clamp(-cfg.w_max, cfg.w_max)
+        return W, bias
 
     def _evaluate(self, final: bool = False):
         cfg, B, N = self.cfg, self.B, self.N

@@ -54,11 +54,12 @@ class ScaleEnvConfig:
     alpha: float = 0.5           # A_i = alpha * A_G + (1 - alpha) * A_own (each normalized)
     eval_every: int = 1          # evaluate the network every k growth steps (potential-based rewards)
     # lifetime learning, once per episode: after growth, the grown network's existing weights and
-    # biases get learn_steps gradient steps on fresh experience trials (keeping the best weights seen);
+    # biases get learn_steps Adam steps on fresh experience trials;
     # the final G and market credit are measured on the learned network. Topology never changes.
     learn_steps: int = 20
-    learn_lr: float = 0.5
-    learn_trials: int = 8
+    learn_lr: float = 0.1                 # Adam, cosine decay to 0
+    learn_trials: int = 32
+    learn_cut_body: bool = True           # gradient credits each step's food gain to that step's votes only
     allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");
                                  # the sender may not reconnect to it for the rest of the episode
     grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)

@@ -129,15 +129,25 @@ def test_cut_removes_axon_and_blocks_sender():
     assert not set_mask.reshape(-1)[idx]                                   # the sender cannot rewire it
 
 
-def test_lifetime_learning_keeps_best_and_wiring():
-    env = _env(N=32, B=3, learn_steps=5)
-    _random_wiring(env, 6)
-    W0, b0 = env.W * env.E, env.bias.clone()
-    W1, b1 = env.learn(W0, b0)                                             # leaves its experience trials set
+def test_lifetime_learning_keeps_wiring_and_learns_to_forage():
+    """Every sensor wired to every motor with tiny random weights: lifetime learning (Adam, gradient cut at
+    the body) must find a forager on held-out trials, without adding or removing an axon."""
+    torch.manual_seed(0)
+    env = _env(N=32, B=8, learn_steps=20, learn_lr=0.1, learn_trials=32)
+    B, N, K, S = env.B, env.N, env.K, env.S
+    nbr = env.nbr.clone()
+    for i in range(S):
+        nbr[:, i, :9] = torch.arange(S, S + 9)
+    env.set_candidates(nbr)
+    W0 = torch.zeros(B, N, K)
+    W0[:, :S, :9] = 0.05 * torch.randn(B, S, 9)
+    b0 = env.bias.clone()
+    W1, b1 = env.learn(W0, b0)
     assert torch.equal(W1 != 0, W0 != 0)                                   # no axon added or removed
     assert b1[:, env.is_input].eq(b0[:, env.is_input]).all()               # sensor biases untouched
-    s0, s1 = env.simulate(W0, b0)["score"], env.simulate(W1, b1)["score"]
-    assert (s1 >= s0 - 1e-5).all()
+    env._use_trials(env._draw_trials(64))                                  # held-out trials
+    s0, s1 = env.simulate(W0, b0)["score"].mean(), env.simulate(W1, b1)["score"].mean()
+    assert s1 > 0.05 and s1 > s0 + 0.05
 
 
 def test_alpha_learner_follows_G():
