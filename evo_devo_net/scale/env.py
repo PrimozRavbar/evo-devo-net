@@ -404,10 +404,16 @@ class ScaleEnv:
                     nW = (gW != 0).sum((1, 2)) + (gb != 0).sum(1)
                     vW = b2 * vW + (1 - b2) * (sq / nW.clamp(min=1))[:, None, None]
                     vb = vW[:, :, 0]
-                else:                                                      # per weight (Adam)
+                else:                                                      # per weight (Adam, mixed)
                     vW, vb = b2 * vW + (1 - b2) * gW * gW, b2 * vb + (1 - b2) * gb * gb
                 c1, c2 = 1 - b1 ** (i + 1), 1 - b2 ** (i + 1)
-                sW, sb = (mW / c1) / ((vW / c2).sqrt() + eps), (mb / c1) / ((vb / c2).sqrt() + eps)
+                dW, db = (vW / c2).sqrt() + eps, (vb / c2).sqrt() + eps
+                if cfg.learn_norm == "mixed":                              # Adam with a floor at the network's
+                    nW = conn.sum((1, 2)) + bmask.sum(1)                   # RMS gradient: weights with only weak,
+                    rms = ((vW / c2 * conn).sum((1, 2)) + (vb / c2 * bmask).sum(1)) / nW.clamp(min=1)
+                    floor = rms.sqrt()                                     # noisy gradients barely move
+                    dW, db = torch.maximum(dW, floor[:, None, None]), torch.maximum(db, floor[:, None])
+                sW, sb = (mW / c1) / dW, (mb / c1) / db
                 if cfg.learn_norm == "network":                            # no weight steps more than lr
                     sW, sb = sW.clamp(-1, 1), sb.clamp(-1, 1)
                 W = (W + lr * sW * conn).clamp(-cfg.w_max, cfg.w_max)
