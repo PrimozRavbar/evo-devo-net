@@ -2,10 +2,11 @@
 
 Rewards per growth step (potential-based):  G (food score minus fees that leave the system), the same
 for every agent, and own_i (market credit minus fees paid plus fees received). Each component has its
-own value head and GAE; the advantages are normalized separately and mixed:
-    A_i = alpha * A_G + (1 - alpha) * A_own,i
-Every agent acts at every step, but only store_agents random agents per environment are stored for the
-update (an agent's action depends only on its own observation, so this is an unbiased sample).
+own value head and GAE; the advantages are mixed in food units, then normalized once (joint_norm):
+    A_i = norm(alpha * A_G + (1 - alpha) * A_own,i)
+so alpha (learned per env on food) sets how much the agents' own profit and fees weigh.
+Every agent acts at every step; per env the body agents and random hidden agents fill store_agents
+for the update (each agent's update uses its own advantage).
 """
 from __future__ import annotations
 
@@ -154,7 +155,10 @@ class ScaleMAPPO:
         gamma = 0.0 if self.cfg.env.actors_per_step > 0 else p.gamma
         advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda)
         advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda)
-        adv = alpha * _norm(advG) + (1 - alpha) * _norm(advO)
+        if p.joint_norm:                                                  # one scale (food): alpha sets the balance,
+            adv = _norm(alpha * advG + (1 - alpha) * advO)                # and a small fee stays small
+        else:
+            adv = alpha * _norm(advG) + (1 - alpha) * _norm(advO)
         ret = torch.stack([retG, retO], -1)
         flat = {k: v.reshape(-1, *v.shape[3:]) for k, v in batch.items()}
         flat["adv"], flat["ret"] = adv.reshape(-1), ret.reshape(-1, 2)
