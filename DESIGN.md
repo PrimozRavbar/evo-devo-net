@@ -400,11 +400,12 @@ Sensors keep all they receive. The sum of all credit equals the sum paid to the 
 The agents still grow the network selfishly (market income + axon fees, potential-based rewards). Three changes:
 
 1. **Lifetime learning once per episode.** At the final growth step the grown network learns
-   (`learn_steps` = 20 gradient steps, lr 0.5, on `learn_trials` = 8 fresh experience trials). It learns only
-   on existing axons and non-sensor biases, never adds or removes an axon, and keeps the best weights it saw
-   on the experience trials (a Baldwin effect: the agents are paid for structure that learns well). The
-   learned network is then scored on the episode's fixed reward trials. Cost: one learning run per episode
-   instead of phase 1's run per step and per agent.
+   (`learn_steps` = 20 Adam steps, lr 0.1 decaying to 0, `learn_trials` = 32 fresh experience trials per
+   step). It learns only on existing axons and non-sensor biases and never adds or removes an axon (a Baldwin
+   effect: the agents are paid for structure that learns well). The learned network is then scored on the
+   episode's fixed reward trials. Cost: one learning run per episode instead of phase 1's run per step and
+   per agent. **The gradient is cut at the body** (`learn_cut_body`): position and heading are detached
+   each world step, so each step's food gain is credited to that step's votes only.
 2. **Learned α (selfishness).** Each env draws α = sigmoid(z), z ~ N(μ, σ). The policy sees α as an input,
    and the advantage mix uses that env's α. An outer learner updates μ and log σ by REINFORCE on the envs'
    final G (food), with G normalized across envs. It is never driven by the agents' own rewards.
@@ -415,3 +416,23 @@ The agents still grow the network selfishly (market income + axon fees, potentia
 
 Training run: N = 512, center placement, 16 envs, fee ramp 50 → 150, 300 iterations (about 23 s per
 iteration on 4 CPU threads).
+
+### Findings
+
+4. **Option 1 with plain gradient learning collapsed** (N = 512, 160 iterations; first version: plain
+   steps, lr 0.5, 8 trials, keep-best). Of about 540 axons per env, 522 ran hidden → hidden; sensors sent
+   about 10 and the motors received about 11. Learning lowered the reward-trial score (0.019 → 0.007: keep-best
+   on 8 noisy trials picks noise). Once the fee arrived the network emptied (0.17 axons per agent at
+   iteration 160, G ≈ 0). The cut removed the parasites (hidden → motor 9.5 → 2.2) but nothing replaced them.
+5. **Why learning failed, and the fix.** Test bed: all 72 sensor → motor axons, weights ~0.05, held-out
+   score on 64 trials (hand-built matched rule: 0.16).
+
+   | learning | steps | held-out score |
+   |---|---|---|
+   | plain gradient, lr 0.5 (gradients are 50–5,000 through the closed loop: weights hit ±10 at once) | 20–100 | 0.02 |
+   | Adam, lr 0.1, full closed-loop gradient | 30 / 100 | 0.04 / 0.09 |
+   | Adam, lr 0.1, gradient cut at the body | 20 / 30 / 60 | **0.12 / 0.13 / 0.18** |
+
+   With the fix, the learned score rises steadily with the number of random sensor → motor axons:
+   0 → 0.001, 2 → 0.010, 8 → 0.022, 16 → 0.032, 32 → 0.046, 72 → 0.074. So the agents now get a
+   graded signal for structure. Cost: about 51 s per iteration at N = 512 (was 22 s).
