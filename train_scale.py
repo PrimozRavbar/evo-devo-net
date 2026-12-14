@@ -26,6 +26,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--sensor-contrast", action="store_true", help="sensors report level minus the ring mean")
     ap.add_argument("--contrast-gain", type=float, default=e.contrast_gain)
     ap.add_argument("--food-sigma", type=float, default=e.food_sigma, help="width of the food patch (its gradient)")
+    ap.add_argument("--no-direct", action="store_true", help="no sensor -> motor candidates")
     ap.add_argument("--placement", default=e.placement, help="strips | random | center")
     ap.add_argument("--k-near", type=int, default=e.k_near)
     ap.add_argument("--k-far", type=int, default=e.k_far)
@@ -74,6 +75,7 @@ def parse() -> ScaleConfig:
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.sensor_contrast, e.contrast_gain, e.food_sigma = a.sensor_contrast, a.contrast_gain, a.food_sigma
     e.init_out, e.init_w, e.value_scale = a.init_out, a.init_w, a.value_scale
+    e.no_direct = a.no_direct
     e.placement = a.placement
     e.k_near, e.k_far, e.max_out, e.max_in = a.k_near, a.k_far, a.max_out, a.max_in
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost

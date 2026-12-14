@@ -33,6 +33,7 @@ class ScaleEnvConfig:
     k_far: int = 8               # ... plus k_far random agents (long-range options), re-drawn each episode
     max_out: int = 16            # outgoing axons per agent
     max_in: int = 16             # incoming axons per agent
+    no_direct: bool = False      # sensors cannot list motors as candidates (paths must go through hidden agents)
     placement: str = "strips"    # strips: sensors in the left strip, motors in the right strip;
                                  # random: anywhere; center: sensors and motors in a disk of radius
                                  # body_radius at the centre (hidden agents everywhere)

@@ -123,7 +123,13 @@ class ScaleEnv:
         # candidates: k_near nearest (self first) + k_far random
         near = torch.cdist(pos, pos).topk(cfg.k_near, dim=-1, largest=False).indices
         far = torch.randint(0, N, (B, N, cfg.k_far), generator=g, device=dev)
-        self.set_candidates(torch.cat([near, far], -1))
+        nbr = torch.cat([near, far], -1)
+        if cfg.no_direct:                                                  # sensors may not reach motors directly:
+            is_mot = (nbr >= self.S) & (nbr < self.S + N_MOVES)            # every path runs through hidden agents
+            is_mot[:, self.S :] = False
+            hid = torch.randint(self.S + N_MOVES, N, nbr.shape, generator=g, device=dev)
+            nbr = torch.where(is_mot, hid, nbr)
+        self.set_candidates(nbr)
         self.W = torch.zeros(B, N, self.K, device=dev)
         self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
         if cfg.init_out > 0:                                               # start overgrown: agents sculpt it
