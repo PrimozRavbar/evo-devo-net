@@ -2,7 +2,7 @@
 import torch
 
 from evo_devo_net.scale import ScaleConfig, ScaleEnv, ScaleEnvConfig, ScaleMAPPO
-from evo_devo_net.scale.env import OP_CUT, OP_NOOP, OP_SET_W
+from evo_devo_net.scale.env import OP_CUT, OP_NOOP, OP_PRICE, OP_SET_W
 from evo_devo_net.scale.mappo import AlphaLearner
 
 
@@ -82,6 +82,22 @@ def test_axon_fee_transfer_conserves_money():
     assert torch.allclose(env.own_cost().sum(-1), 1e-3 * outdeg.sum(-1).float())
 
 
+def test_posted_prices_are_paid_to_the_receiver():
+    """Receivers post prices (op "price"); senders pay them; money is conserved; sensors cannot post."""
+    env = _env(fee_mode="price", price_max=1e-3)
+    _random_wiring(env, 6)
+    op = torch.full((env.B, env.N), OP_PRICE)
+    value = torch.full((env.B, env.N), env.cfg.w_max)                      # the highest price
+    env.step(op, torch.zeros(env.B, env.N, dtype=torch.long), value)
+    assert env.price[:, : env.S].eq(0).all() and env.price[:, env.S :].eq(1e-3).all()
+    cost = env.own_cost()
+    assert cost.sum(-1).abs().max() < 1e-6                                 # transfers only
+    bidx = torch.arange(env.B)[:, None, None]
+    _, indeg = env.degrees()
+    paid = (env.E * env.price[bidx, env.nbr]).sum(-1)
+    assert torch.allclose(cost, paid - env.price * indeg)
+
+
 def test_hand_built_ring_forager():
     """Tropotaxis with the level-sensor ring: left - right -> forward-left, right - left -> forward-right,
     back - front -> left, forward drive. Needs no memory and no adapting sensors."""
@@ -121,6 +137,7 @@ def test_training_runs_and_learns_nothing_nan():
     cfg = ScaleConfig()
     cfg.env.n_agents, cfg.env.growth_steps = 48, 4
     cfg.ppo.n_envs, cfg.ppo.store_agents, cfg.ppo.epochs = 2, 8, 1
+    cfg.env.fee_mode, cfg.ppo.axon_fee = "transfer", 5e-4                 # global fee ramp
     cfg.ppo.fee_start, cfg.ppo.fee_full = 0, 2
     algo = ScaleMAPPO(cfg, torch.device("cpu"))
     hist = algo.train(3)

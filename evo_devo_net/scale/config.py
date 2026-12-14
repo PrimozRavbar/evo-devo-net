@@ -10,6 +10,9 @@ class ScaleEnvConfig:
     # body: a ring of level sensors fixed to the body, 9 moves relative to the heading
     n_sensors: int = 8           # sensor k sits at angle 2*pi*k/n_sensors from the heading (k=0 front)
     sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
+    sensor_contrast: bool = False  # lateral inhibition: each sensor reports its level minus the ring's mean,
+                                   # times contrast_gain (the shared level otherwise saturates hidden neurons)
+    contrast_gain: float = 10.0
     forage_trials: int = 8       # observation trials: fresh at every evaluation (features, activity)
     reward_trials: int = 16      # reward trials: drawn once per episode, used for G and the market
     common_trials: bool = True   # the reward trials are the same in every environment of the batch
@@ -36,8 +39,10 @@ class ScaleEnvConfig:
     w_max: float = 10.0
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
     axon_fee: float = 0.0        # owner pays this per outgoing axon (the value in use; the trainer ramps it)
-    fee_mode: str = "transfer"   # transfer: the fee goes to the axon's target (money stays in the system,
-                                 # agents are paid for being connected to); sink: the fee is a cost
+    fee_mode: str = "price"      # price: each receiver posts its own price per incoming axon (op "price",
+                                 # 0..price_max) and every sender pays it to that receiver (axon_fee unused);
+                                 # transfer: the global axon_fee goes to the axon's target; sink: it is lost
+    price_max: float = 1e-4      # cap on a posted price (about a tenth of what a useful axon earns)
     n_markers: int = 4
     # credit (per-agent reward) without ablations
     credit: str = "market"       # taylor: first-order D_i = dG/dgate_i (one backward pass)
@@ -101,7 +106,7 @@ class ScalePPOConfig:
                                  # alpha; mu and sigma follow REINFORCE on the envs' final G (food)
     alpha_lr: float = 0.02
     alpha_sigma: float = 1.0     # initial sigma of z (mu starts at logit(env.alpha))
-    axon_fee: float = 5e-4       # final per-axon fee, ramped linearly from 0 ...
+    axon_fee: float = 0.0        # global fee modes only: final per-axon fee, ramped linearly from 0 ...
     fee_start: int = 50          # ... starting at this iteration ...
     fee_full: int = 150          # ... to the full fee at this one
 

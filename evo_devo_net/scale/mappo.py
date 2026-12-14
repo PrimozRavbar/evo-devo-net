@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from .config import ScaleConfig
-from .env import ScaleEnv
+from .env import N_OPS, ScaleEnv
 from .model import LocalActorCritic
 
 AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask", "cut_mask")
@@ -108,7 +108,7 @@ class ScaleMAPPO:
             z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
         obs = env.reset()
         buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
-        ops = torch.zeros(5, device=dev)
+        ops = torch.zeros(N_OPS, device=dev)
         with torch.no_grad():
             for _ in range(T):
                 ao = self._agent_obs(obs, N)
@@ -119,7 +119,7 @@ class ScaleMAPPO:
                     buf[k].append(ao[k][bi, keep])
                 for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
                     buf[k].append(v[bi, keep])
-                ops += torch.bincount(op.flatten(), minlength=5).float()
+                ops += torch.bincount(op.flatten(), minlength=N_OPS).float()
                 obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
                 buf["rG"].append(rG[:, None].expand(B, keep.shape[1]))
                 buf["rown"].append(rown[bi, keep])
@@ -139,7 +139,7 @@ class ScaleMAPPO:
             "credit_motor": env.credit[:, env.out_slice].sum(-1).mean().item(),
             "credit_sensor": env.credit[:, :S].sum(-1).mean().item(),
             "credit_hidden": env.credit[:, S + 9 :].sum(-1).mean().item(),
-            "fee": env.cfg.axon_fee,
+            "fee": env.price[:, env.S:].mean().item() if env.cfg.fee_mode == "price" else env.cfg.axon_fee,
             "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
             "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
             "cuts": env.blocked.float().sum((1, 2)).mean().item(),

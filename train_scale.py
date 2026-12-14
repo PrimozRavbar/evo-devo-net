@@ -23,6 +23,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--n-agents", type=int, default=e.n_agents)
     ap.add_argument("--n-sensors", type=int, default=e.n_sensors)
     ap.add_argument("--sensor-radius", type=float, default=e.sensor_radius)
+    ap.add_argument("--sensor-contrast", action="store_true", help="sensors report level minus the ring mean")
+    ap.add_argument("--contrast-gain", type=float, default=e.contrast_gain)
     ap.add_argument("--placement", default=e.placement, help="strips | random | center")
     ap.add_argument("--k-near", type=int, default=e.k_near)
     ap.add_argument("--k-far", type=int, default=e.k_far)
@@ -33,7 +35,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
     ap.add_argument("--credit", default=e.credit, help="market | taylor | exact (reference only)")
     ap.add_argument("--market-pass", type=float, default=e.market_pass)
-    ap.add_argument("--fee-mode", default=e.fee_mode, help="transfer | sink")
+    ap.add_argument("--fee-mode", default=e.fee_mode, help="price | transfer | sink")
+    ap.add_argument("--price-max", type=float, default=e.price_max, help="cap on a receiver's posted price per axon")
     ap.add_argument("--axon-fee", type=float, default=p.axon_fee, help="final per-axon fee")
     ap.add_argument("--fee-start", type=int, default=p.fee_start)
     ap.add_argument("--fee-full", type=int, default=p.fee_full)
@@ -64,10 +67,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-from", default=None)
     a = ap.parse_args()
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
+    e.sensor_contrast, e.contrast_gain = a.sensor_contrast, a.contrast_gain
     e.placement = a.placement
     e.k_near, e.k_far, e.max_out, e.max_in = a.k_near, a.k_far, a.max_out, a.max_in
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
-    e.credit, e.market_pass, e.fee_mode = a.credit, a.market_pass, a.fee_mode
+    e.credit, e.market_pass, e.fee_mode, e.price_max = a.credit, a.market_pass, a.fee_mode, a.price_max
     e.actors_per_step = a.actors_per_step
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
     e.learn_cut_body = not a.learn_full_gradient

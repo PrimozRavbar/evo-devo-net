@@ -26,8 +26,9 @@ roughly linear in N:
     - "exact": G - G(without i) from N+1 runs (a reference for small N only).
   Agents are rewarded with alpha * G + (1 - alpha) * (C_i - fees and wiring costs paid + fees received), as potential-based
   rewards over the growth steps.
-  Axons cost their owner axon_fee each; with fee_mode "transfer" the fee goes to the axon's
-  target, so the money stays in the system and agents are paid for being connected to.
+  Axons cost their owner the price posted by the axon's target (fee_mode "price", op "price",
+  0..price_max), paid to that target: the money stays in the system and receivers set what being
+  connected to costs. (fee_mode "transfer" / "sink": one global axon_fee instead.)
 * **No lifetime learning.**
 """
 from __future__ import annotations
@@ -38,8 +39,8 @@ import torch
 
 from .config import ScaleEnvConfig
 
-OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT = 0, 1, 2, 3, 4
-N_OPS = 5
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE = 0, 1, 2, 3, 4, 5
+N_OPS = 6
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
@@ -76,8 +77,8 @@ class ScaleEnv:
         self.port = port
 
         M, gf = cfg.n_markers, int(cfg.grad_features)
-        self.own_dim = 3 + 3 + 2 + 4 + M + 2 + 2 + 2 + gf
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + M + gf
+        self.own_dim = 3 + 3 + 2 + 4 + M + 2 + 2 + 2 + 1 + gf
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + M + gf
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)      # per-env alpha (the trainer may set it)
         self.glob_dim = GLOB_DIM
 
@@ -116,6 +117,7 @@ class ScaleEnv:
         self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
+        self.price = torch.zeros(B, N, device=dev)                         # posted price per incoming axon
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
         # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
@@ -166,7 +168,10 @@ class ScaleEnv:
         """Level readings of the sensor ring. a (...,P,B,2), th (...,P,B) -> (...,P,B,S)."""
         ang = th[..., None] + self.sensor_ang
         p = a[..., None, :] + self.cfg.sensor_radius * torch.stack([ang.cos(), ang.sin()], -1)
-        return torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3)
+        x = torch.tanh(1 + self._log_conc(p, food[..., None, :]) / 3)
+        if self.cfg.sensor_contrast:
+            x = self.cfg.contrast_gain * (x - x.mean(-1, keepdim=True))
+        return x
 
     def simulate(self, W, bias, gate=None, record=False, cut_body=False):
         """Run the trials. W (B,N,K) (zeros where no axon), bias (B,N), gate (*lead,B,N) or None.
@@ -285,7 +290,11 @@ class ScaleEnv:
         """(B,N) what each agent pays (+) or receives (-) for axons: length cost and axon fees."""
         cfg = self.cfg
         cost = cfg.wire_cost * ((self.W * self.E).abs() * self.cdist).sum(-1)
-        if cfg.axon_fee:
+        if cfg.fee_mode == "price":
+            bidx = torch.arange(self.B, device=self.device)[:, None, None]
+            _, indeg = self.degrees()
+            cost = cost + (self.E * self.price[bidx, self.nbr]).sum(-1) - self.price * indeg
+        elif cfg.axon_fee:
             outdeg, indeg = self.degrees()
             cost = cost + cfg.axon_fee * outdeg
             if cfg.fee_mode == "transfer":
@@ -396,7 +405,8 @@ class ScaleEnv:
         cut_mask = self.incoming() & cfg.allow_cut
         op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
                                prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
-                               cut_mask.any(-1)], -1)
+                               cut_mask.any(-1),
+                               (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price")], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def incoming(self):
@@ -434,6 +444,8 @@ class ScaleEnv:
         self.E, self.W = E, W * E
         setb = (op == OP_SET_B) & ~self.is_input[None]
         self.bias = torch.where(setb, value, self.bias)
+        setp = (op == OP_PRICE) & ~self.is_input[None]
+        self.price = torch.where(setp, cfg.price_max * ((value / cfg.w_max).clamp(-1, 1) + 1) / 2, self.price)
         self.t += 1
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own
@@ -474,7 +486,8 @@ class ScaleEnv:
                (self.bias / cfg.w_max)[..., None], torch.full((B, N, 1), self.t / self.T, device=self.device),
                self.markers, self.act_mean[..., None], self.act_std[..., None],
                Gb[..., None], self.score[:, None, None].expand(B, N, 1),
-               torch.tanh(gs * N / 16 * self.credit)[..., None], (self.cost * N)[..., None]]
+               torch.tanh(gs * N / 16 * self.credit)[..., None], (self.cost * N)[..., None],
+               (self.price / cfg.price_max)[..., None]]
         if cfg.grad_features:
             own.append(torch.tanh(gs * self.gb)[..., None])
         own = torch.cat(own, -1)
@@ -489,7 +502,8 @@ class ScaleEnv:
                 w_ji[..., None], self.blocked.float()[..., None],
                 (indeg[bidx, j] / cfg.max_in)[..., None], (outdeg[bidx, j].float() / cfg.max_out)[..., None],
                 self.act_mean[bidx, j][..., None], torch.tanh(gs * N / 16 * self.credit[bidx, j])[..., None],
-                corr[..., None], self.is_self.float()[..., None], self.markers[bidx, j]]
+                corr[..., None], self.is_self.float()[..., None], (self.price[bidx, j] / cfg.price_max)[..., None],
+                self.markers[bidx, j]]
         if cfg.grad_features:
             cand.append(torch.tanh(gs * self.gW)[..., None])
         cand = torch.cat(cand, -1)
