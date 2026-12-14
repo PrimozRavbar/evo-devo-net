@@ -40,6 +40,12 @@ def parse() -> ScaleConfig:
     ap.add_argument("--actors-per-step", type=int, default=e.actors_per_step,
                     help=">0: only this many agents per env edit per growth step; each is paid the change of G")
     ap.add_argument("--alpha", type=float, default=e.alpha)
+    ap.add_argument("--learn-steps", type=int, default=e.learn_steps, help="lifetime learning steps per episode (0: off)")
+    ap.add_argument("--learn-lr", type=float, default=e.learn_lr)
+    ap.add_argument("--learn-trials", type=int, default=e.learn_trials)
+    ap.add_argument("--fixed-alpha", action="store_true", help="use --alpha for every env (no learned alpha)")
+    ap.add_argument("--alpha-lr", type=float, default=p.alpha_lr)
+    ap.add_argument("--no-cut", action="store_true", help="receivers may not cut incoming axons")
     ap.add_argument("--eval-every", type=int, default=e.eval_every)
     ap.add_argument("--no-grad-features", action="store_true")
     ap.add_argument("--n-envs", type=int, default=p.n_envs)
@@ -60,6 +66,8 @@ def parse() -> ScaleConfig:
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
     e.credit, e.market_pass, e.fee_mode = a.credit, a.market_pass, a.fee_mode
     e.actors_per_step = a.actors_per_step
+    e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
+    p.learn_alpha, p.alpha_lr = not a.fixed_alpha, a.alpha_lr
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
@@ -80,14 +88,18 @@ def main():
     print(f"device={device}  out={cfg.out_dir}")
     algo = ScaleMAPPO(cfg, device)
     if cfg.init_from:
-        algo.model.load_state_dict(torch.load(cfg.init_from, map_location=device)["model"])
+        ck = torch.load(cfg.init_from, map_location=device)
+        algo.model.load_state_dict(ck["model"])
+        if "alpha" in ck:
+            algo.alpha.load_state_dict(ck["alpha"])
         print("loaded", cfg.init_from)
     log_path = os.path.join(cfg.out_dir, "log.csv")
     writer, fh = None, open(log_path, "w", newline="")
     recent, best = [], -1e9
 
     def save(name, it):
-        torch.save({"model": algo.model.state_dict(), "config": cfg.to_dict(), "iter": it},
+        torch.save({"model": algo.model.state_dict(), "alpha": algo.alpha.state_dict(),
+                    "config": cfg.to_dict(), "iter": it},
                    os.path.join(cfg.out_dir, name))
 
     def cb(rec):
@@ -104,7 +116,7 @@ def main():
         del recent[:-20]
         if it % cfg.log_every == 0 or it == 1:
             print(f"it {it:4d}  G {rec['G']:+.3f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
-                  f"active {rec['active']:.2f}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
+                  f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
         if it % 50 == 0:

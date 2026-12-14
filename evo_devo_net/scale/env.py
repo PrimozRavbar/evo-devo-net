@@ -38,13 +38,13 @@ import torch
 
 from .config import ScaleEnvConfig
 
-OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP = 0, 1, 2, 3
-N_OPS = 4
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT = 0, 1, 2, 3, 4
+N_OPS = 5
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
 N_MOVES = len(EGO_DIRS)
-GLOB_DIM = 4
+GLOB_DIM = 5
 
 
 class ScaleEnv:
@@ -76,7 +76,8 @@ class ScaleEnv:
 
         M, gf = cfg.n_markers, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + M + 2 + 2 + 2 + gf
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 1 + 2 + 2 + 1 + 1 + M + gf
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + M + gf
+        self.alpha = torch.full((n_envs,), cfg.alpha, device=device)      # per-env alpha (the trainer may set it)
         self.glob_dim = GLOB_DIM
 
     # ------------------------------------------------------------------ layout
@@ -113,6 +114,7 @@ class ScaleEnv:
         self.W = torch.zeros(B, N, self.K, device=dev)
         self.E = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
         self.bias = torch.zeros(B, N, device=dev)
+        self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
         # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
@@ -133,6 +135,13 @@ class ScaleEnv:
         self.cdist = self.cdxy.norm(dim=-1)
         self.is_self = nbr == torch.arange(N, device=dev)[None, :, None]
         self.target_ok = ~self.is_input[nbr]                               # sensors are clamped
+        # slot[b, j, i] = the slot of j's axon to i (-1: i is not a candidate of j)
+        slot = torch.full((B, N, N), -1, dtype=torch.int16, device=dev)
+        slot.scatter_(2, nbr, torch.arange(self.K, dtype=torch.int16, device=dev).expand(B, N, -1).contiguous())
+        # for receiver i and its candidate k (sender j = nbr[i,k]): j's slot that points to i
+        self.in_slot = slot[bidx, nbr, torch.arange(N, device=dev)[None, :, None]].long()   # (B,N,K)
+        self.in_valid = self.in_slot >= 0
+        self.in_flat = ((bidx * N + nbr) * self.K + self.in_slot.clamp(min=0)).reshape(-1)  # index into E
 
     # -------------------------------------------------------------- the animal
     def _draw_trials(self, P, common=False):
@@ -275,10 +284,46 @@ class ScaleEnv:
                 raise ValueError(cfg.fee_mode)
         return cost
 
-    def _evaluate(self):
+    def learn(self, W, bias):
+        """Lifetime learning: gradient ascent on the food score of fresh experience trials, on existing
+        axons and non-sensor biases only; each network keeps the best weights it saw."""
+        cfg = self.cfg
+        conn = (W != 0).float()
+        bmask = (~self.is_input).float()[None]
+        self._use_trials(self._draw_trials(cfg.learn_trials))
+        W, bias = W.detach(), bias.detach()
+        best_W, best_b, best = W, bias, None
+        with torch.enable_grad():
+            for i in range(cfg.learn_steps + 1):
+                Wg, bg = W.clone().requires_grad_(True), bias.clone().requires_grad_(True)
+                score = self.simulate(Wg, bg)["score"]                     # (B,)
+                sc = score.detach()
+                if best is None:
+                    best = sc
+                else:
+                    better = sc > best
+                    best_W = torch.where(better[:, None, None], W, best_W)
+                    best_b = torch.where(better[:, None], bias, best_b)
+                    best = torch.maximum(sc, best)
+                if i == cfg.learn_steps:
+                    break
+                gW, gb = torch.autograd.grad(score.sum(), (Wg, bg))
+                gW, gb = gW.nan_to_num(0.0, 0.0, 0.0), gb.nan_to_num(0.0, 0.0, 0.0)
+                W = (W + cfg.learn_lr * gW * conn).clamp(-cfg.w_max, cfg.w_max)
+                W = W + (W == 0).float() * conn * 1e-6                     # a learned weight never removes the axon
+                bias = (bias + cfg.learn_lr * gb * bmask).clamp(-cfg.w_max, cfg.w_max)
+        return best_W, best_b
+
+    def _evaluate(self, final: bool = False):
         cfg, B, N = self.cfg, self.B, self.N
         Wm = self.W * self.E
         gf = cfg.grad_features
+        if final and cfg.learn_steps > 0:
+            # once per episode: the grown network learns, and is scored as learned
+            Wl, bl = self.learn(Wm, self.bias)
+            self.W_learned, self.bias_learned = Wl, bl
+            self._score_reward_trials(Wl, bl)
+            return
         # 1) observation trials, fresh every time: gradient features and activity statistics
         #    (agents never see the reward trials, so they cannot tune the network to them)
         self._resample_trials()
@@ -291,26 +336,9 @@ class ScaleEnv:
                 self.gW, self.gb = gW.nan_to_num(0.0, 0.0, 0.0), gb.nan_to_num(0.0, 0.0, 0.0)
             else:
                 self.gW = self.gb = None
-        obs_rec = {k: v.detach() for k, v in ro["rec"].items()}
-        # 2) reward trials: G and credit
-        self._use_trials(self.reward_set)
-        with torch.enable_grad():
-            gate = torch.ones(B, N, device=self.device, requires_grad=cfg.credit == "taylor")
-            r = self.simulate(Wm, self.bias, gate, record=cfg.credit == "market")
-            if cfg.credit == "taylor":
-                credit = torch.autograd.grad(r["score"].sum(), gate)[0].nan_to_num(0.0, 0.0, 0.0)
-        score = r["score"].detach()
-        if cfg.credit == "market":
-            credit = self.market_credit({k: v.detach() for k, v in r["rec"].items()}, Wm, self.bias)
-        elif cfg.credit == "exact":
-            credit = self.exact_credit(Wm, self.bias)
-        elif cfg.credit != "taylor":
-            raise ValueError(cfg.credit)
-        self.score, self.found, self.credit = score, r["found"].detach(), credit
-        self.cost = self.own_cost()
-        self.G = score - self.cost.sum(-1)
-        self.phi_G, self.phi_own = self.G, credit - self.cost
-        rec = obs_rec
+        rec = {k: v.detach() for k, v in ro["rec"].items()}
+        self.W_learned, self.bias_learned = Wm, self.bias
+        self._score_reward_trials(Wm, self.bias)
         # activity statistics for observations
         x = rec["x"]                                                       # (Ksteps,P,B,N)
         self.act_mean = x.mean((0, 1))
@@ -321,6 +349,27 @@ class ScaleEnv:
         z = flat[pick].permute(1, 2, 0)                                    # (B,N,samples)
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
         self.last_rec = rec
+
+    def _score_reward_trials(self, Wm, bias):
+        """G and per-agent credit of the network (Wm, bias) on the episode's reward trials."""
+        cfg, B, N = self.cfg, self.B, self.N
+        self._use_trials(self.reward_set)
+        with torch.enable_grad():
+            gate = torch.ones(B, N, device=self.device, requires_grad=cfg.credit == "taylor")
+            r = self.simulate(Wm, bias, gate, record=cfg.credit == "market")
+            if cfg.credit == "taylor":
+                credit = torch.autograd.grad(r["score"].sum(), gate)[0].nan_to_num(0.0, 0.0, 0.0)
+        score = r["score"].detach()
+        if cfg.credit == "market":
+            credit = self.market_credit({k: v.detach() for k, v in r["rec"].items()}, Wm, bias)
+        elif cfg.credit == "exact":
+            credit = self.exact_credit(Wm, bias)
+        elif cfg.credit != "taylor":
+            raise ValueError(cfg.credit)
+        self.score, self.found, self.credit = score, r["found"].detach(), credit
+        self.cost = self.own_cost()
+        self.G = score - self.cost.sum(-1)
+        self.phi_G, self.phi_own = self.G, credit - self.cost
 
     # -------------------------------------------------------------- dynamics
     def degrees(self):
@@ -334,16 +383,22 @@ class ScaleEnv:
         outdeg, indeg = self.degrees()
         bidx = torch.arange(self.B, device=self.device)[:, None, None]
         room = (outdeg < cfg.max_out)[..., None] & (indeg[bidx, self.nbr] < cfg.max_in)
-        set_mask = self.target_ok & (self.E | room)
+        set_mask = self.target_ok & (self.E | room) & ~self.blocked
         prune_mask = self.E
+        cut_mask = self.incoming() & cfg.allow_cut
         op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
-                               prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool)], -1)
-        return op_mask, set_mask, prune_mask
+                               prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
+                               cut_mask.any(-1)], -1)
+        return op_mask, set_mask, prune_mask, cut_mask
+
+    def incoming(self):
+        """(B,N,K): candidate k of agent i has an axon to i."""
+        return self.E.reshape(-1)[self.in_flat].reshape(self.E.shape) & self.in_valid
 
     def step(self, op, target, value):
         """op, target (slot index), value (weight or bias): (B,N)."""
         cfg = self.cfg
-        _, set_mask, _ = self.masks()
+        _, set_mask, _, cut_mask = self.masks()
         E_old = self.E
         self._cost_before, self._actors_before = self.cost, self.actor_idx
         tk = target[..., None]
@@ -358,6 +413,16 @@ class ScaleEnv:
         indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())
         over = (indeg > cfg.max_in)[self.dst].reshape(E.shape)
         E = E & ~(over & ~E_old)
+        # cuts: receiver i drops the axon from its candidate k and blocks that sender's slot
+        cut = (op == OP_CUT) & cut_mask.gather(-1, tk).squeeze(-1)
+        if cut.any():
+            idx = self.in_flat.reshape(E.shape).gather(-1, tk).squeeze(-1)[cut]      # flat sender slots
+            E = E.reshape(-1).clone()
+            E[idx] = False
+            E = E.reshape(self.E.shape)
+            bl = self.blocked.reshape(-1).clone()
+            bl[idx] = True
+            self.blocked = bl.reshape(self.E.shape)
         self.E, self.W = E, W * E
         setb = (op == OP_SET_B) & ~self.is_input[None]
         self.bias = torch.where(setb, value, self.bias)
@@ -365,7 +430,7 @@ class ScaleEnv:
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own
         if done or self.t % cfg.eval_every == 0:
-            self._evaluate()
+            self._evaluate(final=done)
         rG, rown = self.phi_G - oldG, self.phi_own - oldown
         if cfg.actors_per_step > 0:
             # the actors' own reward: the change of G their edits caused (split), minus their cost changes
@@ -385,7 +450,7 @@ class ScaleEnv:
 
     def observe(self) -> dict:
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
-        op_mask, set_mask, prune_mask = self.masks()
+        op_mask, set_mask, prune_mask, cut_mask = self.masks()
         self._pick_actors()
         if self.actor_idx is not None:                                     # only the actors may edit
             act = torch.zeros(B, N, dtype=torch.bool, device=self.device)
@@ -407,13 +472,13 @@ class ScaleEnv:
         own = torch.cat(own, -1)
         # candidates
         j = self.nbr
-        okeys = (bidx * N + torch.arange(N, device=self.device)[None, :, None]) * N + j   # i -> j
-        rkeys = (bidx * N + j) * N + torch.arange(N, device=self.device)[None, :, None]   # j -> i
-        e_ji = torch.isin(rkeys, okeys[self.E]).float()
+        e_ji = self.incoming()                                             # j -> i exists
+        w_ji = (self.W.reshape(-1)[self.in_flat].reshape(self.E.shape) * e_ji) / cfg.w_max
         zj = self.act_z.reshape(B * N, -1)[(j + bidx * N).reshape(-1)].reshape(B, N, K, -1)
         corr = (self.act_z[:, :, None, :] * zj).mean(-1)
         cand = [self.cdxy, self.cdist[..., None], self.role_oh[j], self.port[j],
-                self.E.float()[..., None], (self.W / cfg.w_max)[..., None], e_ji[..., None],
+                self.E.float()[..., None], (self.W / cfg.w_max)[..., None], e_ji.float()[..., None],
+                w_ji[..., None], self.blocked.float()[..., None],
                 (indeg[bidx, j] / cfg.max_in)[..., None], (outdeg[bidx, j].float() / cfg.max_out)[..., None],
                 self.act_mean[bidx, j][..., None], torch.tanh(gs * N / 16 * self.credit[bidx, j])[..., None],
                 corr[..., None], self.is_self.float()[..., None], self.markers[bidx, j]]
@@ -421,7 +486,7 @@ class ScaleEnv:
             cand.append(torch.tanh(gs * self.gW)[..., None])
         cand = torch.cat(cand, -1)
         glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
-                            torch.full_like(self.G, 1000 * cfg.axon_fee)], -1)
+                            torch.full_like(self.G, 1000 * cfg.axon_fee), self.alpha], -1)
         pooled = torch.cat([own.mean(1), own.amax(1)], -1)                 # (B, 2*own_dim)
         return {"own": own, "cand": cand, "glob": glob, "pooled": pooled,
-                "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask}
+                "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}

@@ -53,6 +53,14 @@ class ScaleEnvConfig:
                                  # counterfactual), at no extra cost. Use with more growth steps.
     alpha: float = 0.5           # A_i = alpha * A_G + (1 - alpha) * A_own (each normalized)
     eval_every: int = 1          # evaluate the network every k growth steps (potential-based rewards)
+    # lifetime learning, once per episode: after growth, the grown network's existing weights and
+    # biases get learn_steps gradient steps on fresh experience trials (keeping the best weights seen);
+    # the final G and market credit are measured on the learned network. Topology never changes.
+    learn_steps: int = 20
+    learn_lr: float = 0.5
+    learn_trials: int = 8
+    allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");
+                                 # the sender may not reconnect to it for the rest of the episode
     grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0
     corr_samples: int = 32       # activity samples used for candidate correlations
@@ -83,6 +91,10 @@ class ScalePPOConfig:
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
     store_agents: int = 64       # agents per env stored for the update (random each episode)
+    learn_alpha: bool = True     # each env draws its alpha = sigmoid(z), z ~ N(mu, sigma); the policy sees
+                                 # alpha; mu and sigma follow REINFORCE on the envs' final G (food)
+    alpha_lr: float = 0.02
+    alpha_sigma: float = 1.0     # initial sigma of z (mu starts at logit(env.alpha))
     axon_fee: float = 5e-4       # final per-axon fee, ramped linearly from 0 ...
     fee_start: int = 50          # ... starting at this iteration ...
     fee_full: int = 150          # ... to the full fee at this one

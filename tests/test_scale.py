@@ -2,7 +2,8 @@
 import torch
 
 from evo_devo_net.scale import ScaleConfig, ScaleEnv, ScaleEnvConfig, ScaleMAPPO
-from evo_devo_net.scale.env import OP_SET_W
+from evo_devo_net.scale.env import OP_CUT, OP_NOOP, OP_SET_W
+from evo_devo_net.scale.mappo import AlphaLearner
 
 
 def _env(N=32, B=4, **kw):
@@ -109,3 +110,43 @@ def test_training_runs_and_learns_nothing_nan():
     assert hist[-1]["fee"] == cfg.ppo.axon_fee
     env = algo.play()
     assert env.E.any()
+
+
+def test_cut_removes_axon_and_blocks_sender():
+    env = _env(N=32, B=2)
+    _random_wiring(env, 6)
+    inc = env.incoming()
+    b, i, k = [int(x) for x in inc.nonzero()[0]]
+    idx = int(env.in_flat.reshape(env.E.shape)[b, i, k])                  # flat slot of the sender's axon
+    assert env.E.reshape(-1)[idx]
+    op = torch.full((env.B, env.N), OP_NOOP)
+    op[b, i] = OP_CUT
+    tg = torch.zeros(env.B, env.N, dtype=torch.long)
+    tg[b, i] = k
+    env.step(op, tg, torch.zeros(env.B, env.N))
+    assert not env.E.reshape(-1)[idx] and env.blocked.reshape(-1)[idx]
+    _, set_mask, _, _ = env.masks()
+    assert not set_mask.reshape(-1)[idx]                                   # the sender cannot rewire it
+
+
+def test_lifetime_learning_keeps_best_and_wiring():
+    env = _env(N=32, B=3, learn_steps=5)
+    _random_wiring(env, 6)
+    W0, b0 = env.W * env.E, env.bias.clone()
+    W1, b1 = env.learn(W0, b0)                                             # leaves its experience trials set
+    assert torch.equal(W1 != 0, W0 != 0)                                   # no axon added or removed
+    assert b1[:, env.is_input].eq(b0[:, env.is_input]).all()               # sensor biases untouched
+    s0, s1 = env.simulate(W0, b0)["score"], env.simulate(W1, b1)["score"]
+    assert (s1 >= s0 - 1e-5).all()
+
+
+def test_alpha_learner_follows_G():
+    torch.manual_seed(0)
+    al = AlphaLearner(0.5, 1.0)
+    opt = torch.optim.Adam(al.parameters(), lr=0.05)
+    for _ in range(100):
+        z, a = al.sample(16, "cpu")
+        opt.zero_grad()
+        al.loss(z, a).backward()                                           # food rises with alpha
+        opt.step()
+    assert torch.sigmoid(al.mu) > 0.8

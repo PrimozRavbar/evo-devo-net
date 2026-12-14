@@ -9,6 +9,7 @@ update (an agent's action depends only on its own observation, so this is an unb
 """
 from __future__ import annotations
 
+import math
 import time
 
 import torch
@@ -18,7 +19,7 @@ from .config import ScaleConfig
 from .env import ScaleEnv
 from .model import LocalActorCritic
 
-AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask")
+AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask", "cut_mask")
 ENV_KEYS = ("pooled", "glob")
 
 
@@ -36,12 +37,35 @@ def _norm(x):
     return (x - x.mean()) / (x.std() + 1e-8)
 
 
+class AlphaLearner(nn.Module):
+    """Learned selfishness: each env draws alpha = sigmoid(z), z ~ N(mu, sigma). The policy sees alpha;
+    mu and log sigma follow REINFORCE on the envs' final G (food), never on the agents' own rewards."""
+
+    def __init__(self, alpha0: float, sigma0: float):
+        super().__init__()
+        a = min(max(alpha0, 1e-3), 1 - 1e-3)
+        self.mu = nn.Parameter(torch.tensor(math.log(a / (1 - a))))
+        self.log_sigma = nn.Parameter(torch.tensor(math.log(sigma0)))
+
+    def sample(self, n: int, device):
+        with torch.no_grad():
+            z = self.mu + self.log_sigma.exp() * torch.randn(n, device=device)
+        return z, torch.sigmoid(z)
+
+    def loss(self, z, G):
+        adv = (G - G.mean()) / (G.std() + 1e-8)
+        logp = torch.distributions.Normal(self.mu, self.log_sigma.exp()).log_prob(z)
+        return -(adv * logp).mean()
+
+
 class ScaleMAPPO:
     def __init__(self, cfg: ScaleConfig, device: torch.device):
         self.cfg, self.device = cfg, device
         self.env = ScaleEnv(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
         self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model).to(device)
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
+        self.alpha = AlphaLearner(cfg.env.alpha, cfg.ppo.alpha_sigma).to(device)
+        self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
         self.iteration = 0
 
     def fee_now(self, it: int) -> float:
@@ -74,9 +98,13 @@ class ScaleMAPPO:
         keep = torch.rand(B, N, device=dev).argsort(-1)[:, :Sa]           # stored agents (B,Sa)
         bi = torch.arange(B, device=dev)[:, None]
         sequential = env.cfg.actors_per_step > 0                          # store this step's actors
+        if self.cfg.ppo.learn_alpha:
+            z, env.alpha = self.alpha.sample(B, dev)
+        else:
+            z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
         obs = env.reset()
-        buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown")}
-        ops = torch.zeros(4, device=dev)
+        buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
+        ops = torch.zeros(5, device=dev)
         with torch.no_grad():
             for _ in range(T):
                 ao = self._agent_obs(obs, N)
@@ -87,11 +115,16 @@ class ScaleMAPPO:
                     buf[k].append(ao[k][bi, keep])
                 for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
                     buf[k].append(v[bi, keep])
-                ops += torch.bincount(op.flatten(), minlength=4).float()
+                ops += torch.bincount(op.flatten(), minlength=5).float()
                 obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
                 buf["rG"].append(rG[:, None].expand(B, keep.shape[1]))
                 buf["rown"].append(rown[bi, keep])
+                buf["alpha"].append(env.alpha[:, None].expand(B, keep.shape[1]))
         batch = {k: torch.stack(v) for k, v in buf.items()}               # (T,B,Sa,...)
+        if z is not None:                                                 # selfishness follows food
+            self.alpha_opt.zero_grad()
+            self.alpha.loss(z, info["G"]).backward()
+            self.alpha_opt.step()
         outdeg, _ = env.degrees()
         S = env.S
         stats = {
@@ -103,12 +136,16 @@ class ScaleMAPPO:
             "credit_sensor": env.credit[:, :S].sum(-1).mean().item(),
             "credit_hidden": env.credit[:, S + 9 :].sum(-1).mean().item(),
             "fee": env.cfg.axon_fee,
+            "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
+            "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
+            "cuts": env.blocked.float().sum((1, 2)).mean().item(),
             "ops": (ops / ops.sum()).tolist(),
         }
         return batch, stats
 
     def update(self, batch):
-        p, alpha = self.cfg.ppo, self.cfg.env.alpha
+        p = self.cfg.ppo
+        alpha = batch["alpha"]                                            # per-env alpha (T,B,Sa)
         vals = batch["values"]
         # sequential actors: every stored sample is a different agent's single edit, paid at once
         gamma = 0.0 if self.cfg.env.actors_per_step > 0 else p.gamma
@@ -118,6 +155,7 @@ class ScaleMAPPO:
         ret = torch.stack([retG, retO], -1)
         flat = {k: v.reshape(-1, *v.shape[3:]) for k, v in batch.items()}
         flat["adv"], flat["ret"] = adv.reshape(-1), ret.reshape(-1, 2)
+        flat.pop("alpha")
         n = flat["adv"].shape[0]
         mb = max(1, n // p.minibatches)
         logs = {"pi_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "clipfrac": 0.0}
