@@ -64,6 +64,7 @@ class ScaleEnv:
         self.role = role
         self.role_oh = torch.nn.functional.one_hot(role, 3).float()
         self.is_input = role == ROLE_IN
+        self._is_input_flat = self.is_input.repeat(n_envs)                 # (B*N,)
         # what each sensor / motor means for the body (hidden agents: zeros)
         self.sensor_ang = 2 * math.pi * torch.arange(S, device=device) / S
         d = torch.tensor(EGO_DIRS, dtype=torch.float32, device=device)
@@ -250,7 +251,9 @@ class ScaleEnv:
             R[..., self.out_slice] += pay
             R = R.reshape(P, B * N)
             z = rec["xh"][t].reshape(P, B * N)[:, src] * wf                # (P,E)
-            denom = torch.zeros_like(R).index_add(-1, dst, z.abs()) + bf.abs() + 1e-6
+            denom = torch.zeros_like(R).index_add(-1, dst, z.abs()) + 1e-6
+            if not cfg.market_fixed_keep:
+                denom = denom + bf.abs()
             if cfg.market_signed:
                 sgn = torch.sign(rec["pre"][t].reshape(P, B * N))
                 share = z * sgn[:, dst] / denom[:, dst]
@@ -258,8 +261,11 @@ class ScaleEnv:
                 share = z.abs() / denom[:, dst]
             passed = cfg.market_pass * R[:, dst] * share
             carry = torch.zeros_like(R).index_add(-1, src, passed)
-            kept = kept + R - torch.zeros_like(R).index_add(-1, dst, passed)
-        kept = kept + carry                                                # sensors keep what they get at t = 0
+            if cfg.market_fixed_keep:                                      # keep 1 - pass; the rest goes to suppliers or is lost
+                kept = kept + R * torch.where(self._is_input_flat, 1.0, 1.0 - cfg.market_pass)
+            else:
+                kept = kept + R - torch.zeros_like(R).index_add(-1, dst, passed)
+        kept = kept + carry                                                # what reaches t = 0 stays there
         return kept.reshape(P, B, N).mean(0)
 
     def exact_credit(self, W, bias, chunk: int = 64):

@@ -44,6 +44,9 @@ class ScaleEnvConfig:
                                  # market: food is paid to the motors and flows back along axons
                                  # exact : N+1 ablated runs (reference only; small N)
     market_pass: float = 0.8     # market: share of its income a neuron passes on to its suppliers
+    market_fixed_keep: bool = True  # every non-sensor neuron keeps exactly 1 - market_pass; the passed part
+                                    # is split among its axon suppliers only, and lost if it has none (no
+                                    # reward for cutting useful suppliers). False: bias counts as a share kept
     market_signed: bool = False  # market: split by signed input share (inputs against the net drive are
                                  # charged) instead of |input| share
     actors_per_step: int = 0     # >0: only this many random agents per env may edit at each growth step

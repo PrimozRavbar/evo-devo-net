@@ -43,7 +43,7 @@ def test_caps_and_masks():
 
 
 def test_market_credit_is_budget_balanced():
-    env = _env(credit="market")
+    env = _env(credit="market", market_fixed_keep=False)
     _random_wiring(env, 6)
     env._resample_trials()
     Wm = env.W * env.E
@@ -53,6 +53,24 @@ def test_market_credit_is_budget_balanced():
     paid = env.market_credit(r["rec"], Wm, env.bias)
     assert torch.allclose(credit.sum(-1), paid.sum(-1), atol=1e-5)
     assert paid[:, : env.S].abs().max() == 0 and paid[:, env.S + 9 :].abs().max() == 0
+
+
+def test_market_fixed_keep():
+    """Each non-sensor neuron keeps exactly 1 - market_pass of its income; nobody is paid more than the motors
+    were paid in total; a neuron without suppliers loses its passed share instead of keeping it."""
+    env = _env(credit="market")
+    _random_wiring(env, 6)
+    env._resample_trials()
+    Wm = env.W * env.E
+    r = env.simulate(Wm, env.bias, record=True)
+    credit = env.market_credit(r["rec"], Wm, env.bias)
+    pass_ = env.cfg.market_pass
+    env.cfg.market_pass = 0.0
+    paid = env.market_credit(r["rec"], Wm, env.bias)
+    assert (credit.abs().sum(-1) <= paid.abs().sum(-1) + 1e-5).all()
+    env.cfg.market_pass = pass_
+    lone = env.market_credit(r["rec"], torch.zeros_like(Wm), env.bias)    # no axons at all
+    assert torch.allclose(lone, (1 - pass_) * paid, atol=1e-6)
 
 
 def test_axon_fee_transfer_conserves_money():
