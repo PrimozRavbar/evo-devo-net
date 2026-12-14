@@ -532,3 +532,16 @@ iteration on 4 CPU threads).
     0.5): it pays where much of the net is interference. In every run the agents prune: a random axon into a
     foraging net more often hurts than helps, so a selfish sender is right to drop it; what is missing is
     useful relays being built in their place.
+12. **Every hidden hop delayed the motors by a world step (fixed: `ticks`).** With one network update per world
+    step, a motor reads hidden agents from the previous step, and by then the ego-centric body has turned toward
+    its last move, so a relayed command arrives rotated. Direct sensor → motor axons had no delay, which favoured
+    them in every comparison above. `ticks=k` updates the network k times per world step with the sensors held,
+    so paths of up to k hops act within the step. No-direct relay ceiling (all candidate relays wired, learned):
+    0.324 at 1 tick, **0.414 at 2 ticks**, above the direct nets.
+13. **Approach-or-avoid world (`avoid=True`): a task that needs hidden units.** One patch and a cue: +1 it is
+    food (approach), −1 poison (flee); value = cue × concentration, so standing still scores 0. Turning the odor
+    gradient by the cue is a product, which no sensor → motor weights can compute; tanh units gated by the cue
+    can. Hand-built controllers (ring of 8 + cue): climb always −0.001; direct shortcut (climb, cue → stay) 0.199;
+    gated approach/flee through 16 hidden units 0.13 at 1 tick, **0.35 at 2 ticks** (reaches the food on every
+    food trial). Random overgrown wiring (4 axons per agent, N = 512), learned: full net 0.106 (1 tick) / 0.135
+    (2 ticks); its 81 direct sensor → motor axons alone 0.008. Here the hidden wiring does the work.
