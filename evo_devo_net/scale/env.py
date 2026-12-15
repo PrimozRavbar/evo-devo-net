@@ -661,14 +661,45 @@ class ScaleEnv:
             out.append(torch.where(dist <= hops, 1.0 / (1 + dist.float()), torch.zeros_like(dist, dtype=torch.float)))
         return torch.stack(out, -1).view(B, N, 2)
 
+    def _wake(self) -> torch.Tensor:
+        """(B,N) which agents act now (event-driven decisions; local triggers, plus dopamine and chance)."""
+        cfg, B, N, dev = self.cfg, self.B, self.N, self.device
+        _, indeg = self.degrees()
+        st = getattr(self, "_ev", None)
+        if st is None or self.t == 0 and self.age == 0:                    # a new net: everyone starts awake
+            self._ev = {"c_mean": self.credit.clone(), "c_var": torch.full_like(self.credit, 1e-6),
+                        "g_mean": self.G.clone(), "g_var": torch.full_like(self.G, 1e-6),
+                        "indeg": indeg.clone(), "blocked": self.blocked.sum(-1), "outdeg": self.E.sum(-1)}
+            return torch.ones(B, N, dtype=torch.bool, device=dev)
+        r = cfg.wake_rate
+        z = (self.credit - st["c_mean"]) / (st["c_var"].sqrt() + 1e-6)
+        zg = (self.G - st["g_mean"]) / (st["g_var"].sqrt() + 1e-6)
+        wake = z.abs() > cfg.wake_z                                        # income surprise
+        wake |= indeg != st["indeg"]                                       # an incoming axon came or went
+        wake |= self.E.sum(-1) < st["outdeg"]                              # lost an own axon (cut by its target)
+        dop = (zg.abs() > cfg.wake_z)[:, None]
+        rnd = torch.rand(B, N, generator=self.trial_gen, device=dev)
+        wake |= dop & (rnd < cfg.wake_dop)                                 # dopamine surprise
+        wake |= torch.rand(B, N, generator=self.trial_gen, device=dev) < cfg.wake_bg
+        dc, dg = self.credit - st["c_mean"], self.G - st["g_mean"]
+        st["c_mean"], st["c_var"] = st["c_mean"] + r * dc, (1 - r) * (st["c_var"] + r * dc * dc)
+        st["g_mean"], st["g_var"] = st["g_mean"] + r * dg, (1 - r) * (st["g_var"] + r * dg * dg)
+        st["indeg"], st["outdeg"] = indeg.clone(), self.E.sum(-1)
+        return wake
+
     def observe(self) -> dict:
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
         op_mask, set_mask, prune_mask, cut_mask = self.masks()
         self._pick_actors()
+        awake = None
         if self.actor_idx is not None:                                     # only the actors may edit
             act = torch.zeros(B, N, dtype=torch.bool, device=self.device)
             act[torch.arange(B, device=self.device)[:, None], self.actor_idx] = True
             op_mask = op_mask & act[..., None]
+            op_mask[..., OP_NOOP] = True
+        elif cfg.wake_bg > 0:                                              # event-driven: the asleep only no-op
+            awake = self._wake()
+            op_mask = op_mask & awake[..., None]
             op_mask[..., OP_NOOP] = True
         outdeg, indeg = self.degrees()
         bidx = torch.arange(B, device=self.device)[:, None, None]
@@ -708,5 +739,9 @@ class ScaleEnv:
         glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
                             torch.full_like(self.G, 1000 * cfg.axon_fee + 1e4 * self.price_cap), self.alpha], -1)
         pooled = torch.cat([own.mean(1), own.amax(1)], -1)                 # (B, 2*own_dim)
-        return {"own": own, "cand": cand, "glob": glob, "pooled": pooled,
-                "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}
+        out = {"own": own, "cand": cand, "glob": glob, "pooled": pooled,
+               "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}
+        if awake is not None:
+            out["awake"] = awake
+            self.awake = awake
+        return out

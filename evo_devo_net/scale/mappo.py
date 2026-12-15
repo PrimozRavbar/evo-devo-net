@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from .config import ScaleConfig
-from .env import N_OPS, ScaleEnv
+from .env import N_OPS, OP_NOOP, ScaleEnv
 from .model import LocalActorCritic
 
 def make_env(cfg, n_envs, device, seed=0):
@@ -93,6 +93,26 @@ class ScaleMAPPO:
             o[k] = obs[k][:, None].expand(-1, N, -1)
         return o
 
+    def _act(self, ao, awake, keep):
+        """The policy runs only for the awake agents and the stored ones (event-driven decisions); the
+        rest no-op. Returns full (B,N) tensors (logp and values 0 where the policy did not run)."""
+        if awake is None:
+            return self.model.act(ao)
+        B, N = awake.shape
+        sel = awake.clone()
+        sel[torch.arange(B, device=awake.device)[:, None], keep] = True
+        bi, ai = sel.nonzero(as_tuple=True)
+        sub = {k: v[bi, ai] for k, v in ao.items()}
+        op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
+        op = torch.full((B, N), OP_NOOP, dtype=op_s.dtype, device=awake.device)
+        target = torch.zeros((B, N), dtype=tg_s.dtype, device=awake.device)
+        u = torch.zeros((B, N), dtype=u_s.dtype, device=awake.device)
+        logp = torch.zeros((B, N), dtype=lp_s.dtype, device=awake.device)
+        values = torch.zeros((B, N, v_s.shape[-1]), dtype=v_s.dtype, device=awake.device)
+        op[bi, ai], target[bi, ai], u[bi, ai], logp[bi, ai], values[bi, ai] = op_s, tg_s, u_s, lp_s, v_s
+        self._n_awake = self._n_awake + awake.float().mean().item()
+        return op, target, u, logp, values
+
     @torch.no_grad()
     def play(self, deterministic: bool = False, layout_seed: int | None = None):
         env = self.env
@@ -119,12 +139,13 @@ class ScaleMAPPO:
         obs = env.reset()
         buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
         ops = torch.zeros(N_OPS, device=dev)
+        self._n_awake = 0.0
         with torch.no_grad():
             for _ in range(T):
                 ao = self._agent_obs(obs, N)
                 if sequential:
                     keep = env.actor_idx
-                op, target, u, logp, values = self.model.act(ao)
+                op, target, u, logp, values = self._act(ao, obs.get("awake"), keep)
                 for k in AGENT_KEYS + ENV_KEYS:
                     buf[k].append(ao[k][bi, keep])
                 for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
@@ -155,6 +176,7 @@ class ScaleMAPPO:
             "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
             "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
             "cuts": env.blocked.float().sum((1, 2)).mean().item(),
+            "awake": self._n_awake / T if env.cfg.wake_bg > 0 else 1.0,
             "ops": (ops / ops.sum()).tolist(),
         }
         return batch, stats

@@ -92,6 +92,13 @@ class ScaleEnvConfig:
                                     # reward for cutting useful suppliers). False: bias counts as a share kept
     market_signed: bool = False  # market: split by signed input share (inputs against the net drive are
                                  # charged) instead of |input| share
+    wake_bg: float = 0.0         # >0: event-driven decisions. An agent acts only when woken: by surprise in its income
+                                 # (|z| > wake_z against its running mean and spread), a change at its axons (new or
+                                 # lost incoming axon, own axon cut), a dopamine surprise (each agent with wake_dop),
+                                 # or at random with this rate. Asleep: no-op, and the policy is not run for it.
+    wake_z: float = 2.0
+    wake_dop: float = 0.2
+    wake_rate: float = 0.1       # rate of the running income / G statistics
     actors_per_step: int = 0     # >0: only this many random agents per env may edit at each growth step
                                  # (the others no-op). An actor's own reward is then the change of G
                                  # caused by the step, split among the actors: with 1 actor it is exactly
@@ -124,8 +131,8 @@ class ScaleEnvConfig:
 
 @dataclass
 class ScaleModelConfig:
-    enc_hidden: int = 256
-    cand_hidden: int = 64
+    enc_hidden: int = 128
+    cand_hidden: int = 32
     init_log_std: float = -2.5     # quiet start: weights and biases ~ +-0.8 (w = w_max * tanh(u)), so the
                                    # first random networks do not drown the sensors (large random motor
                                    # biases fix the vote and no axon can steer)
