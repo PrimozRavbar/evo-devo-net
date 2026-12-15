@@ -109,7 +109,7 @@ class CheetahEnv(ScaleEnv):
             obs.append(np.concatenate([d.qpos[1:], d.qvel]))
         return np.maximum(2 * np.std(obs, 0), 0.1)
 
-    def _reset_bodies(self, layout_seed=None):
+    def _new_bodies(self, layout_seed=None):
         rng = self.rng if layout_seed is None else np.random.default_rng(layout_seed + 7)
         m = self.mj
         for d in self.data:
@@ -120,9 +120,14 @@ class CheetahEnv(ScaleEnv):
         self.x = torch.zeros(self.B, self.N, device=self.device)
         if hasattr(self, "m_trace"):
             self.m_trace.zero_()                                           # a new body: the torque history is gone
-        self.ep_sum = torch.zeros(self.B, device=self.device)               # summed G of the episode's segments
+        self.body_ctr = 0
         self.ep_ret = torch.zeros(self.B, device=self.device)               # summed task reward (the usual return)
+
+    def _reset_bodies(self, layout_seed=None):
+        self._new_bodies(layout_seed)
+        self.ep_sum = torch.zeros(self.B, device=self.device)               # summed G of the episode's segments
         self.ep_n = 0
+        self.done_rets = []                                                # returns of the bodies' finished episodes
         self.phi_G = torch.zeros(self.B, device=self.device)
         self.phi_own = torch.zeros(self.B, self.N, device=self.device)
 
@@ -145,7 +150,18 @@ class CheetahEnv(ScaleEnv):
     def _draw_trials(self, P, common=False):
         return None
 
+    def life_goes_on(self) -> bool:
+        """Continuous life: the net (and body) run on after this chunk of growth steps."""
+        return self.cfg.continuous and getattr(self, "age", None) is not None and self.age + 1 < self.cfg.persist_episodes
+
     def reset(self, layout_seed: int | None = None) -> dict:
+        if layout_seed is None and self.life_goes_on():                    # continuous: a new chunk, nothing resets
+            self.age += 1
+            self.t = 0
+            self.ep_sum, self.ep_n, self.done_rets = torch.zeros_like(self.ep_sum), 0, []
+            return self.observe()
+        if self.cfg.continuous:
+            self.age = None                                                # a new life: a full reset
         self._reset_bodies(layout_seed)
         return super().reset(layout_seed)                                  # full or soft (persistent net)
 
@@ -249,6 +265,10 @@ class CheetahEnv(ScaleEnv):
         if self.ep_n == 0:
             self._first_G = self.G                                         # the segment before the first growth step
         self.ep_sum, self.ep_ret, self.ep_n = self.ep_sum + self.G, self.ep_ret + r.sum(0), self.ep_n + 1
+        self.body_ctr += self.seg
+        if self.cfg.continuous and self.body_ctr >= cfg.body_steps:       # the body's episode ends; the net lives on
+            self.done_rets.append(self.ep_ret.clone())
+            self._new_bodies()
         # activity features
         self.act_mean, self.act_std = xa.mean(0), xa.std(0)
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
@@ -265,6 +285,7 @@ class CheetahEnv(ScaleEnv):
     def step(self, op, target, value):
         obs, rG, rown, done, info = super().step(op, target, value)
         n = max(self.ep_n, 1)
-        info = {"G": self.ep_sum / n, "score": self.ep_ret / (n * self.seg), "found": self.found,
-                "cost": self.cost.sum(-1), "ret": self.ep_ret, "u_rms": self.u_rms, "seg_G": self.G}
+        ret = torch.stack(self.done_rets).mean(0) if self.done_rets else self.ep_ret * self.cfg.body_steps / max(self.body_ctr, 1)
+        info = {"G": self.ep_sum / n, "score": self.ep_sum / n, "found": self.found,
+                "cost": self.cost.sum(-1), "ret": ret, "u_rms": self.u_rms, "seg_G": self.G}
         return obs, rG, rown, done, info

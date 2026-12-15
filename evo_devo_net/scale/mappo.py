@@ -31,11 +31,12 @@ AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask", "cut_mask")
 ENV_KEYS = ("pooled", "glob")
 
 
-def gae(rewards, values, gamma, lam):
+def gae(rewards, values, gamma, lam, boot=None):
+    """boot: the value after the last step (a life that goes on), else 0."""
     T = rewards.shape[0]
     adv, last = torch.zeros_like(rewards), torch.zeros_like(rewards[0])
     for t in reversed(range(T)):
-        next_v = values[t + 1] if t + 1 < T else torch.zeros_like(values[0])
+        next_v = values[t + 1] if t + 1 < T else (boot if boot is not None else torch.zeros_like(values[0]))
         last = rewards[t] + gamma * next_v - values[t] + gamma * lam * last
         adv[t] = last
     return adv, adv + values
@@ -156,6 +157,12 @@ class ScaleMAPPO:
                 buf["rown"].append(rown[bi, keep])
                 buf["alpha"].append(env.alpha[:, None].expand(B, keep.shape[1]))
         batch = {k: torch.stack(v) for k, v in buf.items()}               # (T,B,Sa,...)
+        if getattr(env, "life_goes_on", lambda: False)():                 # continuous life: bootstrap the chunk's end
+            ao = self._agent_obs(obs, N)
+            sub = {k: v[bi, keep].reshape(-1, *v.shape[2:]) for k, v in ao.items()}
+            with torch.no_grad():
+                h = self.model._actor(sub)[0]
+                batch["boot"] = self.model.values(sub, h).reshape(B, keep.shape[1], 2)
         if z is not None:                                                 # selfishness follows food
             self.alpha_opt.zero_grad()
             self.alpha.loss(z, info["G"]).backward()
@@ -187,8 +194,9 @@ class ScaleMAPPO:
         vals = batch["values"]
         # sequential actors: every stored sample is a different agent's single edit, paid at once
         gamma = 0.0 if self.cfg.env.actors_per_step > 0 else p.gamma
-        advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda)
-        advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda)
+        boot = batch.pop("boot", None)
+        advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda, None if boot is None else boot[..., 0])
+        advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda, None if boot is None else boot[..., 1])
         if p.joint_norm:                                                  # one scale (food): alpha sets the balance,
             adv = _norm(alpha * advG + (1 - alpha) * advO)                # and a small fee stays small
         else:

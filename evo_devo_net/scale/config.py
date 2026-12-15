@@ -22,6 +22,9 @@ class ScaleEnvConfig:
     earn_rate: float = 0.05      # cheetah: each synapse's running average of its earnings (per segment; observed)
     hebb_pass: float = 0.8       # cheetah: share of its income a neuron passes to its suppliers
     pay_gamma: float = 0.8       # cheetah: decay per control step of a motor's torque-deviation trace
+    continuous: bool = False     # cheetah: the net lives persist_episodes chunks of growth steps without stopping;
+                                 # the body restarts every body_steps control steps; MAPPO bootstraps each chunk's end
+    body_steps: int = 1000
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated

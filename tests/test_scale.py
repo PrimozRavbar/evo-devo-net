@@ -311,3 +311,22 @@ def test_cheetah_hebbian_payments_conserve_money():
     in_transit = env.inbox.view(2, 48).sum(-1) + env.ginbox.view(2, 48).sum(-1)
     assert torch.allclose(env.kept_total + in_transit, env.paid_in, atol=1e-4)   # money is only moved
     assert env.paid_in.abs().sum() > 0 and env.axon_earn.abs().sum() > 0       # and it reaches the suppliers
+
+
+def test_cheetah_continuous_life():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    cfg = ScaleEnvConfig(n_agents=48, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
+                         growth_steps=4, seg_steps=5, persist_episodes=3, continuous=True, body_steps=10,
+                         init_out=4, no_direct=True)
+    env = CheetahEnv(cfg, 2, torch.device("cpu"))
+    env.reset()
+    n = torch.zeros(2, 48, dtype=torch.long)
+    for _ in range(env.T):
+        env.step(n + 3, n, torch.zeros(2, 48))
+    assert len(env.done_rets) == 2                                         # 5 segments of 5 steps: 2 body episodes
+    x, E = env.x.clone(), env.E.clone()
+    assert env.life_goes_on()
+    env.reset()                                                            # a new chunk: nothing resets
+    assert torch.equal(env.x, x) and torch.equal(env.E, E) and env.age == 1
+    env.reset(); assert env.age == 2 and not env.life_goes_on()
+    env.reset(); assert env.age == 0                                       # a new life
