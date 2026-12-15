@@ -38,6 +38,7 @@ import math
 import torch
 
 from .config import ScaleEnvConfig
+from .world import MultiPatchWorld
 
 OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE = 0, 1, 2, 3, 4, 5
 N_OPS = 6
@@ -68,7 +69,19 @@ class ScaleEnv:
         self._is_input_flat = self.is_input.repeat(n_envs)                 # (B*N,)
         self.price_cap = cfg.price_max
         # what each sensor / motor means for the body (hidden agents: zeros)
-        if cfg.avoid:
+        self.world = None
+        if cfg.world == "multi":
+            assert not (cfg.avoid or cfg.poison), "multi is its own world"
+            assert not cfg.turn, "multi world: fixed heading (turn=False)"
+            self.world = MultiPatchWorld(cfg, device)
+            assert S == self.world.n_sensors, f"multi world: n_sensors must be {self.world.n_sensors}"
+            Rr, Fo = cfg.odor_ring, cfg.n_odors
+            ang = torch.zeros(S, device=device)
+            ang[: Rr * Fo] = self.world.ring_ang.repeat_interleave(Fo)
+            self.sensor_ang = ang
+        elif cfg.world != "patch":
+            raise ValueError(cfg.world)
+        elif cfg.avoid:
             assert not cfg.poison, "avoid and poison are separate worlds"
             ring = 2 * math.pi * torch.arange(S - 1, device=device) / (S - 1)
             self.sensor_ang = torch.cat([ring, torch.zeros(1, device=device)])
@@ -91,6 +104,13 @@ class ScaleEnv:
             port[S - 1] = torch.tensor([0.0, 0.0, 1.0], device=device)
         if cfg.avoid:                                                      # cue: (0, 0, 1)
             port[S - 1] = torch.tensor([0.0, 0.0, 1.0], device=device)
+        if self.world is not None:                                         # ring: direction + odor channel code;
+            Rr, Fo, Cd = cfg.odor_ring, cfg.n_odors, cfg.cue_dims          # levels: channel code only; cue: -1
+            code = (torch.arange(Fo, device=device) + 1.0) / Fo
+            port[: Rr * Fo, 2] = code.repeat(Rr)
+            port[Rr * Fo : Rr * Fo + Fo] = 0.0
+            port[Rr * Fo : Rr * Fo + Fo, 2] = code
+            port[S - Cd : S] = torch.tensor([0.0, 0.0, -1.0], device=device)
         self.port = port
 
         M, gf = cfg.n_markers, int(cfg.grad_features)
@@ -191,6 +211,9 @@ class ScaleEnv:
         nb = 1 if common else B
         r = torch.rand(3, P, nb, 2, generator=g, device=dev)
         h = 2 * math.pi * torch.rand(P, nb, generator=g, device=dev)
+        if self.world is not None:                                         # packed multi-world state
+            h = h if self.cfg.turn else torch.zeros_like(h)
+            return r[0].expand(P, B, 2), self.world.draw(P, nb, g).expand(P, B, self.world.D), h.expand(P, B)
         if self.cfg.avoid:                                                 # food = (patch, cue): +1 food, -1 poison
             cue = torch.where(torch.rand(P, nb, 1, generator=g, device=dev) < 0.5, -1.0, 1.0)
             return r[0].expand(P, B, 2), torch.cat([r[1], cue], -1).expand(P, B, 3), h.expand(P, B)
@@ -217,6 +240,8 @@ class ScaleEnv:
 
     def _value(self, a, food):
         """What being at a is worth: food concentration (minus poison concentration in poison mode)."""
+        if self.world is not None:
+            return self.world.value(a, food)
         if self.cfg.avoid:
             return food[..., 2] * self._log_conc(a, food[..., :2]).exp()
         if not self.cfg.poison:
@@ -226,6 +251,8 @@ class ScaleEnv:
 
     def _value_grad(self, a, food):
         sig2 = self.cfg.food_sigma ** 2
+        if self.world is not None:
+            return self.world.value_grad(a, food)
         if self.cfg.avoid:
             return (food[..., 2] * self._log_conc(a, food[..., :2]).exp())[..., None] * (food[..., :2] - a) / sig2
         if not self.cfg.poison:
@@ -236,6 +263,8 @@ class ScaleEnv:
 
     def sense(self, a, th, food):
         """Level readings of the sensor ring. a (...,P,B,2), th (...,P,B) -> (...,P,B,S)."""
+        if self.world is not None:
+            return self.world.sense(a, food)
         ang = th[..., None] + self.sensor_ang
         p = a[..., None, :] + self.cfg.sensor_radius * torch.stack([ang.cos(), ang.sin()], -1)
         if self.cfg.avoid:
@@ -252,6 +281,8 @@ class ScaleEnv:
     def _found(self, a, food):
         """Share of trials that end on the food (avoid: on food trials; poison trials count 0)."""
         cfg = self.cfg
+        if self.world is not None:
+            return self.world.found(a, food).mean(-2)
         if cfg.avoid:
             return (((a - food[..., :2]).norm(dim=-1) < cfg.found_radius) & (food[..., 2] > 0)).float().mean(-2)
         target = self._good_bad(food)[0] if cfg.poison else food
@@ -274,10 +305,11 @@ class ScaleEnv:
         gate_p = None if gate is None else gate.unsqueeze(-3)              # (*lead,1,B,N)
         wf, bf = W.reshape(-1), bias.reshape(-1)
         food, a, th = self.food, self.start, self.heading
-        c0 = self._value(a, food)
+        a0 = a
+        c0 = self._value(a, food) if self.world is None else 0.0           # multi: gain over standing still, per step
         x = torch.zeros(*lead, P, B, N, device=self.device)
         eaten = 0.0
-        rec = {k: [] for k in ("xh", "pre", "x", "probs", "a", "th")} if record else None
+        rec = {k: [] for k in ("xh", "pre", "x", "probs", "a", "th", "food")} if record else None
         for t in range(Ksteps):
             if cut_body:
                 a, th = a.detach(), th.detach()
@@ -307,13 +339,18 @@ class ScaleEnv:
             v = torch.stack([cos * v[..., 0] - sin * v[..., 1], sin * v[..., 0] + cos * v[..., 1]], -1)
             if record:
                 rec["xh"].append(xh), rec["pre"].append(pre.reshape(*lead, P, B, N)), rec["x"].append(x)
-                rec["probs"].append(probs), rec["a"].append(a), rec["th"].append(th)
+                rec["probs"].append(probs), rec["a"].append(a), rec["th"].append(th), rec["food"].append(food)
             moving = v.pow(2).sum(-1) > 1e-8                               # heading follows the movement
             vx = torch.where(moving, v[..., 0], torch.ones_like(v[..., 0]))
             vy = torch.where(moving, v[..., 1], torch.zeros_like(v[..., 1]))
-            th = torch.where(moving, torch.atan2(vy, vx), th)
+            if cfg.turn:
+                th = torch.where(moving, torch.atan2(vy, vx), th)
             a = (a + v).clamp(0, 1)
-            eaten = eaten + self._value(a, food)
+            if self.world is not None:
+                food = self.world.move(food)                               # the patches drift
+                eaten = eaten + self._value(a, food) - self._value(a0, food)
+            else:
+                eaten = eaten + self._value(a, food)
         out = {"score": (eaten / Ksteps - c0).mean(-2),
                "found": self._found(a, food)}
         if record:
@@ -336,7 +373,8 @@ class ScaleEnv:
         kept = torch.zeros(P, B * N, device=self.device)
         for t in reversed(range(Ksteps)):
             a, th, probs = rec["a"][t], rec["th"][t], rec["probs"][t]
-            grad = self._value_grad(a, self.food)                          # (P,B,2) food (- poison) gradient
+            food_t = rec["food"][t] if "food" in rec else self.food        # the world as it was at step t
+            grad = self._value_grad(a, food_t)                             # (P,B,2) food (- poison) gradient
             cos, sin = th.cos()[..., None], th.sin()[..., None]
             dx, dy = self.dirs[:, 0], self.dirs[:, 1]
             dw = torch.stack([cos * dx - sin * dy, sin * dx + cos * dy], -1)   # (P,B,9,2) world dirs

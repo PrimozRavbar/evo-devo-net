@@ -214,3 +214,39 @@ def test_path_depth_counts_hops():
     assert ok.all()
     obs = env.observe()
     assert obs["own"].shape[-1] == env.own_dim and obs["cand"].shape[-1] == env.cand_dim
+
+
+def _multi_env(**kw):
+    S = 8 * 4 + 4 + 2
+    return _env(N=S + 9 + 8, n_sensors=S, world="multi", turn=False, learn_steps=0, **kw)
+
+
+def test_multi_world_basics():
+    env = _multi_env()
+    w = env.world
+    env._resample_trials()
+    s = env.sense(env.start, env.heading, env.food)
+    assert s.shape[-1] == env.S and s.abs().max() <= 1.0
+    # worth: about half the patches are food
+    st = w.draw(4000, 1, torch.Generator().manual_seed(0))
+    share = (w.worths(st) > 0).float().mean().item()
+    assert 0.35 < share < 0.65
+    # drifting patches stay in the world
+    for _ in range(200):
+        st = w.move(st)
+    c = w.centers(st)
+    assert c.min() >= 0 and c.max() <= 1
+    # the value gradient matches autograd
+    a = torch.rand(4000, 1, 2, requires_grad=True)
+    g = torch.autograd.grad(w.value(a, st).sum(), a)[0]
+    assert torch.allclose(g, w.value_grad(a.detach(), st), atol=1e-4)
+
+
+def test_multi_world_standing_still_scores_zero():
+    env = _multi_env()
+    env._resample_trials()
+    W = torch.zeros_like(env.W)
+    bias = torch.zeros_like(env.bias)
+    bias[:, env.S + 8] = 10.0                                              # the stay motor always wins
+    r = env.simulate(W, bias)
+    assert r["score"].abs().max() < 1e-3
