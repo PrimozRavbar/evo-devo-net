@@ -68,6 +68,8 @@ class ScaleEnvConfig:
     w_max: float = 10.0
     value_scale: float = 1.0     # weights and biases the agents set are scaled by this (small: agents shape the
                                  # structure quietly and lifetime learning grows the magnitudes that help)
+    w_delta: float = 0.0         # >0: set_w / set_b add w_delta * value to the current weight / bias (small, many
+                                 # edits: learning); 0: they set it to value_scale * value
     init_out: int = 0            # start overgrown: each agent begins with this many random outgoing axons
     init_w: float = 0.5          # ... with weights init_w * N(0, 1)
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)

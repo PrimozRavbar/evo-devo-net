@@ -283,3 +283,16 @@ def test_cheetah_online_flows():
     E = env.E.clone()
     env.reset()                                                            # the net lives on, the body restarts
     assert env.age == 1 and torch.equal(env.E, E)
+
+
+def test_w_delta_edits_increment():
+    env = _env(w_delta=0.01, learn_steps=0)
+    z = torch.zeros(env.B, env.N, dtype=torch.long)
+    v = torch.full((env.B, env.N), 2.0)
+    env.step(z, z + 1, v)                                                  # set_w on slot 1, twice
+    w1 = env.W[0, 10, 1].item()
+    env.step(z, z + 1, v)
+    assert abs(env.W[0, 10, 1].item() - w1 - 0.02) < 1e-6 or abs(w1) < 1e-9
+    b = env.bias[0, 10].item()
+    env.step(z + 1, z, v)                                                  # set_b
+    assert abs(env.bias[0, 10].item() - b - 0.02) < 1e-6

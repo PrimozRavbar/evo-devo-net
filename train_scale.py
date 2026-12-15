@@ -59,6 +59,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--ticks", type=int, default=e.ticks, help="network updates per world step")
     ap.add_argument("--world", default=e.world, help="patch | multi (phase 3) | cheetah (phase 4)")
     ap.add_argument("--motor-noise", type=float, default=e.motor_noise, help="cheetah: motor noise (exploration)")
+    ap.add_argument("--w-delta", type=float, default=e.w_delta, help=">0: weight / bias edits are increments of w_delta * value")
+    ap.add_argument("--grad-ema", type=float, default=e.grad_ema, help="cheetah: averaging rate of the observed gradient")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
     ap.add_argument("--n-patches", type=int, default=e.n_patches)
@@ -110,7 +112,7 @@ def parse() -> ScaleConfig:
     e.teacher_hidden, e.patch_sigma, e.patch_speed = a.teacher_hidden, a.patch_sigma, a.patch_speed
     if e.world == "multi":                                                 # the sensor count follows the world
         e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
-    e.seg_steps, e.motor_noise = a.seg_steps, a.motor_noise
+    e.seg_steps, e.motor_noise, e.w_delta, e.grad_ema = a.seg_steps, a.motor_noise, a.w_delta, a.grad_ema
     e.ticks = a.ticks
     e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1
