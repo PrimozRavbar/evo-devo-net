@@ -12,7 +12,8 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
 * **Rewards are flows.** G of a segment is its mean reward per step minus the axon costs; agent i gets
   its market income of the segment minus its costs. (phi_G and phi_own accumulate, so the base
   class's potential differences are exactly these flows.)
-* **Market.** Each step, motor m is paid r_mean / M plus (u_m - mean u_m) * (R - mean R), R the discounted
+* **Market.** Each step, motor m is paid (r_mean - baseline) / M (the baseline: a running average of
+  this net's segment rewards, so income is positive when the net does better than usual) plus (u_m - mean u_m) * (R - mean R), R the discounted
   reward of the next few steps (pay_gamma): its share of the reward plus the covariance of its torque
   with the reward that follows. Every neuron passes
   market_pass of its income to its suppliers one step back, as in the foraging worlds.
@@ -187,12 +188,16 @@ class CheetahEnv(ScaleEnv):
         cfg, B, N, M = self.cfg, self.B, self.N, self.M
         k = xh.shape[0]
         rm = r.mean(0)
+        if self.t == 0 and self.age == 0:                                  # a new net: its baseline starts here
+            self.r_base = rm.clone()
+        adv = rm - self.r_base                                             # better or worse than this net usually does
+        self.r_base = self.r_base + cfg.base_rate * (rm - self.r_base)
         ret, acc = torch.zeros_like(r), torch.zeros_like(r[0])            # a torque acts on the next few steps
         for t in reversed(range(k)):
             acc = r[t] + cfg.pay_gamma * acc
             ret[t] = acc
         ret = ret - ret.mean(0)
-        pay = rm[None, :, None] / M + (u - u.mean(0)) * ret[..., None] * (1 - cfg.pay_gamma)   # (k,B,M)
+        pay = adv[None, :, None] / M + (u - u.mean(0)) * ret[..., None] * (1 - cfg.pay_gamma)   # (k,B,M)
         wf, bf = W.reshape(-1), bias.reshape(-1)
         nz = (W != 0).reshape(-1)
         src, dst, wf = self.src[nz], self.dst[nz], wf[nz]
