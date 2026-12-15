@@ -627,3 +627,23 @@ and each channel, divisively normalized contrast; per-channel log level; cue (38
    (new branch): agents receive the reward while the net grows and acts, and adapt it themselves within a
    trajectory; candidate world: Gymnasium MuJoCo HalfCheetah, motors paid by the correlation of their
    torque with reward.
+
+# Phase 4: HalfCheetah, agents learn online
+
+The external learner is gone. The grown net drives a MuJoCo HalfCheetah (HalfCheetah-v5 dynamics and
+reward: forward velocity - 0.1 * sum of squared torques, 1,000 control steps per episode) and agents
+learn while it runs (`scale/cheetah.py`, `--world cheetah`).
+
+* **Body.** 17 sensor agents clamped to tanh(observation / scale) (scale: 2 x its std under random
+  torques), 6 motor agents whose activity is the joint torque. One network update per control step.
+  Ports say what a body agent means: (part, back/front, position/velocity/torque).
+* **Online.** Every `seg_steps` (20) control steps the agents act once; the body keeps running on the
+  changed net. 49 growth steps + the first segment = one 1,000-step episode. Agents observe the last
+  segment: its reward (G), their income, activity and correlations.
+* **Rewards are flows.** G = the segment's mean reward per step minus axon costs; own_i = its market
+  income in the segment minus its costs.
+* **Market.** Per step, motor m gets r_mean / 6 + (u_m - mean u_m)(r - r_mean): its share of the
+  reward plus the covariance of its torque with the reward. Income flows back through axons as before.
+* **Lifetime.** A net lives `persist_episodes` episodes; between them only the body resets.
+* Physics is cheap (about 38k control steps per second per core). One iteration (16 envs x 1 episode,
+  512 agents) takes about 18 s: 9 s rollout, 8 s PPO update.
