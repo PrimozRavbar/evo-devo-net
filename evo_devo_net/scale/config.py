@@ -39,7 +39,9 @@ class ScaleEnvConfig:
     eta_init: float = 0.0        # each agent's plasticity at birth (it may change it with OP_PLAST)
     plast_mode: str = "div"      # "div": earnings / w (dopamine x pre: node perturbation); "sign": sign(w) x earnings
     plast_wmin: float = 0.05
-    money: str = "all"           # cheetah: an agent's money (own reward): all kept income, or only the growth factor
+    plast_decay: float = 0.0     # weights shrink by this fraction per segment (plasticity on)
+    money: str = "all"           # cheetah: an agent's money (own reward): all kept income, only the growth factor, or
+                                 # "paid": what its axons are paid (growth + dopamine shares; not its own dopamine x noise)
                                  # ("growth"; dopamine x noise then flows only as a learning signal for plasticity)
     life_currency: str = "all"   # savings from: all income ("all") or only the dopamine channel ("dop")
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps

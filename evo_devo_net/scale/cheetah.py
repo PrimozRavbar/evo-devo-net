@@ -228,6 +228,7 @@ class CheetahEnv(ScaleEnv):
         kept = torch.zeros(B * N, device=self.device)
         kept_d = torch.zeros(B * N, device=self.device)
         kept_g = torch.zeros(B * N, device=self.device)
+        kept_p = torch.zeros(B * N, device=self.device)
         earn = torch.zeros_like(self.trace)
         earn_d = torch.zeros_like(self.trace)
         own_d = torch.zeros(B * N, device=self.device)
@@ -273,6 +274,7 @@ class CheetahEnv(ScaleEnv):
                 np_acc = np_acc + (dop[:, None].expand(B, N).reshape(-1)[dst]) * self.elig
             self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
             income = self.inbox.clone()                                    # dopamine channel: signed
+            kept_p = kept_p + (1 - cfg.hebb_pass) * income                 # received dopamine payments' share
             od_step = (dop[:, None] * self.m_trace).reshape(-1)
             own_d = own_d + od_step
             income = income + od_step                                      # each noisy neuron: dopamine x own noise trace
@@ -309,6 +311,8 @@ class CheetahEnv(ScaleEnv):
         self.credit_dop = kept_d.reshape(B, N) / self.seg                  # ... of it, from dopamine
         if cfg.money == "growth":                                          # money (the agents' own reward) is the growth
             self.credit = kept_g.reshape(B, N) / self.seg                  # factor only; dopamine flows as a learning signal
+        elif cfg.money == "paid":                                          # money = what its axons are paid (growth and dopamine
+            self.credit = (kept_g + kept_p).reshape(B, N) / self.seg       # shares), not its own dopamine x noise
         self.axon_earn = earn.reshape(B, N, self.K) / self.seg
         if self.t == 0 and self.age == 0:                                  # each synapse keeps a slow average of its earnings
             self.earn_avg = self.axon_earn.clone()
@@ -333,7 +337,8 @@ class CheetahEnv(ScaleEnv):
             else:                                                          # sign(w) x earnings
                 g = torch.where(self.W >= 0, 1.0, -1.0) * self.earn_avg_d
             g = torch.tanh(g / (g.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12))
-            self.W = ((self.W + cfg.plast_rate * self.eta[..., None] * g).clamp(-lim, lim)) * self.E
+            W = self.W * (1 - cfg.plast_decay) if cfg.plast_decay > 0 else self.W
+            self.W = ((W + cfg.plast_rate * self.eta[..., None] * g).clamp(-lim, lim)) * self.E
             gb = self.own_avg_d / (self.own_avg_d.pow(2).mean(1, keepdim=True).sqrt() + 1e-12)   # bias: own dopamine x noise
             self.bias = torch.where(self.is_input[None], self.bias,
                                     (self.bias + cfg.plast_rate * self.eta * torch.tanh(gb)).clamp(-lim, lim))

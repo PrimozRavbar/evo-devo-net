@@ -77,7 +77,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--pay-gamma", type=float, default=0.8, help="decay of each neuron's noise trace")
     ap.add_argument("--trace-decay", type=float, default=0.9, help="decay of each axon's contribution trace")
     ap.add_argument("--plast-mode", choices=["div", "sign", "elig"], default="div")
-    ap.add_argument("--money", choices=["all", "growth"], default="all")
+    ap.add_argument("--money", choices=["all", "growth", "paid"], default="all")
     ap.add_argument("--eta-init", type=float, default=0.0)
     ap.add_argument("--plast-fixed", action="store_true")
     ap.add_argument("--earn-rate", type=float, default=e.earn_rate, help="cheetah: per-synapse earnings average rate")
