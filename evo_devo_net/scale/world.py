@@ -6,7 +6,9 @@ odor and a context cue.
   mixture sum_j f_jc * conc_j. Overlapping patches blend.
 * Worth: v_j = tanh(gain * teacher(f_j, cue)), a fixed random MLP (teacher_hidden units) calibrated so
   about half the patches are food (v > 0) and half poison. The cue (cue_dims bits, one draw per trial)
-  changes which odors are good, so the same smell can be food in one trial and poison in the next.
+  changes which odors are good, so the same smell can be food in one trial and poison in the next. With
+  worth_odd the teacher is made odd in the cue (flipping the cue flips every worth), so no readout that
+  ignores the cue, linear or not, predicts worth: steering needs odor x cue products.
 * Value of a point: sum_j v_j conc_j. The score of a trial is the mean, over its steps, of the value at the
   animal minus the value it would have had standing still at its start point (so drifting patches add no
   free score or penalty).
@@ -41,7 +43,7 @@ class MultiPatchWorld:
         self.t_W2 = (torch.randn(H, generator=g) / math.sqrt(H)).to(device)
         f = torch.rand(20000, F, generator=g).to(device)
         cue = torch.where(torch.rand(20000, C, generator=g) < 0.5, -1.0, 1.0).to(device)
-        u = self._teacher_raw(f, cue)
+        u = self._teacher(f, cue)
         self.t_mid, self.t_scale = u.median(), u.std().clamp(min=1e-6)
 
     # ---------------------------------------------------------------- teacher
@@ -49,9 +51,15 @@ class MultiPatchWorld:
         x = torch.cat([2 * f - 1, cue], -1)
         return torch.tanh(x @ self.t_W1 + self.t_b1) @ self.t_W2
 
+    def _teacher(self, f, cue):
+        u = self._teacher_raw(f, cue)
+        if self.cfg.worth_odd:                                              # flipping the cue flips the worth:
+            u = 0.5 * (u - self._teacher_raw(f, -cue))                      # no cue-blind (e.g. linear) odor
+        return u                                                            # readout predicts it
+
     def worth(self, f, cue):
         """f (..., F), cue (..., C) -> (...,) in (-1, 1): > 0 food, < 0 poison."""
-        return torch.tanh(self.cfg.worth_gain * (self._teacher_raw(f, cue) - self.t_mid) / self.t_scale)
+        return torch.tanh(self.cfg.worth_gain * (self._teacher(f, cue) - self.t_mid) / self.t_scale)
 
     # ---------------------------------------------------------------- packing
     def centers(self, s):

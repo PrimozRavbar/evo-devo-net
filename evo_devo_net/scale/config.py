@@ -23,6 +23,7 @@ class ScaleEnvConfig:
     teacher_hidden: int = 16     # size of the random teacher that sets worth: the knob for how rich the world is
     teacher_seed: int = 0
     worth_gain: float = 2.0
+    worth_odd: bool = True       # flipping the cue flips the worth (else the worth is mostly a linear odor readout)
     patch_sigma: float = 0.15
     patch_speed: float = 0.01    # patch drift per step (the body moves step_size)
     odor_eps: float = 1e-3       # divisive normalization floor: far from every patch the contrast fades
