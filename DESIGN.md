@@ -777,3 +777,6 @@ per step cost O(axons).
 * **Scale with plasticity** (scripted, TD 0.99, traces 0.98, 1 or 2 nets): 512 agents: 0.56 m/s, return
   +100 at 1.05M steps; 1024: 0.37 m/s, +41 at 280k; **2048 (1 net): 0.49 m/s, return +115 at 120k** --
   bigger learns faster so far. m16 (MAPPO, struct-only) at it 75: -154 (agents now no-op 95%).
+  2048 dip at chunk 180 was transient: +156 / +170 (0.52-0.56 m/s) at chunks 210-240. **4096 (1 net):
+  +109 at chunk 60, +171 at 80, ~0.56 m/s** (~9 s per 1000 control steps on one core). Slow-normalized
+  steps (2048): +152 at chunk 80; rate 0.003: slower (~0.3 m/s). Bigger nets learn faster.
