@@ -608,3 +608,12 @@ and each channel, divisively normalized contrast; per-channel log level; cue (38
    64 → 0.103, 256 → 0.105. Far from any patch the value barely changes, so the per-step reward carries
    almost no gradient. Earlier (plain teacher), the env's lifetime learning improved steadily with the
    number of learning trials (16 → 128: 0.21 → 0.34 at 64 hidden), so signal per learning step matters.
+4. **The learning budget, not the learning signal, sets the limit.** Normalizing each step's learning signal
+   by the local value gradient did not help (64 hidden: 0.049 vs 0.064). The env's lifetime learning on
+   random layered nets (sparse or dense first layer, with or without the hop delay, small or large initial
+   weights) learned nothing in the full world even with 400 steps (−0.02 to 0.01). An easier setting that
+   keeps the cue-odd structure (1 cue bit, teacher 4) is learnable and still rewards size: dense MLP, RL,
+   1,000 updates: linear 0.066, 16 → 0.145, 64 → 0.185, 256 → 0.231. The same MLPs with 80 updates: 0.005
+   at every size; the env's lifetime learning with 80 steps: 0.03–0.04 at every size. A fresh net per
+   episode with 40–80 learning steps cannot use a bigger net in any world rich enough to reward one: that
+   takes on the order of 1,000 updates.
