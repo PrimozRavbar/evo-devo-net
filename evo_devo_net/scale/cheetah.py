@@ -125,6 +125,7 @@ class CheetahEnv(ScaleEnv):
         if hasattr(self, "m_trace"):
             self.m_trace.zero_()                                           # a new body: the torque history is gone
         self.body_ctr = 0
+        self._s_next = None
         self.ep_ret = torch.zeros(self.B, device=self.device)               # summed task reward (the usual return)
 
     def _reset_bodies(self, layout_seed=None):
@@ -180,6 +181,7 @@ class CheetahEnv(ScaleEnv):
         self.x_mean = torch.zeros(B * N, device=dev)                       # per neuron: running activity
         self.m_trace = torch.zeros(B, N, device=dev)                       # per neuron: trace of its own noise
         self.r_base = None                                                 # per env: running reward
+        self.v_pred = torch.zeros(B, self.S + 1, device=dev)               # per env: reward prediction weights (lms)
         self.inbox = torch.zeros(B * N, device=dev)                        # payments arriving next step (dopamine)
         self.ginbox = torch.zeros(B * N, device=dev)                       # ... (growth factor)
         self.axon_earn = torch.zeros(B, N, self.K, device=dev)             # per axon: payments received last segment
@@ -234,7 +236,7 @@ class CheetahEnv(ScaleEnv):
         motor[:, self.out_slice] = True
         motor = motor.reshape(-1)
         for _ in range(self.seg):
-            s = self._obs()
+            s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
             xin = xh.reshape(-1)[src]
             pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
@@ -248,8 +250,19 @@ class CheetahEnv(ScaleEnv):
             xf = x.reshape(-1)
             if self.r_base is None:
                 self.r_base = r.clone()
-            dop = r - self.r_base                                          # dopamine (global)
-            self.r_base = self.r_base + cfg.base_rate * dop
+            self._s_next = self._obs()                                     # the body state after the action
+            if cfg.dop_baseline == "td":                                   # dopamine = TD error of a value predicted from the
+                one = torch.ones(B, 1, device=self.device)                 # body state (delta rule; part of the global signal)
+                phi, phi2 = torch.cat([s, one], -1), torch.cat([self._s_next, one], -1)
+                dop = r + cfg.td_gamma * (self.v_pred * phi2).sum(-1) - (self.v_pred * phi).sum(-1)
+                self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
+            elif cfg.dop_baseline == "lms":                                  # dopamine = reward prediction error: the reward
+                phi = torch.cat([s, torch.ones(B, 1, device=self.device)], -1)   # predicted from the body state before
+                dop = r - (self.v_pred * phi).sum(-1)                      # the action (delta rule; part of the global signal)
+                self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
+            else:
+                dop = r - self.r_base                                      # dopamine (global)
+                self.r_base = self.r_base + cfg.base_rate * dop
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution

@@ -32,6 +32,9 @@ class ScaleEnvConfig:
     plast_rate: float = 0.0      # >0: OP_PLAST: an agent sets its plasticity eta in [-1,1]; each segment its axons move
                                  # w += plast_rate * eta * sign(w) * (the axon's slow earnings average, scaled per env)
     hidden_noise: float = 0.0    # cheetah: hidden neurons' own noise; each earns dopamine x its noise trace too
+    dop_baseline: str = "ema"    # dopamine = reward - running average ("ema"), - a prediction from the body state ("lms"), or a TD error ("td")
+    lms_rate: float = 0.01
+    td_gamma: float = 0.95       # "td": dopamine = r + td_gamma V(s') - V(s)
     plast_mode: str = "div"      # "div": earnings / w (dopamine x pre: node perturbation); "sign": sign(w) x earnings
     plast_wmin: float = 0.05
     life_currency: str = "all"   # savings from: all income ("all") or only the dopamine channel ("dop")
