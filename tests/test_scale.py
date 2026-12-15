@@ -218,7 +218,8 @@ def test_path_depth_counts_hops():
 
 def _multi_env(**kw):
     S = 8 * 4 + 4 + 2
-    return _env(N=S + 9 + 8, n_sensors=S, world="multi", turn=False, learn_steps=0, **kw)
+    kw.setdefault("learn_steps", 0)
+    return _env(N=S + 9 + 8, n_sensors=S, world="multi", turn=False, **kw)
 
 
 def test_multi_world_basics():
@@ -250,3 +251,16 @@ def test_multi_world_standing_still_scores_zero():
     bias[:, env.S + 8] = 10.0                                              # the stay motor always wins
     r = env.simulate(W, bias)
     assert r["score"].abs().max() < 1e-3
+
+
+def test_persistent_net_keeps_wiring_and_learning():
+    env = _multi_env(persist_episodes=3, learn_steps=3, learn_trials=4, init_out=4)
+    assert env.age == 0                                                    # a seeded reset is a full reset
+    E0 = env.E.clone()
+    env._evaluate(final=True)                                              # the episode ends: the net learns
+    W1 = env.W.clone()
+    env.reset()                                                            # age 1: same net, learned weights kept
+    assert env.age == 1 and torch.equal(env.E, E0) and torch.equal(env.W, W1)
+    env.reset()
+    env.reset()                                                            # the life is over: a new net
+    assert env.age == 0

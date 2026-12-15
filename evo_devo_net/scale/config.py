@@ -106,6 +106,7 @@ class ScaleEnvConfig:
     learn_cut_body: bool = True           # gradient credits each step's food gain to that step's votes only
     allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");
                                  # the sender may not reconnect to it for the rest of the episode
+    persist_episodes: int = 0    # a net lives this many episodes (keeps wiring and learned weights); 0: fresh every episode
     path_features: bool = False  # observe hops from the nearest sensor and to the nearest motor (own and candidate)
     grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0

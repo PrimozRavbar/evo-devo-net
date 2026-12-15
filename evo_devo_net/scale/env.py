@@ -130,6 +130,15 @@ class ScaleEnv:
 
     def reset(self, layout_seed: int | None = None) -> dict:
         cfg, B, N, dev = self.cfg, self.B, self.N, self.device
+        if cfg.persist_episodes > 0 and layout_seed is None and getattr(self, "age", None) is not None \
+                and self.age + 1 < cfg.persist_episodes:
+            # the net lives on: keep layout, wiring, weights, cuts and prices; new reward trials
+            self.age += 1
+            self.t = 0
+            self.reward_set = self._draw_trials(cfg.reward_trials, cfg.common_trials)
+            self._evaluate()
+            return self.observe()
+        self.age = 0
         g = self._gen(layout_seed)
         pos = torch.rand(B, N, 2, generator=g, device=dev)
         out = self.role == ROLE_OUT
@@ -495,6 +504,8 @@ class ScaleEnv:
             Wl, bl = self.learn(Wm, self.bias)
             self.W_learned, self.bias_learned = Wl, bl
             self._score_reward_trials(Wl, bl)
+            if cfg.persist_episodes > 0:                                   # learning accumulates over the net's life
+                self.W, self.bias = Wl * self.E, bl
             return
         # 1) observation trials, fresh every time: gradient features and activity statistics
         #    (agents never see the reward trials, so they cannot tune the network to them)

@@ -52,6 +52,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--learn-lr", type=float, default=e.learn_lr)
     ap.add_argument("--learn-trials", type=int, default=e.learn_trials)
     ap.add_argument("--learn-bias", default=e.learn_bias, help="all | motors | none")
+    ap.add_argument("--persist-episodes", type=int, default=0, help="episodes a net lives (keeps wiring and learned weights)")
     ap.add_argument("--path-features", action="store_true", help="observe hops from sensors / to motors")
     ap.add_argument("--learn-l1", type=float, default=e.learn_l1)
     ap.add_argument("--feature-every", type=int, default=e.feature_every, help="refresh observation features every k steps")
@@ -96,6 +97,7 @@ def parse() -> ScaleConfig:
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
     e.credit, e.market_pass, e.fee_mode, e.price_max = a.credit, a.market_pass, a.fee_mode, a.price_max
     e.actors_per_step = a.actors_per_step
+    e.persist_episodes = a.persist_episodes
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
