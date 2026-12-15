@@ -186,7 +186,7 @@ class ScaleEnv:
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
         self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap (starts free)
-        self.eta = torch.zeros(B, N, device=dev)                           # own plasticity (set by OP_PLAST)
+        self.eta = torch.full((B, N), cfg.eta_init, device=dev)            # own plasticity (set by OP_PLAST)
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
         # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
@@ -575,7 +575,7 @@ class ScaleEnv:
                                prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
                                cut_mask.any(-1),
                                (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price"),
-                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0)], -1)
+                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed)], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def incoming(self):
