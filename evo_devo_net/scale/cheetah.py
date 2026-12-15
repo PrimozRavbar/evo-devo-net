@@ -174,6 +174,9 @@ class CheetahEnv(ScaleEnv):
         torque traces, the dopamine baseline, and payments in transit."""
         B, N, dev = self.B, self.N, self.device
         self.trace = torch.zeros(B * N * self.K, device=dev)               # per axon: w x_pre (x_post - mean)
+        self.elig = torch.zeros(B * N * self.K, device=dev)                # (diagnostic "elig" mode) post noise x pre
+        if hasattr(self, "np_avg"):
+            del self.np_avg
         self.x_mean = torch.zeros(B * N, device=dev)                       # per neuron: running activity
         self.m_trace = torch.zeros(B, N, device=dev)                       # per neuron: trace of its own noise
         self.r_base = None                                                 # per env: running reward
@@ -224,6 +227,9 @@ class CheetahEnv(ScaleEnv):
         earn = torch.zeros_like(self.trace)
         earn_d = torch.zeros_like(self.trace)
         own_d = torch.zeros(B * N, device=self.device)
+        np_acc = torch.zeros_like(self.trace)
+        if not hasattr(self, "elig") or self.elig.shape != self.trace.shape:
+            self.elig = torch.zeros_like(self.trace)
         motor = torch.zeros(B, N, dtype=torch.bool, device=self.device)
         motor[:, self.out_slice] = True
         motor = motor.reshape(-1)
@@ -247,6 +253,9 @@ class CheetahEnv(ScaleEnv):
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
+            if cfg.plast_mode == "elig":                                   # diagnostic: exact REINFORCE eligibility
+                self.elig = cfg.pay_gamma * self.elig + noise.reshape(-1)[dst] * xin
+                np_acc = np_acc + (dop[:, None].expand(B, N).reshape(-1)[dst]) * self.elig
             self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
             income = self.inbox.clone()                                    # dopamine channel: signed
             od_step = (dop[:, None] * self.m_trace).reshape(-1)
@@ -292,7 +301,11 @@ class CheetahEnv(ScaleEnv):
             self.earn_avg_d = self.earn_avg_d + cfg.earn_rate * (ed - self.earn_avg_d)
         if cfg.plast_rate > 0 and rewards and hasattr(self, "eta"):        # own plasticity: follow own earnings
             lim = cfg.value_scale * cfg.w_max
-            if cfg.plast_mode == "div":                                    # earnings per unit weight: dopamine x x_pre
+            if cfg.plast_mode == "elig":
+                self.np_avg = self.np_avg + cfg.earn_rate * (np_acc.reshape(B, N, self.K) / self.seg - self.np_avg) \
+                    if hasattr(self, "np_avg") else np_acc.reshape(B, N, self.K) / self.seg
+                g = self.np_avg * self.E
+            elif cfg.plast_mode == "div":                                  # earnings per unit weight: dopamine x x_pre
                 wsafe = torch.where(self.W >= 0, 1.0, -1.0) * self.W.abs().clamp(min=cfg.plast_wmin)
                 g = self.earn_avg_d / wsafe * self.E
             else:                                                          # sign(w) x earnings

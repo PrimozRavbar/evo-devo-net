@@ -725,3 +725,10 @@ per step cost O(axons).
 * **Noisy hidden neurons** (`hidden_noise`): every neuron adds its own noise and earns dopamine x its noise
   trace (Williams' REINFORCE for stochastic units: three-factor, local + dopamine). With eta +1, rate 0.003:
   -340 -> about -250 over 30 chunks (240k steps), slowly rising.
+* **Velocity check** (the -100 returns): with motor noise 0.5 standing still costs about -100 in control,
+  so return alone misleads. Scripted eta +1 (div, hidden noise 0.1-0.3, rate 0.003, 4 initial axons):
+  velocity -0.11 -> about +0.05 m/s, torques larger (0.41 -> 0.50): real learning, but small; plateaus by
+  ~100 chunks (8 nets, 100k steps each). Rate 0.01+: torques saturate (u -> 0.9), worse.
+* **Exact REINFORCE eligibility** (diagnostic `plast_mode=elig`: per synapse, decayed post noise x pre,
+  times dopamine): the same plateau (about +0.05 m/s). So the market's payment approximation is not what
+  limits learning; node perturbation itself is slow here.
