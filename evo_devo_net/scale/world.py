@@ -44,7 +44,15 @@ class MultiPatchWorld:
         f = torch.rand(20000, F, generator=g).to(device)
         cue = torch.where(torch.rand(20000, C, generator=g) < 0.5, -1.0, 1.0).to(device)
         u = self._teacher(f, cue)
-        self.t_mid, self.t_scale = u.median(), u.std().clamp(min=1e-6)
+        # centre within each cue state: under every cue about half the patches are food, so the cue alone
+        # never says "approach" or "stay" (a shortcut a linear policy would take)
+        idx = self._cue_index(cue)
+        self.t_mid = torch.stack([u[idx == k].median() for k in range(2 ** C)])
+        self.t_scale = (u - self.t_mid[idx]).std().clamp(min=1e-6)
+
+    def _cue_index(self, cue):
+        bits = (cue > 0).long()
+        return (bits * (2 ** torch.arange(self.C, device=cue.device))).sum(-1)
 
     # ---------------------------------------------------------------- teacher
     def _teacher_raw(self, f, cue):
@@ -59,7 +67,8 @@ class MultiPatchWorld:
 
     def worth(self, f, cue):
         """f (..., F), cue (..., C) -> (...,) in (-1, 1): > 0 food, < 0 poison."""
-        return torch.tanh(self.cfg.worth_gain * (self._teacher(f, cue) - self.t_mid) / self.t_scale)
+        mid = self.t_mid[self._cue_index(cue)]
+        return torch.tanh(self.cfg.worth_gain * (self._teacher(f, cue) - mid) / self.t_scale)
 
     # ---------------------------------------------------------------- packing
     def centers(self, s):
