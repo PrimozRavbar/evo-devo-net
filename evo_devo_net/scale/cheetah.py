@@ -178,6 +178,7 @@ class CheetahEnv(ScaleEnv):
         self.elig = torch.zeros(B * N * self.K, device=dev)                # (diagnostic "elig" mode) post noise x pre
         if hasattr(self, "np_avg"):
             del self.np_avg
+        self._g_rms = None
         self.x_mean = torch.zeros(B * N, device=dev)                       # per neuron: running activity
         self.m_trace = torch.zeros(B, N, device=dev)                       # per neuron: trace of its own noise
         self.r_base = None                                                 # per env: running reward
@@ -336,7 +337,13 @@ class CheetahEnv(ScaleEnv):
                 g = self.earn_avg_d / wsafe * self.E
             else:                                                          # sign(w) x earnings
                 g = torch.where(self.W >= 0, 1.0, -1.0) * self.earn_avg_d
-            g = torch.tanh(g / (g.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12))
+            rms = g.pow(2).mean((1, 2), keepdim=True).sqrt()
+            if cfg.plast_norm == "slow":                                   # scale by a slow running size of the signal,
+                if getattr(self, "_g_rms", None) is None or self._g_rms.shape != rms.shape:   # so steps shrink as it fades
+                    self._g_rms = rms.clone()
+                self._g_rms = self._g_rms + cfg.plast_norm_rate * (rms - self._g_rms)
+                rms = self._g_rms
+            g = torch.tanh(g / (rms + 1e-12))
             W = self.W * (1 - cfg.plast_decay) if cfg.plast_decay > 0 else self.W
             self.W = ((W + cfg.plast_rate * self.eta[..., None] * g).clamp(-lim, lim)) * self.E
             gb = self.own_avg_d / (self.own_avg_d.pow(2).mean(1, keepdim=True).sqrt() + 1e-12)   # bias: own dopamine x noise
