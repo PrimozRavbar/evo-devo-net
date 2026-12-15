@@ -242,8 +242,9 @@ class CheetahEnv(ScaleEnv):
 
     def observe(self) -> dict:
         obs = super().observe()
-        gs = self.cfg.grad_scale * self.N / 16                             # as the income feature
-        obs["cand"] = torch.cat([obs["cand"], torch.tanh(gs * self.axon_earn)[..., None]], -1)
+        e = self.axon_earn                                                 # what each own axon earned, scaled per env
+        e = e / (e.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
+        obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None]], -1)
         return obs
 
     def step(self, op, target, value):
