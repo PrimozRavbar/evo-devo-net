@@ -189,6 +189,7 @@ class CheetahEnv(ScaleEnv):
         self.earn_avg_d = torch.zeros(B, N, self.K, device=dev)            # ... of the dopamine channel
         self.paid_in = torch.zeros(B, device=dev)                          # bookkeeping: all motor earnings
         self.kept_total = torch.zeros(B, device=dev)                       # bookkeeping: all income kept
+        self.lost_total = torch.zeros(B, device=dev)                       # bookkeeping: passed on but no supplier
         # life: hidden agents live on savings; a fraction start dormant (a pool of free places for births)
         cfg = self.cfg
         self.alive = torch.ones(B, N, dtype=torch.bool, device=dev)
@@ -281,16 +282,20 @@ class CheetahEnv(ScaleEnv):
             pay = cfg.hebb_pass * income[dst] * self.trace / denom[dst]   # signed, per axon (to its source)
             gpay = cfg.hebb_pass * gincome[dst] * self.trace.abs() / denom[dst]   # by the size of the contribution
             sent_d = torch.zeros(B * N, device=self.device).index_add(0, dst, pay)
-            kept_d = kept_d + income - sent_d                              # the dopamine channel's share
+            kept_d = kept_d + (1 - cfg.hebb_pass) * income                 # the dopamine channel's share
             sent = sent_d + torch.zeros(B * N, device=self.device).index_add(0, dst, gpay)
             self.inbox = torch.zeros(B * N, device=self.device).index_add(0, src, pay)
             self.ginbox = torch.zeros(B * N, device=self.device).index_add(0, src, gpay)
             earn_d = earn_d + pay
             pay = pay + gpay
             income = income + gincome
-            kept = kept + income - sent
+            # every neuron passes hebb_pass of its income on, whoever its suppliers are; what finds no
+            # supplier is lost (so dropping suppliers keeps no more money)
+            lost = cfg.hebb_pass * income - sent
+            kept = kept + income - sent - lost
+            self.lost_total = self.lost_total + lost.view(B, N).sum(-1)
             self.paid_in = self.paid_in + (dop[:, None] * self.m_trace).sum(-1)
-            self.kept_total = self.kept_total + (income - sent).view(B, N).sum(-1)
+            self.kept_total = self.kept_total + (income - sent - lost).view(B, N).sum(-1)
             earn = earn + pay
             xa_l.append(x), us.append(u), rs.append(r)
         self.x = x
