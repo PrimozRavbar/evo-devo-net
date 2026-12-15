@@ -617,3 +617,13 @@ and each channel, divisively normalized contrast; per-channel log level; cue (38
    at every size; the env's lifetime learning with 80 steps: 0.03–0.04 at every size. A fresh net per
    episode with 40–80 learning steps cannot use a bigger net in any world rich enough to reward one: that
    takes on the order of 1,000 updates.
+5. **Correction: these findings measure the external learner, not the agents.** The "lifetime learning"
+   (per-weight Adam through the differentiable world, added in phase 2) tunes the grown net from outside.
+   That runs against the project's point: agents must do the learning themselves. Findings 3–4, and every
+   phase 2 score since that learner was added (nd8 included), measure nets tuned by it, not what agents built
+   and learned. In the staged runs agents also got food only at the episode's end (`--eval-every 16`).
+   Persistent nets with the external learner (25 episodes × 40 steps, easier world): flat at every size with
+   lr 0.1; 64 hidden reached 0.058 with lr 0.01 (stopped there). The external learner is dropped. Next
+   (new branch): agents receive the reward while the net grows and acts, and adapt it themselves within a
+   trajectory; candidate world: Gymnasium MuJoCo HalfCheetah, motors paid by the correlation of their
+   torque with reward.
