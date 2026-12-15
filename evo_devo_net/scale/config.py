@@ -35,6 +35,7 @@ class ScaleEnvConfig:
     dop_baseline: str = "ema"    # dopamine = reward - running average ("ema"), - a prediction from the body state ("lms"), or a TD error ("td")
     lms_rate: float = 0.01
     td_gamma: float = 0.95       # "td": dopamine = r + td_gamma V(s') - V(s)
+    struct_only: bool = False    # cheetah: agents only make, prune and cut axons and set prices (no weight/bias nudges)
     plast_fixed: bool = False    # plasticity is a fixed local rule (eta = eta_init; OP_PLAST off)
     eta_init: float = 0.0        # each agent's plasticity at birth (it may change it with OP_PLAST)
     plast_mode: str = "div"      # "div": earnings / w (dopamine x pre: node perturbation); "sign": sign(w) x earnings

@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import OP_SET_W, OP_NOOP, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv
+from .env import OP_SET_B, OP_SET_W, OP_NOOP, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv
 
 FRAME_SKIP = 5
 CTRL_COST = 0.1
@@ -448,6 +448,11 @@ class CheetahEnv(ScaleEnv):
 
     def masks(self):
         op_mask, set_mask, prune_mask, cut_mask = super().masks()
+        if self.cfg.struct_only:                                           # agents decide wiring; plasticity sets weights
+            set_mask = set_mask & ~self.E                                  # SET_W only makes new axons
+            op_mask = op_mask.clone()
+            op_mask[..., OP_SET_W] &= set_mask.any(-1)
+            op_mask[..., OP_SET_B] = False
         if getattr(self, "alive", None) is not None and self.cfg.upkeep > 0:
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             set_mask = set_mask & self.alive[bidx, self.nbr] & self.alive[..., None]
