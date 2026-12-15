@@ -264,3 +264,35 @@ def test_persistent_net_keeps_wiring_and_learning():
     env.reset()
     env.reset()                                                            # the life is over: a new net
     assert env.age == 0
+
+
+def test_cheetah_online_flows():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    cfg = ScaleEnvConfig(n_agents=48, n_sensors=17, world="cheetah", grad_features=False, learn_steps=0,
+                         growth_steps=4, seg_steps=5, persist_episodes=2, init_out=4, no_direct=True)
+    env = CheetahEnv(cfg, 2, torch.device("cpu"))
+    obs = env.reset(layout_seed=0)
+    assert obs["own"].shape == (2, 48, env.own_dim) and obs["cand"].shape == (2, 48, env.K, env.cand_dim)
+    G = []
+    for _ in range(env.T):
+        n = torch.zeros(2, 48, dtype=torch.long)
+        obs, rG, rown, done, info = env.step(n + 3, n, torch.zeros(2, 48))   # noop: the body keeps running
+        assert torch.allclose(rG, env.G)                                   # rewards are the segment's flows
+        G.append(rG)
+    assert done and torch.allclose(info["G"], torch.stack(G).sum(0) / (env.T + 1) + env._first_G / (env.T + 1))
+    E = env.E.clone()
+    env.reset()                                                            # the net lives on, the body restarts
+    assert env.age == 1 and torch.equal(env.E, E)
+
+
+def test_w_delta_edits_increment():
+    env = _env(w_delta=0.01, learn_steps=0)
+    z = torch.zeros(env.B, env.N, dtype=torch.long)
+    v = torch.full((env.B, env.N), 2.0)
+    env.step(z, z + 1, v)                                                  # set_w on slot 1, twice
+    w1 = env.W[0, 10, 1].item()
+    env.step(z, z + 1, v)
+    assert abs(env.W[0, 10, 1].item() - w1 - 0.02) < 1e-6 or abs(w1) < 1e-9
+    b = env.bias[0, 10].item()
+    env.step(z + 1, z, v)                                                  # set_b
+    assert abs(env.bias[0, 10].item() - b - 0.02) < 1e-6

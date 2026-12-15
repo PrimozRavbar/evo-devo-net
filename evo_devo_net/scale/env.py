@@ -54,7 +54,7 @@ class ScaleEnv:
         S = cfg.n_sensors
         assert cfg.n_agents >= S + N_MOVES, "not enough agents for the sensors and motors"
         self.cfg, self.B, self.N, self.device = cfg, n_envs, cfg.n_agents, device
-        self.S, self.K, self.T = S, cfg.k_near + cfg.k_far, cfg.growth_steps
+        self.S, self.M, self.K, self.T = S, N_MOVES, cfg.k_near + cfg.k_far, cfg.growth_steps
         assert cfg.k_near <= self.N
         self.out_slice = slice(S, S + N_MOVES)
         self.gen = torch.Generator(device=device)
@@ -161,9 +161,9 @@ class ScaleEnv:
         far = torch.randint(0, N, (B, N, cfg.k_far), generator=g, device=dev)
         nbr = torch.cat([near, far], -1)
         if cfg.no_direct:                                                  # sensors may not reach motors directly:
-            is_mot = (nbr >= self.S) & (nbr < self.S + N_MOVES)            # every path runs through hidden agents
+            is_mot = (nbr >= self.S) & (nbr < self.S + self.M)            # every path runs through hidden agents
             is_mot[:, self.S :] = False
-            hid = torch.randint(self.S + N_MOVES, N, nbr.shape, generator=g, device=dev)
+            hid = torch.randint(self.S + self.M, N, nbr.shape, generator=g, device=dev)
             nbr = torch.where(is_mot, hid, nbr)
         self.set_candidates(nbr)
         self.W = torch.zeros(B, N, self.K, device=dev)
@@ -592,7 +592,11 @@ class ScaleEnv:
         hit = torch.zeros_like(self.E).scatter_(-1, tk, True)
         setw = hit & ok_set[..., None]
         prune = hit & ok_pr[..., None]
-        W = torch.where(setw, cfg.value_scale * value[..., None], self.W)
+        if cfg.w_delta > 0:                                                # edits nudge: w += w_delta * value
+            lim = cfg.value_scale * cfg.w_max
+            W = torch.where(setw, (self.W + cfg.w_delta * value[..., None]).clamp(-lim, lim), self.W)
+        else:
+            W = torch.where(setw, cfg.value_scale * value[..., None], self.W)
         E = (self.E | setw) & ~prune
         # simultaneous new axons may exceed a target's max_in: drop the new ones to that target
         indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())
@@ -610,7 +614,11 @@ class ScaleEnv:
             self.blocked = bl.reshape(self.E.shape)
         self.E, self.W = E, W * E
         setb = (op == OP_SET_B) & ~self.is_input[None]
-        self.bias = torch.where(setb, cfg.value_scale * value, self.bias)
+        if cfg.w_delta > 0:
+            lim = cfg.value_scale * cfg.w_max
+            self.bias = torch.where(setb, (self.bias + cfg.w_delta * value).clamp(-lim, lim), self.bias)
+        else:
+            self.bias = torch.where(setb, cfg.value_scale * value, self.bias)
         setp = (op == OP_PRICE) & ~self.is_input[None]
         self.price = torch.where(setp, (value / cfg.w_max).clamp(0, 1), self.price)   # value <= 0: free
         self.t += 1

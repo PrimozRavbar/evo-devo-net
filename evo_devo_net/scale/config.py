@@ -14,6 +14,10 @@ class ScaleEnvConfig:
                                  # motors within the step if h <= ticks, else a step later (the body has turned)
     world: str = "patch"         # "patch" (one or two patches, as above) or "multi": the phase 3 world (world.py):
                                  # moving patches with mixed odors, worth set by a nonlinear teacher of odor and cue
+    motor_noise: float = 0.5     # cheetah: motor activity is tanh(drive + motor_noise * N(0, 1)): exploration
+    base_rate: float = 0.05      # cheetah: motors are paid the reward minus a running baseline (per env, this rate per segment)
+    pay_gamma: float = 0.8       # cheetah: a torque is paid against the reward of the next few steps (discount)
+    seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated
     n_patches: int = 4           # multi world
@@ -63,6 +67,8 @@ class ScaleEnvConfig:
     w_max: float = 10.0
     value_scale: float = 1.0     # weights and biases the agents set are scaled by this (small: agents shape the
                                  # structure quietly and lifetime learning grows the magnitudes that help)
+    w_delta: float = 0.0         # >0: set_w / set_b add w_delta * value to the current weight / bias (small, many
+                                 # edits: learning); 0: they set it to value_scale * value
     init_out: int = 0            # start overgrown: each agent begins with this many random outgoing axons
     init_w: float = 0.5          # ... with weights init_w * N(0, 1)
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
@@ -95,7 +101,7 @@ class ScaleEnvConfig:
     # lifetime learning, once per episode: after growth, the grown network's existing weights and
     # biases get learn_steps Adam steps on fresh experience trials;
     # the final G and market credit are measured on the learned network. Topology never changes.
-    learn_steps: int = 40
+    learn_steps: int = 0             # external learner (backprop through the net): off; not part of the framework
     learn_lr: float = 0.1                 # Adam, cosine decay to 0
     learn_trials: int = 16
     learn_bias: str = "none"           # biases learned: "all" non-sensor, "motors", or "none" (agents set them;
@@ -108,7 +114,7 @@ class ScaleEnvConfig:
                                  # the sender may not reconnect to it for the rest of the episode
     persist_episodes: int = 0    # a net lives this many episodes (keeps wiring and learned weights); 0: fresh every episode
     path_features: bool = False  # observe hops from the nearest sensor and to the nearest motor (own and candidate)
-    grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
+    grad_features: bool = False   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0
     corr_samples: int = 32       # activity samples used for candidate correlations
 

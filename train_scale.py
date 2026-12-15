@@ -57,7 +57,10 @@ def parse() -> ScaleConfig:
     ap.add_argument("--learn-l1", type=float, default=e.learn_l1)
     ap.add_argument("--feature-every", type=int, default=e.feature_every, help="refresh observation features every k steps")
     ap.add_argument("--ticks", type=int, default=e.ticks, help="network updates per world step")
-    ap.add_argument("--world", default=e.world, help="patch | multi (phase 3)")
+    ap.add_argument("--world", default=e.world, help="patch | multi (phase 3) | cheetah (phase 4)")
+    ap.add_argument("--motor-noise", type=float, default=e.motor_noise, help="cheetah: motor noise (exploration)")
+    ap.add_argument("--w-delta", type=float, default=e.w_delta, help=">0: weight / bias edits are increments of w_delta * value")
+    ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
     ap.add_argument("--n-patches", type=int, default=e.n_patches)
     ap.add_argument("--n-odors", type=int, default=e.n_odors)
@@ -74,6 +77,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--no-cut", action="store_true", help="receivers may not cut incoming axons")
     ap.add_argument("--eval-every", type=int, default=e.eval_every)
     ap.add_argument("--no-grad-features", action="store_true")
+    ap.add_argument("--grad-features", action="store_true", help="observe dG/dw (backprop through the net: not part of the framework)")
     ap.add_argument("--n-envs", type=int, default=p.n_envs)
     ap.add_argument("--store-agents", type=int, default=p.store_agents)
     ap.add_argument("--no-store-body", action="store_true", help="store random agents only")
@@ -108,11 +112,14 @@ def parse() -> ScaleConfig:
     e.teacher_hidden, e.patch_sigma, e.patch_speed = a.teacher_hidden, a.patch_sigma, a.patch_speed
     if e.world == "multi":                                                 # the sensor count follows the world
         e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
+    e.seg_steps, e.motor_noise, e.w_delta = a.seg_steps, a.motor_noise, a.w_delta
     e.ticks = a.ticks
     e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1
     e.path_features = a.path_features
-    e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
+    e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, a.grad_features and not a.no_grad_features
+    if e.world == "cheetah":                                               # 17 sensors, 6 motors; agents learn online
+        e.n_sensors, e.grad_features, e.learn_steps, e.eval_every = 17, False, 0, 1
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
     p.store_body = not a.no_store_body
@@ -177,7 +184,7 @@ def main():
         recent.append(rec["G"])
         del recent[:-20]
         if it % cfg.log_every == 0 or it == 1:
-            print(f"it {it:4d}  G {rec['G']:+.3f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
+            print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  u {rec['u_rms']:.2f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
                   f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
