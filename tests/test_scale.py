@@ -308,6 +308,6 @@ def test_cheetah_hebbian_payments_conserve_money():
     n = torch.zeros(2, 48, dtype=torch.long)
     for _ in range(env.T):
         env.step(n + 3, n, torch.zeros(2, 48))
-    in_transit = env.inbox.view(2, 48).sum(-1)
+    in_transit = env.inbox.view(2, 48).sum(-1) + env.ginbox.view(2, 48).sum(-1)
     assert torch.allclose(env.kept_total + in_transit, env.paid_in, atol=1e-4)   # money is only moved
     assert env.paid_in.abs().sum() > 0 and env.axon_earn.abs().sum() > 0       # and it reaches the suppliers

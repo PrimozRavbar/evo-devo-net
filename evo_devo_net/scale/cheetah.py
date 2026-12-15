@@ -14,7 +14,9 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   class's potential differences are exactly these flows.)
 * **Payments: local, signed, Hebbian, real time** (no backward pass, nothing global but dopamine).
   Dopamine d = reward - its running average. Motor m earns d * (a trace of its own noise: its fluctuation, not
-  the part its inputs drive, which would confound). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's eligibility trace
+  the part its inputs drive, which would confound), plus a steady growth factor (like a neurotrophin
+  supply: being in a working supply chain pays on average; dopamine x noise says which way to change).
+  The growth factor flows back by the size of each contribution |w x_pre|, the dopamine income signed. Each neuron passes hebb_pass of its income to its suppliers, split by each axon's eligibility trace
   of w x_pre, its signed contribution (three-factor: the income carries dopamine x post, the split the
   pre). An axon earns by having w on the side the signal points, so selfish agents move w that way,
   across 0 if need be. It keeps the rest. Money moves one hop per step.
@@ -155,7 +157,8 @@ class CheetahEnv(ScaleEnv):
         self.x_mean = torch.zeros(B * N, device=dev)                       # per neuron: running activity
         self.m_trace = torch.zeros(B, self.M, device=dev)                  # per motor: torque deviation trace
         self.r_base = None                                                 # per env: running reward
-        self.inbox = torch.zeros(B * N, device=dev)                        # payments arriving next step
+        self.inbox = torch.zeros(B * N, device=dev)                        # payments arriving next step (dopamine)
+        self.ginbox = torch.zeros(B * N, device=dev)                       # ... (growth factor)
         self.axon_earn = torch.zeros(B, N, self.K, device=dev)             # per axon: payments received last segment
         self.earn_avg = torch.zeros(B, N, self.K, device=dev)              # per axon: their slow average (observed)
         self.paid_in = torch.zeros(B, device=dev)                          # bookkeeping: all motor earnings
@@ -210,12 +213,19 @@ class CheetahEnv(ScaleEnv):
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
             self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
-            income = self.inbox.clone()
+            income = self.inbox.clone()                                    # dopamine channel: signed
             income.view(B, N)[:, self.out_slice] += dop[:, None] * self.m_trace
+            gincome = self.ginbox.clone()                                  # growth factor channel: unsigned
+            gincome.view(B, N)[:, self.out_slice] += cfg.growth_factor
+            self.paid_in = self.paid_in + cfg.growth_factor * M
             denom = torch.zeros(B * N, device=self.device).index_add(0, dst, self.trace.abs()) + 1e-6
             pay = cfg.hebb_pass * income[dst] * self.trace / denom[dst]   # signed, per axon (to its source)
-            sent = torch.zeros(B * N, device=self.device).index_add(0, dst, pay)
+            gpay = cfg.hebb_pass * gincome[dst] * self.trace.abs() / denom[dst]   # by the size of the contribution
+            sent = torch.zeros(B * N, device=self.device).index_add(0, dst, pay + gpay)
             self.inbox = torch.zeros(B * N, device=self.device).index_add(0, src, pay)
+            self.ginbox = torch.zeros(B * N, device=self.device).index_add(0, src, gpay)
+            pay = pay + gpay
+            income = income + gincome
             kept = kept + income - sent
             self.paid_in = self.paid_in + (dop[:, None] * self.m_trace).sum(-1)
             self.kept_total = self.kept_total + (income - sent).view(B, N).sum(-1)
