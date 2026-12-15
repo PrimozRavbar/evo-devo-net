@@ -15,8 +15,9 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
 * **Payments: local, signed, Hebbian, real time** (no backward pass, nothing global but dopamine).
   Dopamine d = reward - its running average. Motor m earns d * (a trace of its own noise: its fluctuation, not
   the part its inputs drive, which would confound). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's eligibility trace
-  of |w| x_pre (three-factor: the income carries dopamine x post, the split the pre): a positive payment says raise w, a negative one lower it (below 0
-  if it goes on). It keeps the rest. Money moves one hop per step.
+  of w x_pre, its signed contribution (three-factor: the income carries dopamine x post, the split the
+  pre). An axon earns by having w on the side the signal points, so selfish agents move w that way,
+  across 0 if need be. It keeps the rest. Money moves one hop per step.
   Memory: one trace per axon, one running mean per neuron.
 * **Lifetime.** The net lives persist_episodes episodes (1000 control steps each); between them only
   the body is reset. No external learner: the weights change only by the agents' actions.
@@ -169,9 +170,10 @@ class CheetahEnv(ScaleEnv):
           of its activity follows the body state and would confound);
           neuron j's income = its motor earnings (if a motor) + payments that reached it this step;
           j pays each supplier i  hebb_pass * income_j * c_ij / sum_i |c_ij|, where c_ij is the axon's
-          eligibility trace of |w_ij| x_i (three-factor: income carries dopamine x post, the share the pre).
-          The sign of a payment says which way the weight should move: positive, raise w; negative, lower it (below 0
-          if it goes on); its size grows with |w|, the axon's stake;
+          eligibility trace of w_ij x_i, its signed contribution (three-factor: income carries dopamine x post,
+          the share the pre). Pay = income x w x pre, so an axon earns by having w on the side the signal
+          points: when it says lower, w loses money above 0 and earns below it. Selfish agents that
+          maximize their income move w the way the signal points, across 0 if need be;
           j keeps the rest; payments arrive at the suppliers on the next step (one hop per step)."""
         cfg, B, N, S, M = self.cfg, self.B, self.N, self.S, self.M
         if self.t == 0 and self.age == 0:
@@ -205,7 +207,7 @@ class CheetahEnv(ScaleEnv):
             self.r_base = self.r_base + cfg.base_rate * dop
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
-            self.trace = cfg.trace_decay * self.trace + wf.abs() * xin          # pre-synaptic eligibility (stake |w|)
+            self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
             self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
             income = self.inbox.clone()
             income.view(B, N)[:, self.out_slice] += dop[:, None] * self.m_trace
