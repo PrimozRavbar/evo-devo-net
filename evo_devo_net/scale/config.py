@@ -14,6 +14,7 @@ class ScaleEnvConfig:
                                  # motors within the step if h <= ticks, else a step later (the body has turned)
     world: str = "patch"         # "patch" (one or two patches, as above) or "multi": the phase 3 world (world.py):
                                  # moving patches with mixed odors, worth set by a nonlinear teacher of odor and cue
+    seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated
     n_patches: int = 4           # multi world

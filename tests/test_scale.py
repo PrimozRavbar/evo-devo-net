@@ -264,3 +264,22 @@ def test_persistent_net_keeps_wiring_and_learning():
     env.reset()
     env.reset()                                                            # the life is over: a new net
     assert env.age == 0
+
+
+def test_cheetah_online_flows():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    cfg = ScaleEnvConfig(n_agents=48, n_sensors=17, world="cheetah", grad_features=False, learn_steps=0,
+                         growth_steps=4, seg_steps=5, persist_episodes=2, init_out=4, no_direct=True)
+    env = CheetahEnv(cfg, 2, torch.device("cpu"))
+    obs = env.reset(layout_seed=0)
+    assert obs["own"].shape == (2, 48, env.own_dim) and obs["cand"].shape == (2, 48, env.K, env.cand_dim)
+    G = []
+    for _ in range(env.T):
+        n = torch.zeros(2, 48, dtype=torch.long)
+        obs, rG, rown, done, info = env.step(n + 3, n, torch.zeros(2, 48))   # noop: the body keeps running
+        assert torch.allclose(rG, env.G)                                   # rewards are the segment's flows
+        G.append(rG)
+    assert done and torch.allclose(info["G"], torch.stack(G).sum(0) / (env.T + 1) + env._first_G / (env.T + 1))
+    E = env.E.clone()
+    env.reset()                                                            # the net lives on, the body restarts
+    assert env.age == 1 and torch.equal(env.E, E)

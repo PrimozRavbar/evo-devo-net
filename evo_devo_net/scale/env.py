@@ -54,7 +54,7 @@ class ScaleEnv:
         S = cfg.n_sensors
         assert cfg.n_agents >= S + N_MOVES, "not enough agents for the sensors and motors"
         self.cfg, self.B, self.N, self.device = cfg, n_envs, cfg.n_agents, device
-        self.S, self.K, self.T = S, cfg.k_near + cfg.k_far, cfg.growth_steps
+        self.S, self.M, self.K, self.T = S, N_MOVES, cfg.k_near + cfg.k_far, cfg.growth_steps
         assert cfg.k_near <= self.N
         self.out_slice = slice(S, S + N_MOVES)
         self.gen = torch.Generator(device=device)
@@ -161,9 +161,9 @@ class ScaleEnv:
         far = torch.randint(0, N, (B, N, cfg.k_far), generator=g, device=dev)
         nbr = torch.cat([near, far], -1)
         if cfg.no_direct:                                                  # sensors may not reach motors directly:
-            is_mot = (nbr >= self.S) & (nbr < self.S + N_MOVES)            # every path runs through hidden agents
+            is_mot = (nbr >= self.S) & (nbr < self.S + self.M)            # every path runs through hidden agents
             is_mot[:, self.S :] = False
-            hid = torch.randint(self.S + N_MOVES, N, nbr.shape, generator=g, device=dev)
+            hid = torch.randint(self.S + self.M, N, nbr.shape, generator=g, device=dev)
             nbr = torch.where(is_mot, hid, nbr)
         self.set_candidates(nbr)
         self.W = torch.zeros(B, N, self.K, device=dev)

@@ -20,6 +20,13 @@ from .config import ScaleConfig
 from .env import N_OPS, ScaleEnv
 from .model import LocalActorCritic
 
+def make_env(cfg, n_envs, device, seed=0):
+    if cfg.world == "cheetah":
+        from .cheetah import CheetahEnv
+        return CheetahEnv(cfg, n_envs, device, seed=seed)
+    return ScaleEnv(cfg, n_envs, device, seed=seed)
+
+
 AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask", "cut_mask")
 ENV_KEYS = ("pooled", "glob")
 
@@ -62,7 +69,7 @@ class AlphaLearner(nn.Module):
 class ScaleMAPPO:
     def __init__(self, cfg: ScaleConfig, device: torch.device):
         self.cfg, self.device = cfg, device
-        self.env = ScaleEnv(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
+        self.env = make_env(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
         self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model).to(device)
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
         self.alpha = AlphaLearner(cfg.env.alpha, cfg.ppo.alpha_sigma).to(device)
@@ -101,7 +108,7 @@ class ScaleMAPPO:
         Sa = min(self.cfg.ppo.store_agents, N)
         prio = torch.rand(B, N, device=dev)
         if self.cfg.ppo.store_body:                                       # body agents first: they are few
-            prio[:, : env.S + 9] += 1.0                                   # but the circuit runs through them
+            prio[:, : env.S + env.M] += 1.0                                   # but the circuit runs through them
         keep = prio.argsort(-1, descending=True)[:, :Sa]                  # stored agents (B,Sa)
         bi = torch.arange(B, device=dev)[:, None]
         sequential = env.cfg.actors_per_step > 0                          # store this step's actors
@@ -136,12 +143,13 @@ class ScaleMAPPO:
         S = env.S
         stats = {
             "G": info["G"].mean().item(), "score": info["score"].mean().item(),
+            "ret": info["ret"].mean().item() if "ret" in info else 0.0,
             "found": info["found"].mean().item(), "cost": info["cost"].mean().item(),
             "axons": outdeg.float().mean().item(),
             "active": (outdeg > 0).float().mean().item(),
             "credit_motor": env.credit[:, env.out_slice].sum(-1).mean().item(),
             "credit_sensor": env.credit[:, :S].sum(-1).mean().item(),
-            "credit_hidden": env.credit[:, S + 9 :].sum(-1).mean().item(),
+            "credit_hidden": env.credit[:, S + env.M :].sum(-1).mean().item(),
             "fee": (env.price[:, env.S:].mean() * env.price_cap).item() if env.cfg.fee_mode == "price" else env.cfg.axon_fee,
             "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
             "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
