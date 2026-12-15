@@ -117,7 +117,7 @@ def parse() -> ScaleConfig:
     e.path_features = a.path_features
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     if e.world == "cheetah":                                               # 17 sensors, 6 motors; agents learn online
-        e.n_sensors, e.grad_features, e.learn_steps, e.eval_every = 17, False, 0, 1
+        e.n_sensors, e.learn_steps, e.eval_every = 17, 0, 1
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
     p.store_body = not a.no_store_body

@@ -58,7 +58,6 @@ class CheetahEnv(ScaleEnv):
         S, M = N_OBS, N_ACT
         assert cfg.n_sensors == S, f"cheetah: n_sensors must be {S}"
         assert cfg.n_agents >= S + M, "not enough agents for the sensors and motors"
-        assert not cfg.grad_features, "cheetah: no gradient features (the world is not differentiable)"
         assert cfg.learn_steps == 0, "cheetah: no external learner"
         assert cfg.credit == "market"
         assert cfg.eval_every == 1, "cheetah: the net is run and scored every growth step"
@@ -80,9 +79,9 @@ class CheetahEnv(ScaleEnv):
         port = torch.zeros(self.N, 3, device=device)
         port[: S + M] = _ports(device)
         self.port = port
-        Mk, pf = cfg.n_markers, 2 if cfg.path_features else 0
-        self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + pf
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + pf
+        Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
+        self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
         self.glob_dim = GLOB_DIM
         # bodies
@@ -149,19 +148,20 @@ class CheetahEnv(ScaleEnv):
         W, bias = self.W * self.E, self.bias
         wf, bf = W.reshape(-1), bias.reshape(-1)
         x = self.x
-        xs, pres, us, rs = [], [], [], []
+        xs, pres, us, rs, xo, ns = [], [], [], [], [], []
         for _ in range(self.seg):
             s = self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
             msg = xh.reshape(-1)[self.src] * wf
             pre = torch.zeros(B * N, device=self.device).index_add(0, self.dst, msg) + bf
             drive = pre.reshape(B, N).clone()
+            eps = torch.randn(B, self.M, generator=self.gen, device=self.device)
             if cfg.motor_noise > 0:                                        # noisy motors: the body explores
-                drive[:, self.out_slice] += cfg.motor_noise * torch.randn(B, self.M, generator=self.gen, device=self.device)
+                drive[:, self.out_slice] += cfg.motor_noise * eps
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
             u = x[:, self.out_slice]
             r = self._act(u)
-            xs.append(xh), pres.append(pre.reshape(B, N)), us.append(u), rs.append(r)
+            xs.append(xh), pres.append(pre.reshape(B, N)), us.append(u), rs.append(r), xo.append(x), ns.append(eps)
         self.x = x
         xh, pre, u, r = torch.stack(xs), torch.stack(pres), torch.stack(us), torch.stack(rs)   # (k,B,...)
         self.score = r.mean(0)
@@ -180,7 +180,50 @@ class CheetahEnv(ScaleEnv):
         self.act_mean, self.act_std = xa.mean(0), xa.std(0)
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
-        self.gW = self.gb = None
+        if cfg.grad_features:
+            self._perturbation_grads(xh, torch.stack(xo), torch.stack(ns), r, wf)
+        else:
+            self.gW = self.gb = None
+
+    def _future(self, r):
+        """Discounted reward of the next few steps (pay_gamma), minus its segment mean. (k,B)"""
+        ret, acc = torch.zeros_like(r), torch.zeros_like(r[0])
+        for t in reversed(range(r.shape[0])):
+            acc = r[t] + self.cfg.pay_gamma * acc
+            ret[t] = acc
+        return ret - ret.mean(0)
+
+    def _perturbation_grads(self, xh, x, eps, r, wf):
+        """Observed estimate of dR/dw for every candidate slot and dR/db (no weight is changed by it).
+        The motors' own noise against the reward that follows estimates dR/d(motor drive)
+        (node perturbation); one-step backpropagation through the net carries it to every neuron:
+        d_j(t) = (1 - x_j(t)^2) sum_k w_jk d_k(t+1), and dR/dw_ij = sum_t xh_i(t) d_j(t).
+        Averaged over segments (grad_ema) and scaled by the env's RMS."""
+        cfg, B, N, S = self.cfg, self.B, self.N, self.S
+        k = r.shape[0]
+        A = self._future(r)                                                # (k,B)
+        pert = eps / max(cfg.motor_noise, 1e-6) * A[..., None]             # (k,B,M)
+        d = torch.zeros(B * N, device=self.device)
+        gW = torch.zeros_like(wf)
+        gb = torch.zeros(B * N, device=self.device)
+        hid = (~self._is_input_flat).float()
+        for t in reversed(range(k)):
+            back = torch.zeros(B * N, device=self.device).index_add(0, self.src, wf * d[self.dst])
+            d = (1 - x[t].reshape(-1) ** 2) * back * hid
+            d = d.reshape(B, N)
+            d[:, self.out_slice] += pert[t]
+            d = d.reshape(-1)
+            gW = gW + xh[t].reshape(-1)[self.src] * d[self.dst]
+            gb = gb + d
+        gW, gb = gW.reshape(B, N, self.K), gb.reshape(B, N) * hid.reshape(B, N)
+        rms = (gW.pow(2).mean((1, 2)) + 1e-12).sqrt()[:, None]
+        gW, gb = gW / rms[..., None], gb / rms
+        if self.t == 0 and self.age == 0 or getattr(self, "gW_avg", None) is None:
+            self.gW_avg, self.gb_avg = gW, gb
+        else:
+            self.gW_avg = self.gW_avg + cfg.grad_ema * (gW - self.gW_avg)
+            self.gb_avg = self.gb_avg + cfg.grad_ema * (gb - self.gb_avg)
+        self.gW, self.gb = self.gW_avg / cfg.grad_scale, self.gb_avg / cfg.grad_scale   # observe: tanh(avg)
 
     def segment_credit(self, xh, pre, u, r, W, bias):
         """Market over one segment. Motors: r_mean / M + (u - u_mean)(r - r_mean) per step; every neuron
@@ -192,11 +235,7 @@ class CheetahEnv(ScaleEnv):
             self.r_base = rm.clone()
         adv = rm - self.r_base                                             # better or worse than this net usually does
         self.r_base = self.r_base + cfg.base_rate * (rm - self.r_base)
-        ret, acc = torch.zeros_like(r), torch.zeros_like(r[0])            # a torque acts on the next few steps
-        for t in reversed(range(k)):
-            acc = r[t] + cfg.pay_gamma * acc
-            ret[t] = acc
-        ret = ret - ret.mean(0)
+        ret = self._future(r)                                              # a torque acts on the next few steps
         pay = adv[None, :, None] / M + (u - u.mean(0)) * ret[..., None] * (1 - cfg.pay_gamma)   # (k,B,M)
         wf, bf = W.reshape(-1), bias.reshape(-1)
         nz = (W != 0).reshape(-1)
