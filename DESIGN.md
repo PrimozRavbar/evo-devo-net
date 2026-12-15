@@ -653,3 +653,9 @@ activity and correlations, and their market income. (A per-axon gradient estimat
 carried back through the net one step at a time, was tried and removed: it is backprop. Following it
 offline did improve the return, -231 to -123 over 20 episodes at a small step, but the agents never
 learned to use it from reward.) Weight and bias edits can be increments (`--w-delta`).
+
+**Phases 2 and 3 are invalid as evidence that agents built anything.** Three things there used backprop
+through the hypernet: taylor credit (dG/dgate), the gradient features (dG/dw, dG/db, observed by the
+agents, on by default) and the external lifetime learner (Adam through the world). Each hands the agents
+a global learning signal the framework does not allow. They are now off by default (`grad_features=False`,
+`learn_steps=0`); credit is the market. Agents see only local information plus the broadcast reward G.

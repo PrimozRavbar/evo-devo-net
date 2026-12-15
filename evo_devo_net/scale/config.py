@@ -101,7 +101,7 @@ class ScaleEnvConfig:
     # lifetime learning, once per episode: after growth, the grown network's existing weights and
     # biases get learn_steps Adam steps on fresh experience trials;
     # the final G and market credit are measured on the learned network. Topology never changes.
-    learn_steps: int = 40
+    learn_steps: int = 0             # external learner (backprop through the net): off; not part of the framework
     learn_lr: float = 0.1                 # Adam, cosine decay to 0
     learn_trials: int = 16
     learn_bias: str = "none"           # biases learned: "all" non-sensor, "motors", or "none" (agents set them;
@@ -114,7 +114,7 @@ class ScaleEnvConfig:
                                  # the sender may not reconnect to it for the rest of the episode
     persist_episodes: int = 0    # a net lives this many episodes (keeps wiring and learned weights); 0: fresh every episode
     path_features: bool = False  # observe hops from the nearest sensor and to the nearest motor (own and candidate)
-    grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
+    grad_features: bool = False   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0
     corr_samples: int = 32       # activity samples used for candidate correlations
 

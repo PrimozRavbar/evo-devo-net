@@ -77,6 +77,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--no-cut", action="store_true", help="receivers may not cut incoming axons")
     ap.add_argument("--eval-every", type=int, default=e.eval_every)
     ap.add_argument("--no-grad-features", action="store_true")
+    ap.add_argument("--grad-features", action="store_true", help="observe dG/dw (backprop through the net: not part of the framework)")
     ap.add_argument("--n-envs", type=int, default=p.n_envs)
     ap.add_argument("--store-agents", type=int, default=p.store_agents)
     ap.add_argument("--no-store-body", action="store_true", help="store random agents only")
@@ -116,7 +117,7 @@ def parse() -> ScaleConfig:
     e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1
     e.path_features = a.path_features
-    e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
+    e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, a.grad_features and not a.no_grad_features
     if e.world == "cheetah":                                               # 17 sensors, 6 motors; agents learn online
         e.n_sensors, e.grad_features, e.learn_steps, e.eval_every = 17, False, 0, 1
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
