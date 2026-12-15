@@ -214,3 +214,53 @@ def test_path_depth_counts_hops():
     assert ok.all()
     obs = env.observe()
     assert obs["own"].shape[-1] == env.own_dim and obs["cand"].shape[-1] == env.cand_dim
+
+
+def _multi_env(**kw):
+    S = 8 * 4 + 4 + 2
+    kw.setdefault("learn_steps", 0)
+    return _env(N=S + 9 + 8, n_sensors=S, world="multi", turn=False, **kw)
+
+
+def test_multi_world_basics():
+    env = _multi_env()
+    w = env.world
+    env._resample_trials()
+    s = env.sense(env.start, env.heading, env.food)
+    assert s.shape[-1] == env.S and s.abs().max() <= 1.0
+    # worth: about half the patches are food
+    st = w.draw(4000, 1, torch.Generator().manual_seed(0))
+    share = (w.worths(st) > 0).float().mean().item()
+    assert 0.35 < share < 0.65
+    # drifting patches stay in the world
+    for _ in range(200):
+        st = w.move(st)
+    c = w.centers(st)
+    assert c.min() >= 0 and c.max() <= 1
+    # the value gradient matches autograd
+    a = torch.rand(4000, 1, 2, requires_grad=True)
+    g = torch.autograd.grad(w.value(a, st).sum(), a)[0]
+    assert torch.allclose(g, w.value_grad(a.detach(), st), atol=1e-4)
+
+
+def test_multi_world_standing_still_scores_zero():
+    env = _multi_env()
+    env._resample_trials()
+    W = torch.zeros_like(env.W)
+    bias = torch.zeros_like(env.bias)
+    bias[:, env.S + 8] = 10.0                                              # the stay motor always wins
+    r = env.simulate(W, bias)
+    assert r["score"].abs().max() < 1e-3
+
+
+def test_persistent_net_keeps_wiring_and_learning():
+    env = _multi_env(persist_episodes=3, learn_steps=3, learn_trials=4, init_out=4)
+    assert env.age == 0                                                    # a seeded reset is a full reset
+    E0 = env.E.clone()
+    env._evaluate(final=True)                                              # the episode ends: the net learns
+    W1 = env.W.clone()
+    env.reset()                                                            # age 1: same net, learned weights kept
+    assert env.age == 1 and torch.equal(env.E, E0) and torch.equal(env.W, W1)
+    env.reset()
+    env.reset()                                                            # the life is over: a new net
+    assert env.age == 0

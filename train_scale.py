@@ -52,10 +52,20 @@ def parse() -> ScaleConfig:
     ap.add_argument("--learn-lr", type=float, default=e.learn_lr)
     ap.add_argument("--learn-trials", type=int, default=e.learn_trials)
     ap.add_argument("--learn-bias", default=e.learn_bias, help="all | motors | none")
+    ap.add_argument("--persist-episodes", type=int, default=0, help="episodes a net lives (keeps wiring and learned weights)")
     ap.add_argument("--path-features", action="store_true", help="observe hops from sensors / to motors")
     ap.add_argument("--learn-l1", type=float, default=e.learn_l1)
     ap.add_argument("--feature-every", type=int, default=e.feature_every, help="refresh observation features every k steps")
     ap.add_argument("--ticks", type=int, default=e.ticks, help="network updates per world step")
+    ap.add_argument("--world", default=e.world, help="patch | multi (phase 3)")
+    ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
+    ap.add_argument("--n-patches", type=int, default=e.n_patches)
+    ap.add_argument("--n-odors", type=int, default=e.n_odors)
+    ap.add_argument("--cue-dims", type=int, default=e.cue_dims)
+    ap.add_argument("--odor-ring", type=int, default=e.odor_ring)
+    ap.add_argument("--teacher-hidden", type=int, default=e.teacher_hidden)
+    ap.add_argument("--patch-sigma", type=float, default=e.patch_sigma)
+    ap.add_argument("--patch-speed", type=float, default=e.patch_speed)
     ap.add_argument("--avoid", action="store_true", help="approach-or-avoid world (one patch, a food/poison cue)")
     ap.add_argument("--learn-norm", default=e.learn_norm, help="weight | network | mixed")
     ap.add_argument("--learn-full-gradient", action="store_true", help="gradient through the closed loop (no body cut)")
@@ -87,11 +97,17 @@ def parse() -> ScaleConfig:
     e.growth_steps, e.w_max, e.wire_cost = a.growth_steps, a.w_max, a.wire_cost
     e.credit, e.market_pass, e.fee_mode, e.price_max = a.credit, a.market_pass, a.fee_mode, a.price_max
     e.actors_per_step = a.actors_per_step
+    e.persist_episodes = a.persist_episodes
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
     e.avoid = a.avoid
+    e.world, e.turn = a.world, not a.no_turn
+    e.n_patches, e.n_odors, e.cue_dims, e.odor_ring = a.n_patches, a.n_odors, a.cue_dims, a.odor_ring
+    e.teacher_hidden, e.patch_sigma, e.patch_speed = a.teacher_hidden, a.patch_sigma, a.patch_speed
+    if e.world == "multi":                                                 # the sensor count follows the world
+        e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
     e.ticks = a.ticks
     e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1

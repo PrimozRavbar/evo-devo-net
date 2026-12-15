@@ -574,3 +574,56 @@ iteration on 4 CPU threads).
     axons (0.25), but here all of it comes through the grown hidden net.
     So depth failed earlier for two reasons unrelated to the agents: each hidden hop cost a world step of delay
     (`ticks`), and the sensor signal (contrast gain 1) was too weak to pass through gated hidden units.
+
+# Phase 3: a world where bigger grown nets pay (`world="multi"`, `evo_devo_net/scale/world.py`)
+
+Goal: a world that rewards more computation without a low ceiling, so the size of the grown net can emerge;
+nothing forces its size or structure (the no-direct body plan stays). The body does not turn (`turn=False`):
+sensors and moves keep fixed directions, so a command that arrives a step late is never rotated (phase 2's
+`ticks` patch is not used).
+
+World: several drifting Gaussian patches (σ 0.15, speed 0.01 per step), each with an odor feature vector
+(4 channels) that mixes at the sensors; a fixed random teacher MLP of odor and a 2-bit context cue sets each
+patch's worth (food or poison). Score: the value gained over standing still. Sensors: for 8 ring directions
+and each channel, divisively normalized contrast; per-channel log level; cue (38 sensors).
+
+## Findings
+1. **The plain teacher was too easy.** A dense linear policy (sensors → 9 move logits) trained 1,500 Adam
+   steps scored 0.43 against 0.50 for an oracle that follows the true value gradient: worth was mostly a
+   linear function of the odors, so value was a weighted sum of odor channels. **Cue-odd worth**
+   (`worth_odd`, flipping the cue flips every worth) still left a shortcut (linear 0.48): within a cue state
+   most patches were one sign, so the cue alone chose climb vs stay. **Centring worth within each cue
+   state** (about 50% food under every cue) removed it: linear 0.026.
+2. **Size pays when learning is good.** Supervised imitation of the oracle's best move (of 8) from the
+   sensors, then a rollout of the imitating policy:
+
+   | hidden units | 0 | 16 | 64 | 256 | 1,024 |
+   |---|---|---|---|---|---|
+   | oracle-move accuracy (chance 0.125) | 0.336 | 0.347 | 0.449 | 0.479 | 0.517 |
+   | rollout score (oracle about 0.5) | −0.002 | 0.002 | 0.107 | 0.159 | 0.183 |
+
+   No plateau up to 1,024 units.
+3. **The learner is the bottleneck.** The same MLPs trained by RL on the per-step food gradient (1,000
+   steps, 64 trials): linear 0.026, 16 → 0.047, 64 → 0.064, 256 → 0.064, 1,024 → 0.057; 5,000 steps:
+   64 → 0.103, 256 → 0.105. Far from any patch the value barely changes, so the per-step reward carries
+   almost no gradient. Earlier (plain teacher), the env's lifetime learning improved steadily with the
+   number of learning trials (16 → 128: 0.21 → 0.34 at 64 hidden), so signal per learning step matters.
+4. **The learning budget, not the learning signal, sets the limit.** Normalizing each step's learning signal
+   by the local value gradient did not help (64 hidden: 0.049 vs 0.064). The env's lifetime learning on
+   random layered nets (sparse or dense first layer, with or without the hop delay, small or large initial
+   weights) learned nothing in the full world even with 400 steps (−0.02 to 0.01). An easier setting that
+   keeps the cue-odd structure (1 cue bit, teacher 4) is learnable and still rewards size: dense MLP, RL,
+   1,000 updates: linear 0.066, 16 → 0.145, 64 → 0.185, 256 → 0.231. The same MLPs with 80 updates: 0.005
+   at every size; the env's lifetime learning with 80 steps: 0.03–0.04 at every size. A fresh net per
+   episode with 40–80 learning steps cannot use a bigger net in any world rich enough to reward one: that
+   takes on the order of 1,000 updates.
+5. **Correction: these findings measure the external learner, not the agents.** The "lifetime learning"
+   (per-weight Adam through the differentiable world, added in phase 2) tunes the grown net from outside.
+   That runs against the project's point: agents must do the learning themselves. Findings 3–4, and every
+   phase 2 score since that learner was added (nd8 included), measure nets tuned by it, not what agents built
+   and learned. In the staged runs agents also got food only at the episode's end (`--eval-every 16`).
+   Persistent nets with the external learner (25 episodes × 40 steps, easier world): flat at every size with
+   lr 0.1; 64 hidden reached 0.058 with lr 0.01 (stopped there). The external learner is dropped. Next
+   (new branch): agents receive the reward while the net grows and acts, and adapt it themselves within a
+   trajectory; candidate world: Gymnasium MuJoCo HalfCheetah, motors paid by the correlation of their
+   torque with reward.

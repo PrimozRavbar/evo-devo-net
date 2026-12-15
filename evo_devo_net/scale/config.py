@@ -12,6 +12,21 @@ class ScaleEnvConfig:
     sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
     ticks: int = 1               # network updates per world step (sensors held): a path of h hops reaches the
                                  # motors within the step if h <= ticks, else a step later (the body has turned)
+    world: str = "patch"         # "patch" (one or two patches, as above) or "multi": the phase 3 world (world.py):
+                                 # moving patches with mixed odors, worth set by a nonlinear teacher of odor and cue
+    turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
+                                 # a fixed heading, so a late command never arrives rotated
+    n_patches: int = 4           # multi world
+    n_odors: int = 4
+    cue_dims: int = 2
+    odor_ring: int = 8           # ring positions per odor channel; n_sensors = odor_ring * n_odors + n_odors + cue_dims
+    teacher_hidden: int = 16     # size of the random teacher that sets worth: the knob for how rich the world is
+    teacher_seed: int = 0
+    worth_gain: float = 2.0
+    worth_odd: bool = True       # flipping the cue flips the worth (else the worth is mostly a linear odor readout)
+    patch_sigma: float = 0.15
+    patch_speed: float = 0.01    # patch drift per step (the body moves step_size)
+    odor_eps: float = 1e-3       # divisive normalization floor: far from every patch the contrast fades
     avoid: bool = False          # one patch and a cue: +1 it is food (approach), -1 poison (flee); value = cue *
                                  # concentration. Sensors: ring (S - 1), cue. Turning the odor gradient by the cue
                                  # is multiplicative: no sensor -> motor weights can do it, hidden units can
@@ -91,6 +106,7 @@ class ScaleEnvConfig:
     learn_cut_body: bool = True           # gradient credits each step's food gain to that step's votes only
     allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");
                                  # the sender may not reconnect to it for the rest of the episode
+    persist_episodes: int = 0    # a net lives this many episodes (keeps wiring and learned weights); 0: fresh every episode
     path_features: bool = False  # observe hops from the nearest sensor and to the nearest motor (own and candidate)
     grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0
