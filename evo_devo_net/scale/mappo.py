@@ -184,6 +184,8 @@ class ScaleMAPPO:
             "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
             "cuts": env.blocked.float().sum((1, 2)).mean().item(),
             "awake": self._n_awake / T if env.cfg.wake_bg > 0 else 1.0,
+            "alive": env.alive.float().mean().item() if hasattr(env, "alive") else 1.0,
+            "births": getattr(env, "births", 0), "deaths": getattr(env, "deaths", 0),
             "ops": (ops / ops.sum()).tolist(),
         }
         return batch, stats

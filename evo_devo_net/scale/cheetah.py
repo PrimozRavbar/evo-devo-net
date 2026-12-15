@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv
+from .env import OP_SET_W, OP_NOOP, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv
 
 FRAME_SKIP = 5
 CTRL_COST = 0.1
@@ -85,8 +85,8 @@ class CheetahEnv(ScaleEnv):
         port[: S + M] = _ports(device)
         self.port = port
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
-        self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 1   # + what the axon earned
+        self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 1                 # + savings
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 2   # + what the axon earned, target alive
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
         self.glob_dim = GLOB_DIM
         # bodies
@@ -179,6 +179,17 @@ class CheetahEnv(ScaleEnv):
         self.earn_avg = torch.zeros(B, N, self.K, device=dev)              # per axon: their slow average (observed)
         self.paid_in = torch.zeros(B, device=dev)                          # bookkeeping: all motor earnings
         self.kept_total = torch.zeros(B, device=dev)                       # bookkeeping: all income kept
+        # life: hidden agents live on savings; a fraction start dormant (a pool of free places for births)
+        cfg = self.cfg
+        self.alive = torch.ones(B, N, dtype=torch.bool, device=dev)
+        self.bank = torch.zeros(B, N, device=dev)
+        self.births = self.deaths = 0
+        if cfg.upkeep > 0:
+            hid = torch.zeros(N, dtype=torch.bool, device=dev)
+            hid[self.S + self.M:] = True
+            dormant = hid & (torch.rand(B, N, generator=self.gen, device=dev) >= cfg.alive_frac)
+            self._kill(dormant)
+            self.bank = torch.where(self.alive & hid, cfg.bank_init, 0.0)
 
     def _evaluate(self, final: bool = False, rewards: bool = True):
         """Run the next segment of the body on the current net, paying agents as it runs; set G,
@@ -259,9 +270,14 @@ class CheetahEnv(ScaleEnv):
         else:
             self.earn_avg = self.earn_avg + cfg.earn_rate * (self.axon_earn - self.earn_avg)
         self.cost = self.own_cost()
+        if cfg.upkeep > 0:                                                 # living costs: every hidden agent alive pays
+            self.cost = self.cost + cfg.upkeep * (self.alive & self.hidden)
         self.G = self.score - self.cost.sum(-1)
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
         self.phi_own = self.phi_own + self.credit - self.cost
+        if cfg.upkeep > 0 and rewards:
+            self.bank = torch.where(self.alive & self.hidden, self.bank + self.seg * (self.credit - self.cost), 0.0)
+            self._life()
         if self.ep_n == 0:
             self._first_G = self.G                                         # the segment before the first growth step
         self.ep_sum, self.ep_ret, self.ep_n = self.ep_sum + self.G, self.ep_ret + r.sum(0), self.ep_n + 1
@@ -275,11 +291,108 @@ class CheetahEnv(ScaleEnv):
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
         self.gW = self.gb = None
 
+    # ------------------------------------------------------------------ life
+    @property
+    def hidden(self):
+        h = torch.zeros(self.N, dtype=torch.bool, device=self.device)
+        h[self.S + self.M:] = True
+        return h
+
+    def _kill(self, dead):
+        """dead (B,N): these agents die; their axons, in and out, go with them."""
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
+        self.alive = self.alive & ~dead
+        keep = self.alive[..., None] & self.alive[bidx, self.nbr]
+        self.E = self.E & keep
+        self.W = self.W * self.E
+        self.blocked = self.blocked & ~dead[..., None]
+        self.bias = torch.where(dead, 0.0, self.bias)
+        self.x = torch.where(dead, 0.0, self.x)
+        self.trace = self.trace * self.E.reshape(-1)
+        self.earn_avg = self.earn_avg * self.E
+        self.bank = torch.where(dead, 0.0, self.bank)
+
+    def _life(self):
+        """Death when broke; division when rich. A rich agent divides into a dormant place next to it:
+        the child gets half the savings, the parent's bias, weaker copies of the parent's axons to the
+        targets it can reach, and an axon from the parent. All local."""
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        dead = self.alive & self.hidden & (self.bank < 0)
+        if dead.any():
+            self.deaths += int(dead.sum())
+            self._kill(dead)
+        rich = self.alive & self.hidden & (self.bank > cfg.div_bank)
+        if not rich.any():
+            return
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        near = torch.zeros(K, dtype=torch.bool, device=dev)
+        near[1:cfg.k_near] = True                                          # neighbours (slot 0 is self)
+        free = ~self.alive[bidx, self.nbr] & self.hidden[self.nbr] & near
+        free = free & rich[..., None]
+        pick = (torch.rand(B, N, K, generator=self.gen, device=dev) * free).argmax(-1)
+        has = free.gather(-1, pick[..., None]).squeeze(-1)
+        b, p = has.nonzero(as_tuple=True)
+        if len(p) == 0:
+            return
+        c = self.nbr[b, p, pick[b, p]]
+        # one parent per free place: the first claim wins
+        key = b * N + c
+        order = torch.randperm(len(key), generator=self.gen, device=dev)
+        b, p, c, key, pk = b[order], p[order], c[order], key[order], pick[b, p][order]
+        first = torch.full((B * N,), len(key), device=dev).scatter_reduce(0, key, torch.arange(len(key), device=dev), "amin")
+        win = first[key] == torch.arange(len(key), device=dev)
+        b, p, c, pk = b[win], p[win], c[win], pk[win]
+        self.births += len(c)
+        self.alive[b, c] = True
+        half = self.bank[b, p] / 2
+        self.bank[b, p], self.bank[b, c] = half, half
+        self.bias[b, c] = self.bias[b, p]
+        self.blocked[b, c] = False
+        # the child's axons: half-strength copies of the parent's, where the child can reach the target
+        match = (self.nbr[b, c][:, :, None] == self.nbr[b, p][:, None, :]) & self.E[b, p][:, None, :]   # (n,K,K)
+        has_m = match.any(-1) & self.alive[b[:, None], self.nbr[b, c]]
+        src_k = match.float().argmax(-1)
+        Wc = 0.5 * self.W[b, p].gather(-1, src_k)
+        Wc[:, 0] = 0.0                                                     # no self-loop copies
+        has_m[:, 0] = False
+        Ec = has_m[:, :] & self.target_ok[b, c]
+        Ec = Ec & (torch.cumsum(Ec.long(), -1) <= cfg.max_out)
+        self.E[b, c], self.W[b, c] = Ec, Wc * Ec
+        # the parent -> child axon (if the parent has room)
+        outdeg = self.E[b, p].sum(-1)
+        ok = outdeg < cfg.max_out
+        self.E[b[ok], p[ok], pk[ok]] = True
+        self.W[b[ok], p[ok], pk[ok]] = cfg.init_w * torch.randn(int(ok.sum()), generator=self.gen, device=dev).abs()
+        # targets over max_in: drop the newest (the child's) axons there
+        _, indeg = self.degrees()
+        over = (indeg > cfg.max_in)[bidx, self.nbr]
+        newc = torch.zeros_like(self.E)
+        newc[b, c] = True
+        self.E = self.E & ~(over & newc)
+        self.W = self.W * self.E
+
+    def masks(self):
+        op_mask, set_mask, prune_mask, cut_mask = super().masks()
+        if getattr(self, "alive", None) is not None and self.cfg.upkeep > 0:
+            bidx = torch.arange(self.B, device=self.device)[:, None, None]
+            set_mask = set_mask & self.alive[bidx, self.nbr] & self.alive[..., None]
+            op_mask = op_mask & self.alive[..., None]
+            op_mask[..., OP_SET_W] &= set_mask.any(-1)
+            op_mask[..., OP_NOOP] = True
+        return op_mask, set_mask, prune_mask, cut_mask
+
     def observe(self) -> dict:
         obs = super().observe()
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
         e = self.earn_avg                                                  # what each own axon earned (slow average), scaled per env
         e = e / (e.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
-        obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None]], -1)
+        sav = torch.tanh(self.bank / self.cfg.div_bank) if self.cfg.upkeep > 0 else torch.zeros_like(self.bank)
+        obs["own"] = torch.cat([obs["own"], sav[..., None]], -1)
+        obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
+        obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
+        if "awake" in obs and self.cfg.upkeep > 0:
+            obs["awake"] = obs["awake"] & self.alive
+            self.awake = obs["awake"]
         return obs
 
     def step(self, op, target, value):

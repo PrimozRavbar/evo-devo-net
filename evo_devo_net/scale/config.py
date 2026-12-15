@@ -25,6 +25,10 @@ class ScaleEnvConfig:
     continuous: bool = False     # cheetah: the net lives persist_episodes chunks of growth steps without stopping;
                                  # the body restarts every body_steps control steps; MAPPO bootstraps each chunk's end
     body_steps: int = 1000
+    upkeep: float = 0.0          # cheetah, >0: life. Hidden agents pay this per control step from savings; broke -> death;
+    alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
+    bank_init: float = 0.01
+    div_bank: float = 0.02
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated

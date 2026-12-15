@@ -330,3 +330,22 @@ def test_cheetah_continuous_life():
     assert torch.equal(env.x, x) and torch.equal(env.E, E) and env.age == 1
     env.reset(); assert env.age == 2 and not env.life_goes_on()
     env.reset(); assert env.age == 0                                       # a new life
+
+
+def test_cheetah_life_death_and_division():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    cfg = ScaleEnvConfig(n_agents=96, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
+                         growth_steps=6, seg_steps=10, init_out=4, no_direct=True,
+                         upkeep=1e-4, alive_frac=0.5, bank_init=0.0005, div_bank=0.001, growth_factor=0.05)
+    env = CheetahEnv(cfg, 2, torch.device("cpu"))
+    obs = env.reset()
+    hid = env.hidden
+    assert 0 < env.alive[:, hid].float().mean() < 1
+    bidx = torch.arange(2)[:, None, None]
+    n = torch.zeros(2, 96, dtype=torch.long)
+    for _ in range(env.T):
+        dead = ~env.alive
+        assert not env.E[dead].any() and not (env.E & ~env.alive[bidx, env.nbr]).any()   # the dead have no axons
+        assert not obs["set_mask"][dead].any()
+        obs, *_ = env.step(n + 3, n, torch.zeros(2, 96))
+    assert env.deaths > 0 and env.births > 0
