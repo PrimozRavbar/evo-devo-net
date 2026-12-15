@@ -780,3 +780,8 @@ per step cost O(axons).
   2048 dip at chunk 180 was transient: +156 / +170 (0.52-0.56 m/s) at chunks 210-240. **4096 (1 net):
   +109 at chunk 60, +171 at 80, ~0.56 m/s** (~9 s per 1000 control steps on one core). Slow-normalized
   steps (2048): +152 at chunk 80; rate 0.003: slower (~0.3 m/s). Bigger nets learn faster.
+* **Container restart cut these runs short.** 4096 (1 net): **+204, 0.61 m/s at chunk 160** (best so far).
+  2048 slow-norm: +155 at 180, then ~0 (torques up to 0.9). 8192: unstable early (-766 at chunk 15, -247 at 45).
+* **Plasticity + life** (1024 agents, money = growth only, upkeep 3e-4, savings 0.3 at birth, divide at
+  0.6, half the places alive at start): heavy turnover (~30 births/deaths per net per 1000 steps), about half
+  the places alive; return +117, 0.58 m/s at chunk 195 vs 0.37 m/s for 1024 without life at chunk 280.
