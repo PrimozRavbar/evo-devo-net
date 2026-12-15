@@ -764,3 +764,7 @@ per step cost O(axons).
   they rely on their own noise. Returns are reported with noise on (as for PPO's sampled actions).
 * **Rule tuning** (scripted, 8 nets): TD horizon 0.98 or traces 0.98 each help (~0.23-0.27 m/s at chunk 70
   vs ~0.19); weight decay 0.002 per segment hurts.
+* **Long runs per net** (scripted eta +1, 2 nets each, 16 axons, rate 0.006, hidden noise 0.3; `r10`):
+  TD horizon 0.99 + traces 0.98: velocity 0.40 (150k steps) -> 0.46 m/s, return up to +109 (225k);
+  TD 0.98 + traces 0.98: 0.48 m/s, return +106 at 300k. For comparison PPO (backprop) on the same
+  hypernet: -157 (0.03 m/s) at 320k, +300 (0.49 m/s) at 1M, +1081 at 2.4M. Still rising.
