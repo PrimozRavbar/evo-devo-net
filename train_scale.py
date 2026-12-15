@@ -64,6 +64,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--cand-hidden", type=int, default=cfg.model.cand_hidden, help="policy candidate encoder width")
     ap.add_argument("--wake-bg", type=float, default=e.wake_bg, help=">0: event-driven decisions (random wake rate)")
     ap.add_argument("--wake-z", type=float, default=e.wake_z)
+    ap.add_argument("--earn-rate", type=float, default=e.earn_rate, help="cheetah: per-synapse earnings average rate")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
     ap.add_argument("--n-patches", type=int, default=e.n_patches)
@@ -117,7 +118,7 @@ def parse() -> ScaleConfig:
     if e.world == "multi":                                                 # the sensor count follows the world
         e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
     cfg.model.enc_hidden, cfg.model.cand_hidden = a.enc_hidden, a.cand_hidden
-    e.wake_bg, e.wake_z = a.wake_bg, a.wake_z
+    e.wake_bg, e.wake_z, e.earn_rate = a.wake_bg, a.wake_z, a.earn_rate
     e.seg_steps, e.motor_noise, e.w_delta = a.seg_steps, a.motor_noise, a.w_delta
     e.ticks = a.ticks
     e.feature_every = a.feature_every

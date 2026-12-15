@@ -157,6 +157,7 @@ class CheetahEnv(ScaleEnv):
         self.r_base = None                                                 # per env: running reward
         self.inbox = torch.zeros(B * N, device=dev)                        # payments arriving next step
         self.axon_earn = torch.zeros(B, N, self.K, device=dev)             # per axon: payments received last segment
+        self.earn_avg = torch.zeros(B, N, self.K, device=dev)              # per axon: their slow average (observed)
         self.paid_in = torch.zeros(B, device=dev)                          # bookkeeping: all motor earnings
         self.kept_total = torch.zeros(B, device=dev)                       # bookkeeping: all income kept
 
@@ -227,6 +228,10 @@ class CheetahEnv(ScaleEnv):
         self.u_rms = u.pow(2).mean((0, 2)).sqrt()
         self.credit = kept.reshape(B, N) / self.seg                        # income kept, per step
         self.axon_earn = earn.reshape(B, N, self.K) / self.seg
+        if self.t == 0 and self.age == 0:                                  # each synapse keeps a slow average of its earnings
+            self.earn_avg = self.axon_earn.clone()
+        else:
+            self.earn_avg = self.earn_avg + cfg.earn_rate * (self.axon_earn - self.earn_avg)
         self.cost = self.own_cost()
         self.G = self.score - self.cost.sum(-1)
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
@@ -242,7 +247,7 @@ class CheetahEnv(ScaleEnv):
 
     def observe(self) -> dict:
         obs = super().observe()
-        e = self.axon_earn                                                 # what each own axon earned, scaled per env
+        e = self.earn_avg                                                  # what each own axon earned (slow average), scaled per env
         e = e / (e.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
         obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None]], -1)
         return obs

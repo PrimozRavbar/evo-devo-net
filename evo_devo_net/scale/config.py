@@ -18,6 +18,7 @@ class ScaleEnvConfig:
     base_rate: float = 0.1       # cheetah: dopamine = reward - its running average (this rate per control step)
     mean_rate: float = 0.01      # cheetah: rate of each neuron's running mean activity
     trace_decay: float = 0.9     # cheetah: decay per control step of each axon's Hebbian trace
+    earn_rate: float = 0.05      # cheetah: each synapse's running average of its earnings (per segment; observed)
     hebb_pass: float = 0.8       # cheetah: share of its income a neuron passes to its suppliers
     pay_gamma: float = 0.8       # cheetah: decay per control step of a motor's torque-deviation trace
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
