@@ -144,6 +144,7 @@ class ScaleMAPPO:
         stats = {
             "G": info["G"].mean().item(), "score": info["score"].mean().item(),
             "ret": info["ret"].mean().item() if "ret" in info else 0.0,
+            "u_rms": info["u_rms"].mean().item() if "u_rms" in info else 0.0,
             "found": info["found"].mean().item(), "cost": info["cost"].mean().item(),
             "axons": outdeg.float().mean().item(),
             "active": (outdeg > 0).float().mean().item(),

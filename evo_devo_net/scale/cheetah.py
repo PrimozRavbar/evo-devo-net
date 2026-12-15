@@ -12,8 +12,9 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
 * **Rewards are flows.** G of a segment is its mean reward per step minus the axon costs; agent i gets
   its market income of the segment minus its costs. (phi_G and phi_own accumulate, so the base
   class's potential differences are exactly these flows.)
-* **Market.** Each step, motor m is paid r_mean / M plus (u_m - mean u_m) * (r - r_mean): its share of
-  the segment's mean reward plus the covariance of its torque with the reward. Every neuron passes
+* **Market.** Each step, motor m is paid r_mean / M plus (u_m - mean u_m) * (R - mean R), R the discounted
+  reward of the next few steps (pay_gamma): its share of the reward plus the covariance of its torque
+  with the reward that follows. Every neuron passes
   market_pass of its income to its suppliers one step back, as in the foraging worlds.
 * **Lifetime.** The net lives persist_episodes episodes (1000 control steps each); between them only
   the body is reset. No external learner: the weights change only by the agents' actions.
@@ -153,7 +154,10 @@ class CheetahEnv(ScaleEnv):
             xh = torch.cat([s, x[:, S:]], -1)
             msg = xh.reshape(-1)[self.src] * wf
             pre = torch.zeros(B * N, device=self.device).index_add(0, self.dst, msg) + bf
-            x = torch.cat([s, torch.tanh(pre).reshape(B, N)[:, S:]], -1)
+            drive = pre.reshape(B, N).clone()
+            if cfg.motor_noise > 0:                                        # noisy motors: the body explores
+                drive[:, self.out_slice] += cfg.motor_noise * torch.randn(B, self.M, generator=self.gen, device=self.device)
+            x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
             u = x[:, self.out_slice]
             r = self._act(u)
             xs.append(xh), pres.append(pre.reshape(B, N)), us.append(u), rs.append(r)
@@ -161,6 +165,7 @@ class CheetahEnv(ScaleEnv):
         xh, pre, u, r = torch.stack(xs), torch.stack(pres), torch.stack(us), torch.stack(rs)   # (k,B,...)
         self.score = r.mean(0)
         self.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)            # mean forward velocity
+        self.u_rms = u.pow(2).mean((0, 2)).sqrt()
         self.credit = self.segment_credit(xh, pre, u, r, W, bias)
         self.cost = self.own_cost()
         self.G = self.score - self.cost.sum(-1)
@@ -182,7 +187,12 @@ class CheetahEnv(ScaleEnv):
         cfg, B, N, M = self.cfg, self.B, self.N, self.M
         k = xh.shape[0]
         rm = r.mean(0)
-        pay = rm[None, :, None] / M + (u - u.mean(0)) * (r - rm)[..., None]   # (k,B,M)
+        ret, acc = torch.zeros_like(r), torch.zeros_like(r[0])            # a torque acts on the next few steps
+        for t in reversed(range(k)):
+            acc = r[t] + cfg.pay_gamma * acc
+            ret[t] = acc
+        ret = ret - ret.mean(0)
+        pay = rm[None, :, None] / M + (u - u.mean(0)) * ret[..., None] * (1 - cfg.pay_gamma)   # (k,B,M)
         wf, bf = W.reshape(-1), bias.reshape(-1)
         nz = (W != 0).reshape(-1)
         src, dst, wf = self.src[nz], self.dst[nz], wf[nz]
@@ -213,5 +223,5 @@ class CheetahEnv(ScaleEnv):
         obs, rG, rown, done, info = super().step(op, target, value)
         n = max(self.ep_n, 1)
         info = {"G": self.ep_sum / n, "score": self.ep_ret / (n * self.seg), "found": self.found,
-                "cost": self.cost.sum(-1), "ret": self.ep_ret, "seg_G": self.G}
+                "cost": self.cost.sum(-1), "ret": self.ep_ret, "u_rms": self.u_rms, "seg_G": self.G}
         return obs, rG, rown, done, info

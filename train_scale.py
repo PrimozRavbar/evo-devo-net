@@ -58,6 +58,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--feature-every", type=int, default=e.feature_every, help="refresh observation features every k steps")
     ap.add_argument("--ticks", type=int, default=e.ticks, help="network updates per world step")
     ap.add_argument("--world", default=e.world, help="patch | multi (phase 3) | cheetah (phase 4)")
+    ap.add_argument("--motor-noise", type=float, default=e.motor_noise, help="cheetah: motor noise (exploration)")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
     ap.add_argument("--n-patches", type=int, default=e.n_patches)
@@ -109,7 +110,7 @@ def parse() -> ScaleConfig:
     e.teacher_hidden, e.patch_sigma, e.patch_speed = a.teacher_hidden, a.patch_sigma, a.patch_speed
     if e.world == "multi":                                                 # the sensor count follows the world
         e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
-    e.seg_steps = a.seg_steps
+    e.seg_steps, e.motor_noise = a.seg_steps, a.motor_noise
     e.ticks = a.ticks
     e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1
@@ -181,7 +182,7 @@ def main():
         recent.append(rec["G"])
         del recent[:-20]
         if it % cfg.log_every == 0 or it == 1:
-            print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
+            print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  u {rec['u_rms']:.2f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
                   f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
