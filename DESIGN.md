@@ -708,3 +708,8 @@ per step cost O(axons).
   dormant. Population is set by the economy: roughly growth budget / upkeep.
   First run (upkeep 1e-4): the population settled at about 37% of places with heavy turnover (about 75
   births and deaths per net per 1000 steps); wiring sparse (0.3 axons per agent); return flat.
+* **PPO baseline (backprop; a yardstick only, not the system)** (`baselines/ppo_cheetah.py`, 16 envs,
+  1000-step episodes, 2.4M steps). The hypernet's own network trained end to end (512 neurons, every
+  candidate axon trainable, no direct sensor -> motor, one hop per control step, BPTT over 20 steps;
+  about 16k weights): -200 -> +300 at 1M steps -> **+1081** at 2.4M (1.31 m/s). A 64x64 MLP: +1057 at 1M
+  -> **+1377** at 2.4M. So the hypernet's architecture can run; the agents' runs sit at about -190.
