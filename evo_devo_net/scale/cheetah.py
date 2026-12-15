@@ -227,6 +227,7 @@ class CheetahEnv(ScaleEnv):
         xa_l, us, rs = [], [], []
         kept = torch.zeros(B * N, device=self.device)
         kept_d = torch.zeros(B * N, device=self.device)
+        kept_g = torch.zeros(B * N, device=self.device)
         earn = torch.zeros_like(self.trace)
         earn_d = torch.zeros_like(self.trace)
         own_d = torch.zeros(B * N, device=self.device)
@@ -277,6 +278,7 @@ class CheetahEnv(ScaleEnv):
             income = income + od_step                                      # each noisy neuron: dopamine x own noise trace
             gincome = self.ginbox.clone()                                  # growth factor channel: unsigned
             gincome.view(B, N)[:, self.out_slice] += cfg.growth_factor
+            kept_g = kept_g + (1 - cfg.hebb_pass) * gincome                # the growth channel's share
             self.paid_in = self.paid_in + cfg.growth_factor * M
             denom = torch.zeros(B * N, device=self.device).index_add(0, dst, self.trace.abs()) + 1e-6
             pay = cfg.hebb_pass * income[dst] * self.trace / denom[dst]   # signed, per axon (to its source)
@@ -305,6 +307,8 @@ class CheetahEnv(ScaleEnv):
         self.u_rms = u.pow(2).mean((0, 2)).sqrt()
         self.credit = kept.reshape(B, N) / self.seg                        # income kept, per step
         self.credit_dop = kept_d.reshape(B, N) / self.seg                  # ... of it, from dopamine
+        if cfg.money == "growth":                                          # money (the agents' own reward) is the growth
+            self.credit = kept_g.reshape(B, N) / self.seg                  # factor only; dopamine flows as a learning signal
         self.axon_earn = earn.reshape(B, N, self.K) / self.seg
         if self.t == 0 and self.age == 0:                                  # each synapse keeps a slow average of its earnings
             self.earn_avg = self.axon_earn.clone()

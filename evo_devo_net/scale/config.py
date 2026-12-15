@@ -37,6 +37,8 @@ class ScaleEnvConfig:
     td_gamma: float = 0.95       # "td": dopamine = r + td_gamma V(s') - V(s)
     plast_mode: str = "div"      # "div": earnings / w (dopamine x pre: node perturbation); "sign": sign(w) x earnings
     plast_wmin: float = 0.05
+    money: str = "all"           # cheetah: an agent's money (own reward): all kept income, or only the growth factor
+                                 # ("growth"; dopamine x noise then flows only as a learning signal for plasticity)
     life_currency: str = "all"   # savings from: all income ("all") or only the dopamine channel ("dop")
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
