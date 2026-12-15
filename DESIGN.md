@@ -298,3 +298,279 @@ tests/test_env.py        environment and model checks
    local food concentration. The outputs are 8 movement directions plus "stay". The task reward
    is food eaten over an episode. This replaces fixed Boolean functions with a closed loop,
    which makes the recurrent (cyclic) structure useful.
+
+---
+
+# Phase 2: many hyper-neurons (`evo_devo_net/scale/`, `train_scale.py`)
+
+Goal: a high N with one shared actor-critic. Agents stay selfish; the ultimate objective is food.
+Phase 1 cost grew as O(N³) (difference rewards = N+1 reruns of an N×N network, ×40 with lifetime
+learning; N² candidates per step). Measured per growth episode: 19.5 s at N = 128 for one exact-D
+evaluation with learning. Phase 2 removes every O(N²) and O(N³) part.
+
+## P2.1 What changed
+
+| | Phase 1 | Phase 2 |
+|---|---|---|
+| partners an agent may choose | all N | K = k_near nearest (self included) + k_far random, re-drawn per episode |
+| connections per agent | 4 out / 4 in | **16 out / 16 in** |
+| network | dense N×N | sparse along candidate slots (gather / index_add) |
+| per-agent credit | D_i = G − G(without i): N+1 runs | **market** (one backward sweep along the axons) |
+| connection terms | wiring cost \|w\|·distance | **axon fee** per outgoing axon, paid to the target (transfer) or lost (sink); optional length cost |
+| lifetime learning | yes, every step | **once per episode**, at the final growth step (P2.4) |
+| body | 5-sensor patch (optionally phasic) | **ring of 8 level sensors fixed to the body**, radius 0.02; 9 ego moves |
+| observations | N² gradient and correlation features | K candidates per agent: geometry, roles, body meaning ("port"), degrees, activity, credit, correlation, dG/dw |
+| critic | message passing over all nodes | own features + pooled env summary (mean, max) + globals |
+| update | all agents | 64 random agents per env are stored (actions depend only on own observation: unbiased) |
+
+Cost per iteration at N = 512 with 16 envs: about 10 s on 4 CPU threads (phase 1 at N = 16: about 25 s).
+One network evaluation (simulation + gradients + market): 0.5 s at N = 512, 1.1 s at N = 1024.
+
+## P2.2 Reward
+
+profit_i = market income kept_i − axon_fee·(outgoing axons) + axon_fee·(incoming axons, transfer mode) − length cost_i
+
+r_i = potential-based change of α·G and (1−α)·profit_i over the growth steps, where G = food score − fees
+that leave the system. The two advantages are normalized separately, then mixed with α = 0.5.
+The fee ramps from 0 (iteration 50) to its full value (iteration 150): in phase 1 a connection cost from
+the start made agents prune before they found a working circuit.
+
+**Market.** Each world step, every motor is paid step·p_o·(food gradient · its direction) (its vote's share
+of the food gain), weighted by the number of later steps that profit from the move. Every neuron passes
+market_pass = 0.8 of its income to its suppliers, split by |input| share, one network step back in time
+(the network runs one step per world step, so payments travel back through time and around loops).
+Sensors keep all they receive. The sum of all credit equals the sum paid to the motors.
+
+## P2.3 Findings
+
+1. **The level-sensor ring is easy for a hand-built circuit.** Tropotaxis (left − right → forward-left,
+   right − left → forward-right, back − front → left, forward drive):
+
+   | sensor radius | score (w ≤ 10) | found | score (w = 40) | found |
+   |---|---|---|---|---|
+   | 0.01 | 0.27 | 9% | 0.42 | 29% |
+   | 0.02 | 0.35 | 26% | 0.48 | 74% |
+   | 0.05 | 0.44 | 43% | 0.51 | 100% |
+
+   Straight ahead scores −0.07. (Phase 1's best forager: 0.20.)
+2. **Cheap credit rules disagree with exact ablation on this circuit** (exact D used here only as an offline
+   yardstick, never in training):
+
+   | agent | exact D | first-order (dG/dgate) | market, signed shares | market, \|input\| shares |
+   |---|---|---|---|---|
+   | left sensor | +0.35 | +2.54 | +0.03 | +0.04 |
+   | right sensor | +0.34 | −2.48 | −0.03 | +0.04 |
+   | forward motor | +0.12 | +0.04 | +0.34 | +0.34 |
+   | forward-left motor | +0.24 | +0.05 | +0.09 | +0.02 |
+
+   - Left and right sensors push in opposite directions (the circuit compares them), so any gradient or
+     signed-share rule credits them with opposite signs, even though removing either breaks the circuit.
+     |input| shares fix the signs.
+   - The forward motor keeps most of the market income: it earns because the animal faces the food,
+     and the heading is body state that no neuron owns, so the market cannot pay the steering that set it.
+     Two motor-pay variants (counterfactual vote removal; paying for the heading's alignment) made it
+     worse: removing the dominant vote for one step leaves a few small votes pointing anywhere.
+   - Decision: no D in training at all (too costly); market with |input| shares plus axon fees, with the
+     shared G term carrying cooperation.
+3. **Nothing learned the ring forager without D and without lifetime learning** (N = 32 unless noted; 400
+   iterations; G stays at 0 ± 0.01, found ≈ chance):
+
+   | variant | what happened |
+   |---|---|
+   | market + fee, strips, N = 512 | no income reached anyone; once the fee arrived agents pruned everything (0.1 axons/agent) |
+   | market, N = 32, with / without fee | flat; with the fee, axons collapse |
+   | motors vote with their drive (`motor_readout="linear"`) | makes a one-rule circuit possible: every sensor → the motor pointing the same way, w = 3, scores 0.16 (a single matched pair 0.13; the best single axon only 0.02). Training still flat |
+   | fixed reward trials per episode, shared by all envs | removes evaluation noise from the rewards; still flat |
+   | quiet start (zero-mean, small weights) | random motor biases of ±4 had fixed the vote: adding the correct axons gained +0.001 ± 0.003; at 1/10 of the random scale +0.033 ± 0.011. Training still flat |
+   | α = 1 (shared food score only), 2 seeds | flat |
+   | first-order "price" of an edit (dG/dw × Δw) | predictions off by >10× through the 30-step closed loop; dropped |
+   | sequential actors: 1 or 4 agents edit per step, each paid ΔG (exact per-edit credit, no extra cost) | flat at iteration 200 |
+
+   - **The market rewards parasites.** With |input| shares, any agent that feeds a paid neuron takes a cut, so
+     agents wired into the motors (89 axons into 9 motors after 400 iterations, from 20) and drowned the
+     sensors. A possible fix is that buyers choose their suppliers (receivers may drop incoming axons).
+   - **The pipeline itself learns:** with a stand-in reward (+1 per matched sensor → motor axon), matched
+     axons went from 0.6 to 5 per env in 40 iterations.
+   - **Conclusion:** the hard part is the search, not the credit or N. A policy that edits one axon at a time,
+     judged only by 30 steps of closed-loop behaviour, must find circuits where several axons are right
+     together; lifetime learning bridged this in phase 1.
+
+## P2.4 Option 1: structure by selfish agents, weights by lifetime learning
+
+The agents still grow the network selfishly (market income + axon fees, potential-based rewards). Three changes:
+
+1. **Lifetime learning once per episode.** At the final growth step the grown network learns
+   (`learn_steps` = 20 Adam steps, lr 0.1 decaying to 0, `learn_trials` = 32 fresh experience trials per
+   step). It learns only on existing axons and non-sensor biases and never adds or removes an axon (a Baldwin
+   effect: the agents are paid for structure that learns well). The learned network is then scored on the
+   episode's fixed reward trials. Cost: one learning run per episode instead of phase 1's run per step and
+   per agent. **The gradient is cut at the body** (`learn_cut_body`): position and heading are detached
+   each world step, so each step's food gain is credited to that step's votes only.
+2. **Learned α (selfishness).** Each env draws α = sigmoid(z), z ~ N(μ, σ). The policy sees α as an input,
+   and the advantage mix uses that env's α. An outer learner updates μ and log σ by REINFORCE on the envs'
+   final G (food), with G normalized across envs. It is never driven by the agents' own rewards.
+3. **Buyers choose their suppliers.** New op `cut` (5 ops: set weight, set bias, prune, no-op, cut). A
+   receiver may drop an incoming axon; that sender's slot to it stays blocked for the rest of the episode.
+   Each candidate's features now include its incoming weight w_ji and the blocked flag. Aim: stop parasites
+   that wire into paid neurons only to take a share of their income.
+
+Training run: N = 512, center placement, 16 envs, fee ramp 50 → 150, 300 iterations (about 23 s per
+iteration on 4 CPU threads).
+
+### Findings
+
+4. **Option 1 with plain gradient learning collapsed** (N = 512, 160 iterations; first version: plain
+   steps, lr 0.5, 8 trials, keep-best). Of about 540 axons per env, 522 ran hidden → hidden; sensors sent
+   about 10 and the motors received about 11. Learning lowered the reward-trial score (0.019 → 0.007: keep-best
+   on 8 noisy trials picks noise). Once the fee arrived the network emptied (0.17 axons per agent at
+   iteration 160, G ≈ 0). The cut removed the parasites (hidden → motor 9.5 → 2.2) but nothing replaced them.
+5. **Why learning failed, and the fix.** Test bed: all 72 sensor → motor axons, weights ~0.05, held-out
+   score on 64 trials (hand-built matched rule: 0.16).
+
+   | learning | steps | held-out score |
+   |---|---|---|
+   | plain gradient, lr 0.5 (gradients are 50–5,000 through the closed loop: weights hit ±10 at once) | 20–100 | 0.02 |
+   | Adam, lr 0.1, full closed-loop gradient | 30 / 100 | 0.04 / 0.09 |
+   | Adam, lr 0.1, gradient cut at the body | 20 / 30 / 60 | **0.12 / 0.13 / 0.18** |
+
+   With the fix, the learned score rises steadily with the number of random sensor → motor axons:
+   0 → 0.001, 2 → 0.010, 8 → 0.022, 16 → 0.032, 32 → 0.046, 72 → 0.074. So the agents now get a
+   graded signal for structure. Cost: about 51 s per iteration at N = 512 (was 22 s).
+
+6. **Why wiring collapsed at N = 512, and the fixes** (each tested offline, then in training):
+
+   | problem | evidence | fix |
+   |---|---|---|
+   | most agents' moves barely change food; the only reliable signal was the axon cost, and separate normalization of A_G and A_own blew it up to full size whatever the fee | a 10× lower fee still emptied the network | mix the advantages in food units, then normalize once (`joint_norm`); α sets the balance |
+   | the body agents (25 of 512) were rarely in the PPO batch | 64 random stored agents per env | always store the body agents (`store_body`) |
+   | a neuron kept its bias's share of its income, so cutting any supplier paid | motors cut sensor axons | every neuron keeps exactly 1 − market_pass (`market_fixed_keep`) |
+   | the shared sensor level saturates hidden tanh neurons, so hidden paths carry no direction | across-sensor spread 0.03 vs level spread 0.53; 8 hidden relays learn to 0.026 | sensors report level − ring mean (`sensor_contrast`): relays 0.16, direct 0.35 |
+   | per-weight Adam pushed every hidden bias by ~lr per step: every hidden neuron turned on and flooded the motors, so more wiring meant less food after learning | 16 random weak axons/agent: −0.032 after learning | biases are left to the agents (`learn_bias="none"`): +0.069; 16 hidden relays 0.217 > direct 0.182 |
+   | rewards came from the network as wired, before learning, so a new axon looked harmful | — | reward only the learned network, at the end of the episode (`eval_every = growth_steps`) |
+   | the agents' own weight/bias values (median \|w\| 0.6) made the grown recurrent net run hot (28% of hidden units saturated) | stage 1, iteration 50: 1,388 of 1,670 axons per env on sensor → motor paths, 399 hidden agents on them, food −0.004 | scale the values agents set by 0.1 (`value_scale`); lifetime learning grows what helps |
+
+   Result (N = 512, 16 contrast sensors, σ = 0.4, α only, free connections, no cut): continuing the
+   iteration-50 policy with `value_scale` 0.1, G went from about 0.01 to **0.078 at once and 0.144 by
+   iteration 5**, with about 3 axons per agent, most of them on sensor → motor paths through hidden agents,
+   and hidden agents earning the most market income.
+
+   At iteration 50 of that continuation (checkpoint, 4 envs): 1,555 axons per env (3.0 per agent), 1,084 on
+   sensor → motor paths (1,048 touching hidden agents), 332 hidden agents on paths, 24.5 direct sensor → motor
+   axons; weights quiet (median |w| 0.07, no saturated units). Score −0.006 as wired, **0.137 after learning**.
+   Ablations, each re-learned: full net 0.123; the 31 direct sensor → motor axons alone 0.039; everything
+   except them 0.013. The direct axons are a backbone, and the hidden network triples the food on top of it.
+7. **Learning budget, and what the hidden network does.** On a grown net, lifetime learning with 20 steps / 16
+   trials scored 0.106, 40 / 16 0.255, 60 / 32 0.294; the default is now 40 / 16 (about 35 s per iteration at
+   N = 512). Stage 1 continued with 40 steps for 50 iterations: G averaged 0.22–0.25 per 10 iterations (phase 1's
+   best forager: 0.20); axons grew from 3.2 to 5.3 per agent.
+   Final net (4 envs): 2,707 axons per env, 2,656 (98%) on sensor → motor paths, 476 of 487 hidden agents on them,
+   score 0.002 as wired and 0.207 after learning. Ablations with 40 learning steps: full 0.194; the 47 direct
+   sensor → motor axons alone **0.185**; everything except them 0.045. With enough learning the direct axons do
+   almost all the foraging: on one smooth food patch the best controller is a direct sensor → motor map
+   (tropotaxis), so the agents build a complex net that the task does not need. A food world that needs
+   hidden computation (food vs a look-alike poison told apart by a second cue, several patches, moving food)
+   is the next step.
+8. **Food-vs-poison world (`poison=True`), first probe: not yet a test of depth.** Two odor rings (A, B, 8 sensors
+   each) and a cue sensor (+1: A is food); score = food − poison. Learned (40 steps): direct wiring 0.091, 16 hidden
+   relays 0.063, 32 relays 0.006. A hand-built gated circuit (hA_k = tanh(g·A_k + 3·cue − 3), the same for B with
+   −cue, both to the matched motor; the stay motor offset by −w so the gated-off ring cancels) scores 0.080–0.090.
+   So the direct shortcut (the cue biases the vote, e.g. stay when B is food, climb A otherwise) is as good as real
+   gating here; the world needs a redesign in which the shortcut fails (cost of staying, patches close together)
+   before it can reward hidden computation.
+9. **Staged mechanisms** (N = 512, 16 contrast sensors, σ = 0.4, value_scale 0.1, 40 learning steps, end-only
+   reward; each stage continues the previous policy for 50 iterations; averages of the last 20 iterations):
+
+   | stage | G | found | axons per agent | cuts per env |
+   |---|---|---|---|---|
+   | 1: α only, free connections | 0.239 | 0.169 | 3.97 | 0 |
+   | 2: + cut | 0.263 | 0.191 | 2.86 | 811 |
+   | 3: + receiver prices, cap 1e-5 | 0.253 | 0.166 | 2.14 | 941 |
+
+   Food stays about the same; each mechanism mostly thins the net. Stage 2 final net: 1,333 axons per env, 923 on
+   sensor → motor paths, 318 hidden agents on them; ablations (re-learned): full 0.215, direct sensor → motor axons
+   alone 0.235, everything except them 0.061. As in stage 1, the direct axons do the foraging on this task.
+   Learned α stayed near 0.5 throughout (its spread grew to about 1.5): G differences between envs are too noisy
+   for the outer learner to move it.
+10. **No-direct anatomy (`no_direct=True`): sensors cannot reach motors, so every path runs through hidden agents.**
+    Continuing the stage-1 policy with free connections and no cut (nd2, 60 iterations): G 0.02–0.08, axons
+    5.3 → 3.4 per agent. Diagnosis of its net at iteration 50 (re-learned, single seed, 8 envs):
+
+    | variant of the grown net | axons per env | learned (40 steps) | learned (80 steps) |
+    |---|---|---|---|
+    | as grown | 1,866 | 0.072 | 0.074 |
+    | only axons on sensor → motor paths | 1,457 | 0.069 | |
+    | only 2-hop relays (sensor → hidden → motor) | 57 | 0.073 | 0.184 |
+    | as grown, hidden biases set to 0 | 1,867 | | 0.102 |
+    | without the 48 non-sensor inputs into relays | 1,818 | | 0.090 |
+    | without the 22 non-relay inputs into motors | 1,844 | | 0.097 |
+    | without both (70 axons) | 1,795 | | 0.192 |
+    | all candidate relay edges wired, random w 0.05 / 0.3 | 350 | 0.201 / 0.237 | |
+    | a random quarter of those | 85 | 0.061 / 0.046 | |
+
+    Two limits. (a) Too few relays: only 14 hidden agents per env take a sensor input and feed a motor (the
+    candidate graph offers 50–70), and a motor hears 5 of 16 sensors on average; food tracks relay density.
+    (b) Interference: about 70 axons that carry hidden activity into the relays and motors keep learning from
+    working; the other ~1,700 hidden axons are harmless side branches. Per-weight Adam moves a weight whose
+    gradient is pure noise by a full step, so these inputs drift instead of being turned off. A floor on the
+    Adam denominator at the network RMS gradient (`learn_norm="mixed"`) helps on the grown nets (nd2 0.021 →
+    0.069 on another rollout, stage-1 direct net 0.208 → 0.227) but not on random overgrown nets (4 axons per
+    agent: 0.095 → 0.034; 8: 0.024 → 0.041), so it is an option, not the default. Random overgrown starts learn
+    badly (0.02–0.10), from the same interference. The market pays a supplier by |input| share, not by
+    usefulness, so a noisy input into a motor still earns credit: removing it is the receiver's job (cut op).
+11. **No-direct runs** (each continues the stage-1 policy; free connections unless noted):
+
+    | run | change | G (iterations) | axons per agent |
+    |---|---|---|---|
+    | nd2 | none | 0.02–0.08 (60) | 5.3 → 3.4 |
+    | nd3 | + cut op | 0.050 → 0.007 (15), stopped | 3.4 → 1.9 |
+    | nd4 | + path features (hops from a sensor / to a motor, own and candidate) | 0.01–0.04 (25), stopped | 5.4 → 3.1 |
+    | nd5 | + path features, overgrown start (4 random axons per agent, w 0.05) | 0.02 → 0.005 (5), stopped | 8.1 |
+    | nd6 | as nd5, + L1 shrink in learning (`learn_l1=0.5`) | mean 0.055 (15), see below | 8.1 → 6.2 |
+
+    Offline, the L1 shrink is mixed like the RMS floor (grown nd2 net 0.014 → 0.044 at 0.2; stage-1 direct net
+    0.240 → 0.250 at 0.2, 0.202 at 0.5; random 4 per agent 0.095 → 0.035; random 8 per agent 0.024 → 0.071 at
+    0.5): it pays where much of the net is interference. In every run the agents prune: a random axon into a
+    foraging net more often hurts than helps, so a selfish sender is right to drop it; what is missing is
+    useful relays being built in their place.
+12. **Every hidden hop delayed the motors by a world step (fixed: `ticks`).** With one network update per world
+    step, a motor reads hidden agents from the previous step, and by then the ego-centric body has turned toward
+    its last move, so a relayed command arrives rotated. Direct sensor → motor axons had no delay, which favoured
+    them in every comparison above. `ticks=k` updates the network k times per world step with the sensors held,
+    so paths of up to k hops act within the step. No-direct relay ceiling (all candidate relays wired, learned):
+    0.324 at 1 tick, **0.414 at 2 ticks**, above the direct nets.
+13. **Approach-or-avoid world (`avoid=True`): a task that needs hidden units.** One patch and a cue: +1 it is
+    food (approach), −1 poison (flee); value = cue × concentration, so standing still scores 0. Turning the odor
+    gradient by the cue is a product, which no sensor → motor weights can compute; tanh units gated by the cue
+    can. Hand-built controllers (ring of 8 + cue): climb always −0.001; direct shortcut (climb, cue → stay) 0.199;
+    gated approach/flee through 16 hidden units 0.13 at 1 tick, **0.35 at 2 ticks** (reaches the food on every
+    food trial). Random overgrown wiring (4 axons per agent, N = 512), learned: full net 0.106 (1 tick) / 0.135
+    (2 ticks); its 81 direct sensor → motor axons alone 0.008. Here the hidden wiring does the work.
+14. **Avoid world: sensor gain matters.** With `contrast_gain=1` the ring readings are about ±0.04, too weak to
+    pass through a gated unit at the weights agents set or learning reaches. Random overgrown wiring (4 per
+    agent, 2 ticks), learned: contrast gain 1 → 0.088; 3 (init w 0.3) → 0.183; 10 → 0.216; 10 (init w 0.3) →
+    0.243, above the best direct controller (0.199). Larger learning rates do not substitute (gain 1: lr 0.1 →
+    0.088, 0.3 → 0.055, 1.0 → 0.005; noise weights drift faster).
+    Training runs (17 sensors, 2 ticks, free connections, no cut, continuing the stage-1 policy):
+
+    | run | contrast gain | G | found | axons per agent |
+    |---|---|---|---|---|
+    | av1 | 1 | about 0.075 (iterations 2–20) | 0.06 | 5.3 → 4.4 |
+    | av2 | 10 | 0.296 at iteration 1, 0.22–0.23 through iteration 20 | 0.17–0.50 | 5.4 → 3.6 |
+
+    av2 net at iteration 50 (re-learned, 8 envs): 1,955 axons per env (sensor → hidden 122, hidden → motor 42,
+    hidden → hidden 1,692, sensor → motor 42, motor → motor 14), 399 hidden agents on sensor → motor paths. Score
+    before learning 0.012, after 0.227. Ablations: full 0.253; without the direct sensor → motor axons 0.199;
+    "direct only" (no axon touching a hidden agent: 55 axons) 0.228. The direct set keeps motor → motor axons, and
+    motors are tanh units too, so with 2 ticks the motors compute nonlinearly among themselves: the body acts as
+    a small hidden layer, and the large hidden net adds only about 0.025. The avoid world rewards nonlinearity,
+    but not yet the big net.
+15. **No-direct + avoid world + 2 ticks + contrast gain 10 (nd8, continuing the av2 policy): the agents grow a
+    large hidden net that does all the work.** G 0.20 at iteration 1 (nd2–nd7, with one tick and gain 1, never
+    passed 0.05 in no-direct); about 0.16 over iterations 26–50; axons rose from 3.8 to 4.9 per agent (no
+    pruning drift). Net at iteration 50 (re-learned, 8 envs): 2,630 axons per env (hidden → hidden 2,351,
+    sensor → hidden 175, hidden → motor 50, motor → hidden 39, motor → motor 15); 464 hidden agents and 2,525
+    axons on sensor → motor paths; every motor reached from the sensors in 2 hops. Score before learning 0.00,
+    after 0.14–0.16; with every axon touching a hidden agent removed: 0.000. Food is below av2 with direct
+    axons (0.25), but here all of it comes through the grown hidden net.
+    So depth failed earlier for two reasons unrelated to the agents: each hidden hop cost a world step of delay
+    (`ticks`), and the sensor signal (contrast gain 1) was too weak to pass through gated hidden units.

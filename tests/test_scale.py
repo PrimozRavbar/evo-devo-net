@@ -1,0 +1,216 @@
+"""Phase 2 (evo_devo_net.scale): sparse network, market credit, caps, hand-built forager, training."""
+import torch
+
+from evo_devo_net.scale import ScaleConfig, ScaleEnv, ScaleEnvConfig, ScaleMAPPO
+from evo_devo_net.scale.env import OP_CUT, OP_NOOP, OP_PRICE, OP_SET_W
+from evo_devo_net.scale.mappo import AlphaLearner
+
+
+def _env(N=32, B=4, **kw):
+    cfg = ScaleEnvConfig(n_agents=N, forage_trials=8, **kw)
+    env = ScaleEnv(cfg, B, torch.device("cpu"))
+    env.reset(layout_seed=0)
+    return env
+
+
+def _random_wiring(env, steps=10, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    for _ in range(steps):
+        op = torch.full((env.B, env.N), OP_SET_W)
+        tg = torch.randint(0, env.K, (env.B, env.N), generator=g)
+        env.step(op, tg, 3 * torch.randn(env.B, env.N, generator=g))
+
+
+def test_sparse_network_matches_dense():
+    env = _env()
+    _random_wiring(env, 4)
+    B, N = env.B, env.N
+    Wm = env.W * env.E
+    dense = torch.zeros(B, N, N)
+    dense.scatter_add_(2, env.nbr, Wm)                                     # dense[b, i, j] = w(i->j)
+    x = torch.randn(B, N)
+    pre_dense = torch.einsum("bi,bij->bj", x, dense)
+    pre_sparse = torch.zeros(B * N).index_add(0, env.dst, x.reshape(-1)[env.src] * Wm.reshape(-1)).reshape(B, N)
+    assert torch.allclose(pre_dense, pre_sparse, atol=1e-5)
+
+
+def test_caps_and_masks():
+    env = _env(N=64, max_out=3, max_in=2)
+    _random_wiring(env, 20)
+    outdeg, indeg = env.degrees()
+    assert outdeg.max() <= 3 and indeg.max() <= 2
+    assert not (env.E & ~env.target_ok).any()                             # sensors never receive axons
+
+
+def test_market_credit_is_budget_balanced():
+    env = _env(credit="market", market_fixed_keep=False)
+    _random_wiring(env, 6)
+    env._resample_trials()
+    Wm = env.W * env.E
+    r = env.simulate(Wm, env.bias, record=True)
+    credit = env.market_credit(r["rec"], Wm, env.bias)
+    env.cfg.market_pass = 0.0                                              # nobody passes: motors keep all
+    paid = env.market_credit(r["rec"], Wm, env.bias)
+    assert torch.allclose(credit.sum(-1), paid.sum(-1), atol=1e-5)
+    assert paid[:, : env.S].abs().max() == 0 and paid[:, env.S + 9 :].abs().max() == 0
+
+
+def test_market_fixed_keep():
+    """Each non-sensor neuron keeps exactly 1 - market_pass of its income; nobody is paid more than the motors
+    were paid in total; a neuron without suppliers loses its passed share instead of keeping it."""
+    env = _env(credit="market")
+    _random_wiring(env, 6)
+    env._resample_trials()
+    Wm = env.W * env.E
+    r = env.simulate(Wm, env.bias, record=True)
+    credit = env.market_credit(r["rec"], Wm, env.bias)
+    pass_ = env.cfg.market_pass
+    env.cfg.market_pass = 0.0
+    paid = env.market_credit(r["rec"], Wm, env.bias)
+    assert (credit.abs().sum(-1) <= paid.abs().sum(-1) + 1e-5).all()
+    env.cfg.market_pass = pass_
+    lone = env.market_credit(r["rec"], torch.zeros_like(Wm), env.bias)    # no axons at all
+    assert torch.allclose(lone, (1 - pass_) * paid, atol=1e-6)
+
+
+def test_axon_fee_transfer_conserves_money():
+    env = _env(axon_fee=1e-3, fee_mode="transfer")
+    _random_wiring(env, 6)
+    assert env.own_cost().sum(-1).abs().max() < 1e-6
+    env.cfg.fee_mode = "sink"
+    outdeg, _ = env.degrees()
+    assert torch.allclose(env.own_cost().sum(-1), 1e-3 * outdeg.sum(-1).float())
+
+
+def test_posted_prices_are_paid_to_the_receiver():
+    """Receivers post prices (op "price"); senders pay them; money is conserved; sensors cannot post."""
+    env = _env(fee_mode="price", price_max=1e-3)
+    _random_wiring(env, 6)
+    op = torch.full((env.B, env.N), OP_PRICE)
+    value = torch.full((env.B, env.N), env.cfg.w_max)                      # the highest price
+    env.step(op, torch.zeros(env.B, env.N, dtype=torch.long), value)
+    assert env.price[:, : env.S].eq(0).all() and env.price[:, env.S :].eq(1.0).all()   # fraction of the cap
+    cost = env.own_cost()
+    assert cost.sum(-1).abs().max() < 1e-6                                 # transfers only
+    bidx = torch.arange(env.B)[:, None, None]
+    _, indeg = env.degrees()
+    p = env.price * env.price_cap
+    paid = (env.E * p[bidx, env.nbr]).sum(-1)
+    assert torch.allclose(cost, paid - p * indeg)
+    assert paid.sum() > 0
+
+
+def test_hand_built_ring_forager():
+    """Tropotaxis with the level-sensor ring: left - right -> forward-left, right - left -> forward-right,
+    back - front -> left, forward drive. Needs no memory and no adapting sensors."""
+    env = _env(N=32, B=32, sensor_radius=0.02, motor_readout="tanh")
+    B, N, K = env.B, env.N, env.K
+    nbr = torch.arange(N)[None, :, None].expand(B, N, K).clone()
+    for i in range(env.S):
+        nbr[:, i, :9] = torch.arange(env.S, env.S + 9)                     # sensors may reach the motors
+    env.set_candidates(nbr)
+    w = 10.0
+    for i, k, v in ((2, 1, w), (6, 1, -w), (6, 7, w), (2, 7, -w), (4, 2, w), (0, 2, -w)):
+        env.W[:, i, k], env.E[:, i, k] = v, True
+    env.bias[:, env.S] = 0.5
+    env._resample_trials()
+    r = env.simulate(env.W * env.E, env.bias)
+    assert r["score"].mean() > 0.3
+    env.W.zero_(); env.E.zero_()
+    assert env.simulate(env.W * env.E, env.bias)["score"].mean() < 0.0     # straight ahead loses
+
+
+def test_matched_port_rule_forages_with_linear_readout():
+    """One rule for every sensor: connect to the motor pointing the same way (weight 3). With motors
+    voting by their drive, the vote softmax cancels the common level and the animal climbs the gradient."""
+    env = _env(N=32, B=32, motor_readout="linear")
+    B, N, K = env.B, env.N, env.K
+    nbr = torch.arange(N)[None, :, None].expand(B, N, K).clone()
+    for i in range(env.S):
+        nbr[:, i, :9] = torch.arange(env.S, env.S + 9)
+    env.set_candidates(nbr)
+    for k in range(8):
+        env.W[:, k, k], env.E[:, k, k] = 3.0, True
+    env._resample_trials()
+    assert env.simulate(env.W * env.E, env.bias)["score"].mean() > 0.1
+
+
+def test_training_runs_and_learns_nothing_nan():
+    cfg = ScaleConfig()
+    cfg.env.n_agents, cfg.env.growth_steps = 48, 4
+    cfg.ppo.n_envs, cfg.ppo.store_agents, cfg.ppo.epochs = 2, 8, 1
+    cfg.env.fee_mode, cfg.ppo.axon_fee = "transfer", 5e-4                 # global fee ramp
+    cfg.ppo.fee_start, cfg.ppo.fee_full = 0, 2
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    hist = algo.train(3)
+    assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist)
+    assert hist[-1]["fee"] == cfg.ppo.axon_fee
+    env = algo.play()
+    assert env.E.any()
+
+
+def test_cut_removes_axon_and_blocks_sender():
+    env = _env(N=32, B=2)
+    _random_wiring(env, 6)
+    inc = env.incoming()
+    b, i, k = [int(x) for x in inc.nonzero()[0]]
+    idx = int(env.in_flat.reshape(env.E.shape)[b, i, k])                  # flat slot of the sender's axon
+    assert env.E.reshape(-1)[idx]
+    op = torch.full((env.B, env.N), OP_NOOP)
+    op[b, i] = OP_CUT
+    tg = torch.zeros(env.B, env.N, dtype=torch.long)
+    tg[b, i] = k
+    env.step(op, tg, torch.zeros(env.B, env.N))
+    assert not env.E.reshape(-1)[idx] and env.blocked.reshape(-1)[idx]
+    _, set_mask, _, _ = env.masks()
+    assert not set_mask.reshape(-1)[idx]                                   # the sender cannot rewire it
+
+
+def test_lifetime_learning_keeps_wiring_and_learns_to_forage():
+    """Every sensor wired to every motor with tiny random weights: lifetime learning (Adam, gradient cut at
+    the body) must find a forager on held-out trials, without adding or removing an axon."""
+    torch.manual_seed(0)
+    env = _env(N=32, B=8, learn_steps=20, learn_lr=0.1, learn_trials=32)
+    B, N, K, S = env.B, env.N, env.K, env.S
+    nbr = env.nbr.clone()
+    for i in range(S):
+        nbr[:, i, :9] = torch.arange(S, S + 9)
+    env.set_candidates(nbr)
+    W0 = torch.zeros(B, N, K)
+    W0[:, :S, :9] = 0.05 * torch.randn(B, S, 9)
+    b0 = env.bias.clone()
+    W1, b1 = env.learn(W0, b0)
+    assert torch.equal(W1 != 0, W0 != 0)                                   # no axon added or removed
+    assert b1[:, env.is_input].eq(b0[:, env.is_input]).all()               # sensor biases untouched
+    env._use_trials(env._draw_trials(64))                                  # held-out trials
+    s0, s1 = env.simulate(W0, b0)["score"].mean(), env.simulate(W1, b1)["score"].mean()
+    assert s1 > 0.05 and s1 > s0 + 0.05
+
+
+def test_alpha_learner_follows_G():
+    torch.manual_seed(0)
+    al = AlphaLearner(0.5, 1.0)
+    opt = torch.optim.Adam(al.parameters(), lr=0.05)
+    for _ in range(100):
+        z, a = al.sample(16, "cpu")
+        opt.zero_grad()
+        al.loss(z, a).backward()                                           # food rises with alpha
+        opt.step()
+    assert torch.sigmoid(al.mu) > 0.8
+
+
+def test_path_depth_counts_hops():
+    env = _env(path_features=True, learn_steps=0)
+    _random_wiring(env, steps=30)
+    d = env.path_depth()
+    S, out = env.S, env.role == 2
+    assert torch.all(d[:, :S, 0] == 1.0) and torch.all(d[:, out, 1] == 1.0)
+    Ef = env.E.reshape(-1)
+    src, dst = env.src[Ef], env.dst[Ef]
+    f = d.reshape(-1, 2)
+    # a target of an agent h hops from a sensor is at most h+1 hops away (and the same backwards)
+    h_in = torch.where(f[:, 0] > 0, 1 / f[:, 0] - 1, torch.full_like(f[:, 0], 99.0))
+    ok = (h_in[src] >= 4) | (h_in[dst] <= h_in[src] + 1 + 1e-4)
+    assert ok.all()
+    obs = env.observe()
+    assert obs["own"].shape[-1] == env.own_dim and obs["cand"].shape[-1] == env.cand_dim

@@ -1,0 +1,210 @@
+"""MAPPO for phase 2: shared local actor-critic, two reward components, stored agent sample.
+
+Rewards per growth step (potential-based):  G (food score minus fees that leave the system), the same
+for every agent, and own_i (market credit minus fees paid plus fees received). Each component has its
+own value head and GAE; the advantages are mixed in food units, then normalized once (joint_norm):
+    A_i = norm(alpha * A_G + (1 - alpha) * A_own,i)
+so alpha (learned per env on food) sets how much the agents' own profit and fees weigh.
+Every agent acts at every step; per env the body agents and random hidden agents fill store_agents
+for the update (each agent's update uses its own advantage).
+"""
+from __future__ import annotations
+
+import math
+import time
+
+import torch
+import torch.nn as nn
+
+from .config import ScaleConfig
+from .env import N_OPS, ScaleEnv
+from .model import LocalActorCritic
+
+AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask", "cut_mask")
+ENV_KEYS = ("pooled", "glob")
+
+
+def gae(rewards, values, gamma, lam):
+    T = rewards.shape[0]
+    adv, last = torch.zeros_like(rewards), torch.zeros_like(rewards[0])
+    for t in reversed(range(T)):
+        next_v = values[t + 1] if t + 1 < T else torch.zeros_like(values[0])
+        last = rewards[t] + gamma * next_v - values[t] + gamma * lam * last
+        adv[t] = last
+    return adv, adv + values
+
+
+def _norm(x):
+    return (x - x.mean()) / (x.std() + 1e-8)
+
+
+class AlphaLearner(nn.Module):
+    """Learned selfishness: each env draws alpha = sigmoid(z), z ~ N(mu, sigma). The policy sees alpha;
+    mu and log sigma follow REINFORCE on the envs' final G (food), never on the agents' own rewards."""
+
+    def __init__(self, alpha0: float, sigma0: float):
+        super().__init__()
+        a = min(max(alpha0, 1e-3), 1 - 1e-3)
+        self.mu = nn.Parameter(torch.tensor(math.log(a / (1 - a))))
+        self.log_sigma = nn.Parameter(torch.tensor(math.log(sigma0)))
+
+    def sample(self, n: int, device):
+        with torch.no_grad():
+            z = self.mu + self.log_sigma.exp() * torch.randn(n, device=device)
+        return z, torch.sigmoid(z)
+
+    def loss(self, z, G):
+        adv = (G - G.mean()) / (G.std() + 1e-8)
+        logp = torch.distributions.Normal(self.mu, self.log_sigma.exp()).log_prob(z)
+        return -(adv * logp).mean()
+
+
+class ScaleMAPPO:
+    def __init__(self, cfg: ScaleConfig, device: torch.device):
+        self.cfg, self.device = cfg, device
+        self.env = ScaleEnv(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
+        self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model).to(device)
+        self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
+        self.alpha = AlphaLearner(cfg.env.alpha, cfg.ppo.alpha_sigma).to(device)
+        self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
+        self.iteration = 0
+
+    def ramp(self, it: int) -> float:
+        p = self.cfg.ppo
+        if it <= p.fee_start:
+            return 0.0
+        return min(1.0, (it - p.fee_start) / max(1, p.fee_full - p.fee_start))
+
+    def fee_now(self, it: int) -> float:
+        return self.cfg.ppo.axon_fee * self.ramp(it)
+
+    @staticmethod
+    def _agent_obs(obs, N):
+        """Per-agent view: environment-level keys broadcast over agents."""
+        o = {k: obs[k] for k in AGENT_KEYS}
+        for k in ENV_KEYS:
+            o[k] = obs[k][:, None].expand(-1, N, -1)
+        return o
+
+    @torch.no_grad()
+    def play(self, deterministic: bool = False, layout_seed: int | None = None):
+        env = self.env
+        obs = env.reset(layout_seed=layout_seed)
+        for _ in range(env.T):
+            op, target, u, _, _ = self.model.act(self._agent_obs(obs, env.N), deterministic)
+            obs, *_ = env.step(op, target, self.model.decode(u, env.cfg.w_max))
+        return env
+
+    def rollout(self):
+        env, dev = self.env, self.device
+        B, N, T = env.B, env.N, env.T
+        Sa = min(self.cfg.ppo.store_agents, N)
+        prio = torch.rand(B, N, device=dev)
+        if self.cfg.ppo.store_body:                                       # body agents first: they are few
+            prio[:, : env.S + 9] += 1.0                                   # but the circuit runs through them
+        keep = prio.argsort(-1, descending=True)[:, :Sa]                  # stored agents (B,Sa)
+        bi = torch.arange(B, device=dev)[:, None]
+        sequential = env.cfg.actors_per_step > 0                          # store this step's actors
+        if self.cfg.ppo.learn_alpha:
+            z, env.alpha = self.alpha.sample(B, dev)
+        else:
+            z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
+        obs = env.reset()
+        buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
+        ops = torch.zeros(N_OPS, device=dev)
+        with torch.no_grad():
+            for _ in range(T):
+                ao = self._agent_obs(obs, N)
+                if sequential:
+                    keep = env.actor_idx
+                op, target, u, logp, values = self.model.act(ao)
+                for k in AGENT_KEYS + ENV_KEYS:
+                    buf[k].append(ao[k][bi, keep])
+                for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
+                    buf[k].append(v[bi, keep])
+                ops += torch.bincount(op.flatten(), minlength=N_OPS).float()
+                obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
+                buf["rG"].append(rG[:, None].expand(B, keep.shape[1]))
+                buf["rown"].append(rown[bi, keep])
+                buf["alpha"].append(env.alpha[:, None].expand(B, keep.shape[1]))
+        batch = {k: torch.stack(v) for k, v in buf.items()}               # (T,B,Sa,...)
+        if z is not None:                                                 # selfishness follows food
+            self.alpha_opt.zero_grad()
+            self.alpha.loss(z, info["G"]).backward()
+            self.alpha_opt.step()
+        outdeg, _ = env.degrees()
+        S = env.S
+        stats = {
+            "G": info["G"].mean().item(), "score": info["score"].mean().item(),
+            "found": info["found"].mean().item(), "cost": info["cost"].mean().item(),
+            "axons": outdeg.float().mean().item(),
+            "active": (outdeg > 0).float().mean().item(),
+            "credit_motor": env.credit[:, env.out_slice].sum(-1).mean().item(),
+            "credit_sensor": env.credit[:, :S].sum(-1).mean().item(),
+            "credit_hidden": env.credit[:, S + 9 :].sum(-1).mean().item(),
+            "fee": (env.price[:, env.S:].mean() * env.price_cap).item() if env.cfg.fee_mode == "price" else env.cfg.axon_fee,
+            "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
+            "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
+            "cuts": env.blocked.float().sum((1, 2)).mean().item(),
+            "ops": (ops / ops.sum()).tolist(),
+        }
+        return batch, stats
+
+    def update(self, batch):
+        p = self.cfg.ppo
+        alpha = batch["alpha"]                                            # per-env alpha (T,B,Sa)
+        vals = batch["values"]
+        # sequential actors: every stored sample is a different agent's single edit, paid at once
+        gamma = 0.0 if self.cfg.env.actors_per_step > 0 else p.gamma
+        advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda)
+        advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda)
+        if p.joint_norm:                                                  # one scale (food): alpha sets the balance,
+            adv = _norm(alpha * advG + (1 - alpha) * advO)                # and a small fee stays small
+        else:
+            adv = alpha * _norm(advG) + (1 - alpha) * _norm(advO)
+        ret = torch.stack([retG, retO], -1)
+        flat = {k: v.reshape(-1, *v.shape[3:]) for k, v in batch.items()}
+        flat["adv"], flat["ret"] = adv.reshape(-1), ret.reshape(-1, 2)
+        flat.pop("alpha")
+        n = flat["adv"].shape[0]
+        mb = max(1, n // p.minibatches)
+        logs = {"pi_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "clipfrac": 0.0}
+        count = 0
+        for _ in range(p.epochs):
+            perm = torch.randperm(n, device=self.device)
+            for s in range(0, n, mb):
+                idx = perm[s : s + mb]
+                obs = {k: flat[k][idx] for k in AGENT_KEYS + ENV_KEYS}
+                logp, ent, v = self.model.evaluate(obs, flat["op"][idx], flat["target"][idx], flat["u"][idx])
+                ratio = (logp - flat["logp"][idx]).exp()
+                a = flat["adv"][idx]
+                pi_loss = -torch.min(ratio * a, ratio.clamp(1 - p.clip, 1 + p.clip) * a).mean()
+                v_loss = (v - flat["ret"][idx]).pow(2).mean()
+                ent = ent.mean()
+                loss = pi_loss + p.value_coef * v_loss - p.entropy_coef * ent
+                self.opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
+                self.opt.step()
+                logs["pi_loss"] += pi_loss.item()
+                logs["v_loss"] += v_loss.item()
+                logs["entropy"] += ent.item()
+                logs["clipfrac"] += ((ratio - 1).abs() > p.clip).float().mean().item()
+                count += 1
+        return {k: v / count for k, v in logs.items()}
+
+    def train(self, iterations: int | None = None, callback=None):
+        iterations = iterations or self.cfg.ppo.iterations
+        history = []
+        for _ in range(iterations):
+            self.iteration += 1
+            self.env.cfg.axon_fee = self.fee_now(self.iteration)
+            t0 = time.time()
+            batch, stats = self.rollout()
+            t1 = time.time()
+            logs = self.update(batch)
+            rec = {"iter": self.iteration, **stats, **logs, "t_rollout": t1 - t0, "t_update": time.time() - t1}
+            history.append(rec)
+            if callback is not None:
+                callback(rec)
+        return history

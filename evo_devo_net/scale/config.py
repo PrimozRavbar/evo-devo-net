@@ -1,0 +1,161 @@
+"""Configuration for phase 2: many hyper-neurons, local candidates, cheap credit."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+
+@dataclass
+class ScaleEnvConfig:
+    n_agents: int = 256
+    # body: a ring of level sensors fixed to the body, 9 moves relative to the heading
+    n_sensors: int = 8           # sensor k sits at angle 2*pi*k/n_sensors from the heading (k=0 front)
+    sensor_radius: float = 0.02  # ring radius; the left-right reading difference grows with it
+    ticks: int = 1               # network updates per world step (sensors held): a path of h hops reaches the
+                                 # motors within the step if h <= ticks, else a step later (the body has turned)
+    avoid: bool = False          # one patch and a cue: +1 it is food (approach), -1 poison (flee); value = cue *
+                                 # concentration. Sensors: ring (S - 1), cue. Turning the odor gradient by the cue
+                                 # is multiplicative: no sensor -> motor weights can do it, hidden units can
+    poison: bool = False         # two patches A and B with their own odors, one food and one poison; a cue
+                                 # sensor (+1: A is food, -1: B is food) must gate which gradient to climb.
+                                 # Sensors: ring A (R), ring B (R), cue: n_sensors = 2R + 1. Score: food - poison
+    sensor_contrast: bool = False  # lateral inhibition: each sensor reports its level minus the ring's mean,
+                                   # times contrast_gain (the shared level otherwise saturates hidden neurons)
+    contrast_gain: float = 10.0
+    forage_trials: int = 8       # observation trials: fresh at every evaluation (features, activity)
+    reward_trials: int = 16      # reward trials: drawn once per episode, used for G and the market
+    common_trials: bool = True   # the reward trials are the same in every environment of the batch
+    forage_steps: int = 30
+    food_sigma: float = 0.25
+    step_size: float = 0.05
+    beta: float = 5.0            # softness of the move choice
+    motor_readout: str = "linear"  # what the motors vote with: tanh = their activity x (in [-1, 1]);
+                                 # linear = their drive (pre-activation, clamped to +-vote_clip), so the
+                                 # vote softmax cancels a common level and keeps small differences
+    vote_clip: float = 5.0
+    found_radius: float = 0.1
+    # graph
+    k_near: int = 24             # candidate partners: the k_near nearest agents (self included) ...
+    k_far: int = 8               # ... plus k_far random agents (long-range options), re-drawn each episode
+    max_out: int = 16            # outgoing axons per agent
+    max_in: int = 16             # incoming axons per agent
+    no_direct: bool = False      # sensors cannot list motors as candidates (paths must go through hidden agents)
+    placement: str = "strips"    # strips: sensors in the left strip, motors in the right strip;
+                                 # random: anywhere; center: sensors and motors in a disk of radius
+                                 # body_radius at the centre (hidden agents everywhere)
+    strip_width: float = 0.15
+    body_radius: float = 0.1
+    growth_steps: int = 16
+    w_max: float = 10.0
+    value_scale: float = 1.0     # weights and biases the agents set are scaled by this (small: agents shape the
+                                 # structure quietly and lifetime learning grows the magnitudes that help)
+    init_out: int = 0            # start overgrown: each agent begins with this many random outgoing axons
+    init_w: float = 0.5          # ... with weights init_w * N(0, 1)
+    wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
+    axon_fee: float = 0.0        # owner pays this per outgoing axon (the value in use; the trainer ramps it)
+    fee_mode: str = "price"      # price: each receiver posts its own price per incoming axon (op "price",
+                                 # 0..price_max) and every sender pays it to that receiver (axon_fee unused);
+                                 # transfer: the global axon_fee goes to the axon's target; sink: it is lost
+    price_max: float = 1e-4      # cap on a posted price (about a tenth of what a useful axon earns); fixed.
+                                 # A price action maps value/w_max, clipped to 0..1, to the cap: 0 or less is free
+    n_markers: int = 4
+    # credit (per-agent reward) without ablations
+    credit: str = "market"       # taylor: first-order D_i = dG/dgate_i (one backward pass)
+                                 # market: food is paid to the motors and flows back along axons
+                                 # exact : N+1 ablated runs (reference only; small N)
+    market_pass: float = 0.8     # market: share of its income a neuron passes on to its suppliers
+    market_fixed_keep: bool = True  # every non-sensor neuron keeps exactly 1 - market_pass; the passed part
+                                    # is split among its axon suppliers only, and lost if it has none (no
+                                    # reward for cutting useful suppliers). False: bias counts as a share kept
+    market_signed: bool = False  # market: split by signed input share (inputs against the net drive are
+                                 # charged) instead of |input| share
+    actors_per_step: int = 0     # >0: only this many random agents per env may edit at each growth step
+                                 # (the others no-op). An actor's own reward is then the change of G
+                                 # caused by the step, split among the actors: with 1 actor it is exactly
+                                 # the value of its own edit (the network before the step is the
+                                 # counterfactual), at no extra cost. Use with more growth steps.
+    alpha: float = 0.5           # A_i = alpha * A_G + (1 - alpha) * A_own (each normalized)
+    feature_every: int = 0       # refresh observation features (gradients, activity) every k steps between
+                                 # reward evaluations; 0 = only at reward evaluations
+    eval_every: int = 1          # evaluate the network every k growth steps (potential-based rewards)
+    # lifetime learning, once per episode: after growth, the grown network's existing weights and
+    # biases get learn_steps Adam steps on fresh experience trials;
+    # the final G and market credit are measured on the learned network. Topology never changes.
+    learn_steps: int = 40
+    learn_lr: float = 0.1                 # Adam, cosine decay to 0
+    learn_trials: int = 16
+    learn_bias: str = "none"           # biases learned: "all" non-sensor, "motors", or "none" (agents set them;
+                                       # learning hidden biases drove every hidden neuron on and drowned the motors)
+    learn_l1: float = 0.0              # proximal L1 shrink per learning step, as a fraction of the step size
+    learn_norm: str = "weight"         # step scale: "weight" (Adam), "network" (one RMS per network) or
+                                       # "mixed" (Adam, denominator floored at the network RMS)
+    learn_cut_body: bool = True           # gradient credits each step's food gain to that step's votes only
+    allow_cut: bool = True       # buyers choose suppliers: an agent may cut an incoming axon (op "cut");
+                                 # the sender may not reconnect to it for the rest of the episode
+    path_features: bool = False  # observe hops from the nearest sensor and to the nearest motor (own and candidate)
+    grad_features: bool = True   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
+    grad_scale: float = 5.0
+    corr_samples: int = 32       # activity samples used for candidate correlations
+
+
+@dataclass
+class ScaleModelConfig:
+    enc_hidden: int = 256
+    cand_hidden: int = 64
+    init_log_std: float = -2.5     # quiet start: weights and biases ~ +-0.8 (w = w_max * tanh(u)), so the
+                                   # first random networks do not drown the sensors (large random motor
+                                   # biases fix the vote and no axon can steer)
+    mean_bound: float = 2.5
+    log_std_range: tuple = (-4.0, 0.5)
+
+
+@dataclass
+class ScalePPOConfig:
+    n_envs: int = 16
+    iterations: int = 300
+    lr: float = 1e-3
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip: float = 0.2
+    epochs: int = 4
+    minibatches: int = 4
+    value_coef: float = 0.5
+    entropy_coef: float = 0.01
+    max_grad_norm: float = 0.5
+    store_agents: int = 64       # agents per env stored for the update (random each episode)
+    joint_norm: bool = True      # normalize the alpha-mixed advantage once (False: each part separately, then mix)
+    store_body: bool = True      # always store the body agents (sensors, motors); hidden agents fill the rest
+    learn_alpha: bool = True     # each env draws its alpha = sigmoid(z), z ~ N(mu, sigma); the policy sees
+                                 # alpha; mu and sigma follow REINFORCE on the envs' final G (food)
+    alpha_lr: float = 0.02
+    alpha_sigma: float = 1.0     # initial sigma of z (mu starts at logit(env.alpha))
+    axon_fee: float = 0.0        # global fee modes only: final per-axon fee, ramped linearly from 0 ...
+    fee_start: int = 50          # ... starting at this iteration ...
+    fee_full: int = 150          # ... to the full fee at this one
+
+
+@dataclass
+class ScaleConfig:
+    env: ScaleEnvConfig = field(default_factory=ScaleEnvConfig)
+    model: ScaleModelConfig = field(default_factory=ScaleModelConfig)
+    ppo: ScalePPOConfig = field(default_factory=ScalePPOConfig)
+    seed: int = 0
+    use_cuda: bool = False
+    log_every: int = 10
+    out_dir: str = "runs/scale"
+    init_from: str | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ScaleConfig":
+        cfg = cls()
+        for k, v in d.items():
+            sub = getattr(cfg, k, None)
+            if isinstance(v, dict) and sub is not None:
+                for kk, vv in v.items():
+                    if hasattr(sub, kk):
+                        setattr(sub, kk, tuple(vv) if isinstance(vv, list) else vv)
+            elif hasattr(cfg, k):
+                setattr(cfg, k, v)
+        return cfg
