@@ -713,3 +713,15 @@ per step cost O(axons).
   candidate axon trainable, no direct sensor -> motor, one hop per control step, BPTT over 20 steps;
   about 16k weights): -200 -> +300 at 1M steps -> **+1081** at 2.4M (1.31 m/s). A 64x64 MLP: +1057 at 1M
   -> **+1377** at 2.4M. So the hypernet's architecture can run; the agents' runs sit at about -190.
+* **Selection alone** (policy no-ops; scratch `sel.py`, 8 nets of 512, init 8 random axons): with savings
+  from all income (upkeep 3e-5 or 1e-4) or from dopamine only, populations shrink to 6-16% of places or
+  die out; deaths follow pay swings, not long-run losses; return no better than a quiet net (~-200 to -240,
+  vs -340 for the untouched random net). Not a lever on its own.
+* **Own plasticity** (`--plast-rate`, OP_PLAST): an agent sets eta in [-1, 1]; each segment its axons move
+  w += rate x eta x g, g the axon's slow dopamine earnings (scaled per env), its bias by its own dopamine
+  income. Scripted, all agents eta fixed: following *all* earnings (growth factor included) inflates
+  weights (-550); dopamine-only, w += sign(w) x earnings: eta +1 about -250, eta -1 about -650 (the sign is
+  right, the effect small). "div" form g = earnings / w (= dopamine x pre: node perturbation, local).
+* **Noisy hidden neurons** (`hidden_noise`): every neuron adds its own noise and earns dopamine x its noise
+  trace (Williams' REINFORCE for stochastic units: three-factor, local + dopamine). With eta +1, rate 0.003:
+  -340 -> about -250 over 30 chunks (240k steps), slowly rising.

@@ -223,6 +223,7 @@ class CheetahEnv(ScaleEnv):
         kept_d = torch.zeros(B * N, device=self.device)
         earn = torch.zeros_like(self.trace)
         earn_d = torch.zeros_like(self.trace)
+        own_d = torch.zeros(B * N, device=self.device)
         motor = torch.zeros(B, N, dtype=torch.bool, device=self.device)
         motor[:, self.out_slice] = True
         motor = motor.reshape(-1)
@@ -248,7 +249,9 @@ class CheetahEnv(ScaleEnv):
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
             self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
             income = self.inbox.clone()                                    # dopamine channel: signed
-            income = income + (dop[:, None] * self.m_trace).reshape(-1)    # each noisy neuron: dopamine x own noise trace
+            od_step = (dop[:, None] * self.m_trace).reshape(-1)
+            own_d = own_d + od_step
+            income = income + od_step                                      # each noisy neuron: dopamine x own noise trace
             gincome = self.ginbox.clone()                                  # growth factor channel: unsigned
             gincome.view(B, N)[:, self.out_slice] += cfg.growth_factor
             self.paid_in = self.paid_in + cfg.growth_factor * M
@@ -281,6 +284,8 @@ class CheetahEnv(ScaleEnv):
         else:
             self.earn_avg = self.earn_avg + cfg.earn_rate * (self.axon_earn - self.earn_avg)
         ed = earn_d.reshape(B, N, self.K) / self.seg                       # ... of it, from dopamine
+        od = (own_d / self.seg).reshape(B, N)                              # own dopamine x noise income
+        self.own_avg_d = od.clone() if self.t == 0 and self.age == 0 else self.own_avg_d + cfg.earn_rate * (od - self.own_avg_d)
         if self.t == 0 and self.age == 0:
             self.earn_avg_d = ed.clone()
         else:
@@ -294,6 +299,9 @@ class CheetahEnv(ScaleEnv):
                 g = torch.where(self.W >= 0, 1.0, -1.0) * self.earn_avg_d
             g = torch.tanh(g / (g.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12))
             self.W = ((self.W + cfg.plast_rate * self.eta[..., None] * g).clamp(-lim, lim)) * self.E
+            gb = self.own_avg_d / (self.own_avg_d.pow(2).mean(1, keepdim=True).sqrt() + 1e-12)   # bias: own dopamine x noise
+            self.bias = torch.where(self.is_input[None], self.bias,
+                                    (self.bias + cfg.plast_rate * self.eta * torch.tanh(gb)).clamp(-lim, lim))
         self.cost = self.own_cost()
         if cfg.upkeep > 0:                                                 # living costs: every hidden agent alive pays
             self.cost = self.cost + cfg.upkeep * (self.alive & self.hidden)
