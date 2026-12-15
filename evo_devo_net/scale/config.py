@@ -15,8 +15,11 @@ class ScaleEnvConfig:
     world: str = "patch"         # "patch" (one or two patches, as above) or "multi": the phase 3 world (world.py):
                                  # moving patches with mixed odors, worth set by a nonlinear teacher of odor and cue
     motor_noise: float = 0.5     # cheetah: motor activity is tanh(drive + motor_noise * N(0, 1)): exploration
-    base_rate: float = 0.05      # cheetah: motors are paid the reward minus a running baseline (per env, this rate per segment)
-    pay_gamma: float = 0.8       # cheetah: a torque is paid against the reward of the next few steps (discount)
+    base_rate: float = 0.01      # cheetah: dopamine = reward - its running average (this rate per control step)
+    mean_rate: float = 0.01      # cheetah: rate of each neuron's running mean activity
+    trace_decay: float = 0.9     # cheetah: decay per control step of each axon's Hebbian trace
+    hebb_pass: float = 0.8       # cheetah: share of its income a neuron passes to its suppliers
+    pay_gamma: float = 0.8       # cheetah: decay per control step of a motor's torque-deviation trace
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated

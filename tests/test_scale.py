@@ -296,3 +296,18 @@ def test_w_delta_edits_increment():
     b = env.bias[0, 10].item()
     env.step(z + 1, z, v)                                                  # set_b
     assert abs(env.bias[0, 10].item() - b - 0.02) < 1e-6
+
+
+def test_cheetah_hebbian_payments_conserve_money():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    cfg = ScaleEnvConfig(n_agents=48, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
+                         growth_steps=4, seg_steps=10, init_out=6, init_w=0.5, no_direct=True)
+    env = CheetahEnv(cfg, 2, torch.device("cpu"))
+    obs = env.reset(layout_seed=0)
+    assert obs["cand"].shape[-1] == env.cand_dim
+    n = torch.zeros(2, 48, dtype=torch.long)
+    for _ in range(env.T):
+        env.step(n + 3, n, torch.zeros(2, 48))
+    in_transit = env.inbox.view(2, 48).sum(-1)
+    assert torch.allclose(env.kept_total + in_transit, env.paid_in, atol=1e-4)   # money is only moved
+    assert env.paid_in.abs().sum() > 0 and env.axon_earn.abs().sum() > 0       # and it reaches the suppliers

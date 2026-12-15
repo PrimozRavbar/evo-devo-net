@@ -12,11 +12,12 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
 * **Rewards are flows.** G of a segment is its mean reward per step minus the axon costs; agent i gets
   its market income of the segment minus its costs. (phi_G and phi_own accumulate, so the base
   class's potential differences are exactly these flows.)
-* **Market.** Each step, motor m is paid (r_mean - baseline) / M (the baseline: a running average of
-  this net's segment rewards, so income is positive when the net does better than usual) plus (u_m - mean u_m) * (R - mean R), R the discounted
-  reward of the next few steps (pay_gamma): its share of the reward plus the covariance of its torque
-  with the reward that follows. Every neuron passes
-  market_pass of its income to its suppliers one step back, as in the foraging worlds.
+* **Payments: local, signed, Hebbian, real time** (no backward pass, nothing global but dopamine).
+  Dopamine d = reward - its running average. Motor m earns d * (a trace of its torque minus its running
+  mean). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's Hebbian trace
+  of w x_pre (x_post - mean x_post) (signed: inputs that pushed it the way it went share its gains and
+  losses, inputs that pushed against it the opposite), and keeps the rest. Money moves one hop per step.
+  Memory: one trace per axon, one running mean per neuron.
 * **Lifetime.** The net lives persist_episodes episodes (1000 control steps each); between them only
   the body is reset. No external learner: the weights change only by the agents' actions.
 """
@@ -82,7 +83,7 @@ class CheetahEnv(ScaleEnv):
         self.port = port
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 1   # + what the axon earned
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
         self.glob_dim = GLOB_DIM
         # bodies
@@ -114,6 +115,8 @@ class CheetahEnv(ScaleEnv):
             d.qvel[:] = RESET_NOISE * rng.standard_normal(m.nv)
             mujoco.mj_forward(m, d)
         self.x = torch.zeros(self.B, self.N, device=self.device)
+        if hasattr(self, "m_trace"):
+            self.m_trace.zero_()                                           # a new body: the torque history is gone
         self.ep_sum = torch.zeros(self.B, device=self.device)               # summed G of the episode's segments
         self.ep_ret = torch.zeros(self.B, device=self.device)               # summed task reward (the usual return)
         self.ep_n = 0
@@ -143,32 +146,83 @@ class CheetahEnv(ScaleEnv):
         self._reset_bodies(layout_seed)
         return super().reset(layout_seed)                                  # full or soft (persistent net)
 
+    def _hebb_init(self):
+        """Fresh payment state for a new net: per-axon traces, per-neuron running activity, the motors'
+        torque traces, the dopamine baseline, and payments in transit."""
+        B, N, dev = self.B, self.N, self.device
+        self.trace = torch.zeros(B * N * self.K, device=dev)               # per axon: w x_pre (x_post - mean)
+        self.x_mean = torch.zeros(B * N, device=dev)                       # per neuron: running activity
+        self.m_trace = torch.zeros(B, self.M, device=dev)                  # per motor: torque deviation trace
+        self.r_base = None                                                 # per env: running reward
+        self.inbox = torch.zeros(B * N, device=dev)                        # payments arriving next step
+        self.axon_earn = torch.zeros(B, N, self.K, device=dev)             # per axon: payments received last segment
+        self.paid_in = torch.zeros(B, device=dev)                          # bookkeeping: all motor earnings
+        self.kept_total = torch.zeros(B, device=dev)                       # bookkeeping: all income kept
+
     def _evaluate(self, final: bool = False, rewards: bool = True):
-        """Run the next segment of the body on the current net; set G, credit and activity features."""
-        cfg, B, N, S = self.cfg, self.B, self.N, self.S
+        """Run the next segment of the body on the current net, paying agents as it runs; set G,
+        each agent's income and the activity features.
+
+        Payments are local and real-time (no backward pass). Each control step:
+          dopamine d = r - running reward (global);
+          motor m earns d * e_m, e_m a trace of its torque minus its running mean torque;
+          neuron j's income = its motor earnings (if a motor) + payments that reached it this step;
+          j pays each supplier i  hebb_pass * income_j * c_ij / sum_i |c_ij|, where c_ij is the axon's
+          Hebbian trace of w_ij x_i (x_j - mean x_j): signed, so inputs that pushed j the way it went
+          share j's gains and losses, and inputs that pushed against it get the opposite;
+          j keeps the rest; payments arrive at the suppliers on the next step (one hop per step)."""
+        cfg, B, N, S, M = self.cfg, self.B, self.N, self.S, self.M
+        if self.t == 0 and self.age == 0:
+            self._hebb_init()
         W, bias = self.W * self.E, self.bias
         wf, bf = W.reshape(-1), bias.reshape(-1)
+        src, dst = self.src, self.dst
         x = self.x
-        xs, pres, us, rs = [], [], [], []
+        xa_l, us, rs = [], [], []
+        kept = torch.zeros(B * N, device=self.device)
+        earn = torch.zeros_like(self.trace)
+        motor = torch.zeros(B, N, dtype=torch.bool, device=self.device)
+        motor[:, self.out_slice] = True
+        motor = motor.reshape(-1)
         for _ in range(self.seg):
             s = self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
-            msg = xh.reshape(-1)[self.src] * wf
-            pre = torch.zeros(B * N, device=self.device).index_add(0, self.dst, msg) + bf
+            xin = xh.reshape(-1)[src]
+            pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
             drive = pre.reshape(B, N).clone()
-            eps = torch.randn(B, self.M, generator=self.gen, device=self.device)
             if cfg.motor_noise > 0:                                        # noisy motors: the body explores
-                drive[:, self.out_slice] += cfg.motor_noise * eps
+                drive[:, self.out_slice] += cfg.motor_noise * torch.randn(B, M, generator=self.gen, device=self.device)
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
             u = x[:, self.out_slice]
             r = self._act(u)
-            xs.append(xh), pres.append(pre.reshape(B, N)), us.append(u), rs.append(r)
+            # ---- local payments
+            xf = x.reshape(-1)
+            if self.r_base is None:
+                self.r_base = r.clone()
+            dop = r - self.r_base                                          # dopamine (global)
+            self.r_base = self.r_base + cfg.base_rate * dop
+            dev_post = xf - self.x_mean
+            self.x_mean = self.x_mean + cfg.mean_rate * dev_post
+            self.trace = cfg.trace_decay * self.trace + wf * xin * dev_post[dst]
+            self.m_trace = cfg.pay_gamma * self.m_trace + dev_post.reshape(B, N)[:, self.out_slice]
+            income = self.inbox.clone()
+            income.view(B, N)[:, self.out_slice] += dop[:, None] * self.m_trace
+            denom = torch.zeros(B * N, device=self.device).index_add(0, dst, self.trace.abs()) + 1e-6
+            pay = cfg.hebb_pass * income[dst] * self.trace / denom[dst]   # signed, per axon (to its source)
+            sent = torch.zeros(B * N, device=self.device).index_add(0, dst, pay)
+            self.inbox = torch.zeros(B * N, device=self.device).index_add(0, src, pay)
+            kept = kept + income - sent
+            self.paid_in = self.paid_in + (dop[:, None] * self.m_trace).sum(-1)
+            self.kept_total = self.kept_total + (income - sent).view(B, N).sum(-1)
+            earn = earn + pay
+            xa_l.append(x), us.append(u), rs.append(r)
         self.x = x
-        xh, pre, u, r = torch.stack(xs), torch.stack(pres), torch.stack(us), torch.stack(rs)   # (k,B,...)
+        u, r, xa = torch.stack(us), torch.stack(rs), torch.stack(xa_l)
         self.score = r.mean(0)
         self.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)            # mean forward velocity
         self.u_rms = u.pow(2).mean((0, 2)).sqrt()
-        self.credit = self.segment_credit(xh, pre, u, r, W, bias)
+        self.credit = kept.reshape(B, N) / self.seg                        # income kept, per step
+        self.axon_earn = earn.reshape(B, N, self.K) / self.seg
         self.cost = self.own_cost()
         self.G = self.score - self.cost.sum(-1)
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
@@ -177,57 +231,16 @@ class CheetahEnv(ScaleEnv):
             self._first_G = self.G                                         # the segment before the first growth step
         self.ep_sum, self.ep_ret, self.ep_n = self.ep_sum + self.G, self.ep_ret + r.sum(0), self.ep_n + 1
         # activity features
-        xa = torch.stack([torch.cat([xh[t][:, :S], torch.tanh(pre[t])[:, S:]], -1) for t in range(self.seg)])
         self.act_mean, self.act_std = xa.mean(0), xa.std(0)
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
         self.gW = self.gb = None
 
-    def _future(self, r):
-        """Discounted reward of the next few steps (pay_gamma), minus its segment mean. (k,B)"""
-        ret, acc = torch.zeros_like(r), torch.zeros_like(r[0])
-        for t in reversed(range(r.shape[0])):
-            acc = r[t] + self.cfg.pay_gamma * acc
-            ret[t] = acc
-        return ret - ret.mean(0)
-
-    def segment_credit(self, xh, pre, u, r, W, bias):
-        """Market over one segment. Motors: r_mean / M + (u - u_mean)(r - r_mean) per step; every neuron
-        passes market_pass of its income to its suppliers one step back. (B,N), per step of the segment."""
-        cfg, B, N, M = self.cfg, self.B, self.N, self.M
-        k = xh.shape[0]
-        rm = r.mean(0)
-        if self.t == 0 and self.age == 0:                                  # a new net: its baseline starts here
-            self.r_base = rm.clone()
-        adv = rm - self.r_base                                             # better or worse than this net usually does
-        self.r_base = self.r_base + cfg.base_rate * (rm - self.r_base)
-        ret = self._future(r)                                              # a torque acts on the next few steps
-        pay = adv[None, :, None] / M + (u - u.mean(0)) * ret[..., None] * (1 - cfg.pay_gamma)   # (k,B,M)
-        wf, bf = W.reshape(-1), bias.reshape(-1)
-        nz = (W != 0).reshape(-1)
-        src, dst, wf = self.src[nz], self.dst[nz], wf[nz]
-        carry = torch.zeros(B * N, device=self.device)
-        kept = torch.zeros(B * N, device=self.device)
-        for t in reversed(range(k)):
-            R = carry.reshape(B, N).clone()
-            R[:, self.out_slice] += pay[t]
-            R = R.reshape(-1)
-            z = xh[t].reshape(-1)[src] * wf
-            denom = torch.zeros_like(R).index_add(0, dst, z.abs()) + 1e-6
-            if not cfg.market_fixed_keep:
-                denom = denom + bf.abs()
-            if cfg.market_signed:
-                share = z * torch.sign(pre[t].reshape(-1))[dst] / denom[dst]
-            else:
-                share = z.abs() / denom[dst]
-            passed = cfg.market_pass * R[dst] * share
-            carry = torch.zeros_like(R).index_add(0, src, passed)
-            if cfg.market_fixed_keep:
-                kept = kept + R * torch.where(self._is_input_flat, 1.0, 1.0 - cfg.market_pass)
-            else:
-                kept = kept + R - torch.zeros_like(R).index_add(0, dst, passed)
-        kept = kept + carry
-        return kept.reshape(B, N) / k
+    def observe(self) -> dict:
+        obs = super().observe()
+        gs = self.cfg.grad_scale * self.N / 16                             # as the income feature
+        obs["cand"] = torch.cat([obs["cand"], torch.tanh(gs * self.axon_earn)[..., None]], -1)
+        return obs
 
     def step(self, op, target, value):
         obs, rG, rown, done, info = super().step(op, target, value)
