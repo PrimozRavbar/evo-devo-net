@@ -185,6 +185,7 @@ class ScaleMAPPO:
             "cuts": env.blocked.float().sum((1, 2)).mean().item(),
             "awake": self._n_awake / T if env.cfg.wake_bg > 0 else 1.0,
             "alive": env.alive.float().mean().item() if hasattr(env, "alive") else 1.0,
+            "eta": env.eta[:, env.S:].mean().item() if hasattr(env, "eta") else 0.0,
             "births": getattr(env, "births", 0), "deaths": getattr(env, "deaths", 0),
             "ops": (ops / ops.sum()).tolist(),
         }

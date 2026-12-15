@@ -29,6 +29,12 @@ class ScaleEnvConfig:
     alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
     bank_init: float = 0.01
     div_bank: float = 0.02
+    plast_rate: float = 0.0      # >0: OP_PLAST: an agent sets its plasticity eta in [-1,1]; each segment its axons move
+                                 # w += plast_rate * eta * sign(w) * (the axon's slow earnings average, scaled per env)
+    hidden_noise: float = 0.0    # cheetah: hidden neurons' own noise; each earns dopamine x its noise trace too
+    plast_mode: str = "div"      # "div": earnings / w (dopamine x pre: node perturbation); "sign": sign(w) x earnings
+    plast_wmin: float = 0.05
+    life_currency: str = "all"   # savings from: all income ("all") or only the dopamine channel ("dop")
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated

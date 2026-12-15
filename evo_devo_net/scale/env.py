@@ -40,8 +40,8 @@ import torch
 from .config import ScaleEnvConfig
 from .world import MultiPatchWorld
 
-OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE = 0, 1, 2, 3, 4, 5
-N_OPS = 6
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST = 0, 1, 2, 3, 4, 5, 6
+N_OPS = 7
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
@@ -186,6 +186,7 @@ class ScaleEnv:
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
         self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap (starts free)
+        self.eta = torch.zeros(B, N, device=dev)                           # own plasticity (set by OP_PLAST)
         self.t = 0
         self.trial_gen = self._gen(layout_seed, 1)
         # reward trials: fixed for the episode (and shared by all envs), so a reward (a change of G or
@@ -573,7 +574,8 @@ class ScaleEnv:
         op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
                                prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
                                cut_mask.any(-1),
-                               (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price")], -1)
+                               (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price"),
+                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0)], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def incoming(self):
@@ -621,6 +623,9 @@ class ScaleEnv:
             self.bias = torch.where(setb, cfg.value_scale * value, self.bias)
         setp = (op == OP_PRICE) & ~self.is_input[None]
         self.price = torch.where(setp, (value / cfg.w_max).clamp(0, 1), self.price)   # value <= 0: free
+        if cfg.plast_rate > 0:                                             # the agent sets its own plasticity
+            setl = (op == OP_PLAST) & ~self.is_input[None]
+            self.eta = torch.where(setl, (value / cfg.w_max).clamp(-1, 1), self.eta)
         self.t += 1
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own

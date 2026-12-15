@@ -85,8 +85,8 @@ class CheetahEnv(ScaleEnv):
         port[: S + M] = _ports(device)
         self.port = port
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
-        self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 1                 # + savings
-        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 2   # + what the axon earned, target alive
+        self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
+        self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 3   # + what the axon earned (all, dopamine), target alive
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
         self.glob_dim = GLOB_DIM
         # bodies
@@ -96,6 +96,10 @@ class CheetahEnv(ScaleEnv):
         self.rng = np.random.default_rng(seed)
         self.obs_scale = torch.as_tensor(self._obs_scale(), dtype=torch.float32, device=device)
         self.x = torch.zeros(n_envs, self.N, device=device)                # network state (carried across segments)
+        ns = torch.zeros(self.N, device=device)
+        ns[self.out_slice] = cfg.motor_noise
+        ns[S + M:] = cfg.hidden_noise
+        self.noise_scale = ns                                              # each neuron's own noise
 
     # ------------------------------------------------------------------ bodies
     def _obs_scale(self):
@@ -171,12 +175,13 @@ class CheetahEnv(ScaleEnv):
         B, N, dev = self.B, self.N, self.device
         self.trace = torch.zeros(B * N * self.K, device=dev)               # per axon: w x_pre (x_post - mean)
         self.x_mean = torch.zeros(B * N, device=dev)                       # per neuron: running activity
-        self.m_trace = torch.zeros(B, self.M, device=dev)                  # per motor: torque deviation trace
+        self.m_trace = torch.zeros(B, N, device=dev)                       # per neuron: trace of its own noise
         self.r_base = None                                                 # per env: running reward
         self.inbox = torch.zeros(B * N, device=dev)                        # payments arriving next step (dopamine)
         self.ginbox = torch.zeros(B * N, device=dev)                       # ... (growth factor)
         self.axon_earn = torch.zeros(B, N, self.K, device=dev)             # per axon: payments received last segment
         self.earn_avg = torch.zeros(B, N, self.K, device=dev)              # per axon: their slow average (observed)
+        self.earn_avg_d = torch.zeros(B, N, self.K, device=dev)            # ... of the dopamine channel
         self.paid_in = torch.zeros(B, device=dev)                          # bookkeeping: all motor earnings
         self.kept_total = torch.zeros(B, device=dev)                       # bookkeeping: all income kept
         # life: hidden agents live on savings; a fraction start dormant (a pool of free places for births)
@@ -215,7 +220,9 @@ class CheetahEnv(ScaleEnv):
         x = self.x
         xa_l, us, rs = [], [], []
         kept = torch.zeros(B * N, device=self.device)
+        kept_d = torch.zeros(B * N, device=self.device)
         earn = torch.zeros_like(self.trace)
+        earn_d = torch.zeros_like(self.trace)
         motor = torch.zeros(B, N, dtype=torch.bool, device=self.device)
         motor[:, self.out_slice] = True
         motor = motor.reshape(-1)
@@ -225,8 +232,8 @@ class CheetahEnv(ScaleEnv):
             xin = xh.reshape(-1)[src]
             pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
             drive = pre.reshape(B, N).clone()
-            noise = cfg.motor_noise * torch.randn(B, M, generator=self.gen, device=self.device)
-            drive[:, self.out_slice] += noise                              # noisy motors: the body explores
+            noise = torch.randn(B, N, generator=self.gen, device=self.device) * self.noise_scale
+            drive = drive + noise                                          # noisy neurons: motors make the body explore
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
             u = x[:, self.out_slice]
             r = self._act(u)
@@ -241,16 +248,19 @@ class CheetahEnv(ScaleEnv):
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
             self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
             income = self.inbox.clone()                                    # dopamine channel: signed
-            income.view(B, N)[:, self.out_slice] += dop[:, None] * self.m_trace
+            income = income + (dop[:, None] * self.m_trace).reshape(-1)    # each noisy neuron: dopamine x own noise trace
             gincome = self.ginbox.clone()                                  # growth factor channel: unsigned
             gincome.view(B, N)[:, self.out_slice] += cfg.growth_factor
             self.paid_in = self.paid_in + cfg.growth_factor * M
             denom = torch.zeros(B * N, device=self.device).index_add(0, dst, self.trace.abs()) + 1e-6
             pay = cfg.hebb_pass * income[dst] * self.trace / denom[dst]   # signed, per axon (to its source)
             gpay = cfg.hebb_pass * gincome[dst] * self.trace.abs() / denom[dst]   # by the size of the contribution
-            sent = torch.zeros(B * N, device=self.device).index_add(0, dst, pay + gpay)
+            sent_d = torch.zeros(B * N, device=self.device).index_add(0, dst, pay)
+            kept_d = kept_d + income - sent_d                              # the dopamine channel's share
+            sent = sent_d + torch.zeros(B * N, device=self.device).index_add(0, dst, gpay)
             self.inbox = torch.zeros(B * N, device=self.device).index_add(0, src, pay)
             self.ginbox = torch.zeros(B * N, device=self.device).index_add(0, src, gpay)
+            earn_d = earn_d + pay
             pay = pay + gpay
             income = income + gincome
             kept = kept + income - sent
@@ -264,11 +274,26 @@ class CheetahEnv(ScaleEnv):
         self.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)            # mean forward velocity
         self.u_rms = u.pow(2).mean((0, 2)).sqrt()
         self.credit = kept.reshape(B, N) / self.seg                        # income kept, per step
+        self.credit_dop = kept_d.reshape(B, N) / self.seg                  # ... of it, from dopamine
         self.axon_earn = earn.reshape(B, N, self.K) / self.seg
         if self.t == 0 and self.age == 0:                                  # each synapse keeps a slow average of its earnings
             self.earn_avg = self.axon_earn.clone()
         else:
             self.earn_avg = self.earn_avg + cfg.earn_rate * (self.axon_earn - self.earn_avg)
+        ed = earn_d.reshape(B, N, self.K) / self.seg                       # ... of it, from dopamine
+        if self.t == 0 and self.age == 0:
+            self.earn_avg_d = ed.clone()
+        else:
+            self.earn_avg_d = self.earn_avg_d + cfg.earn_rate * (ed - self.earn_avg_d)
+        if cfg.plast_rate > 0 and rewards and hasattr(self, "eta"):        # own plasticity: follow own earnings
+            lim = cfg.value_scale * cfg.w_max
+            if cfg.plast_mode == "div":                                    # earnings per unit weight: dopamine x x_pre
+                wsafe = torch.where(self.W >= 0, 1.0, -1.0) * self.W.abs().clamp(min=cfg.plast_wmin)
+                g = self.earn_avg_d / wsafe * self.E
+            else:                                                          # sign(w) x earnings
+                g = torch.where(self.W >= 0, 1.0, -1.0) * self.earn_avg_d
+            g = torch.tanh(g / (g.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12))
+            self.W = ((self.W + cfg.plast_rate * self.eta[..., None] * g).clamp(-lim, lim)) * self.E
         self.cost = self.own_cost()
         if cfg.upkeep > 0:                                                 # living costs: every hidden agent alive pays
             self.cost = self.cost + cfg.upkeep * (self.alive & self.hidden)
@@ -276,7 +301,8 @@ class CheetahEnv(ScaleEnv):
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
         self.phi_own = self.phi_own + self.credit - self.cost
         if cfg.upkeep > 0 and rewards:
-            self.bank = torch.where(self.alive & self.hidden, self.bank + self.seg * (self.credit - self.cost), 0.0)
+            inc = self.credit_dop if cfg.life_currency == "dop" else self.credit
+            self.bank = torch.where(self.alive & self.hidden, self.bank + self.seg * (inc - self.cost), 0.0)
             self._life()
         if self.ep_n == 0:
             self._first_G = self.G                                         # the segment before the first growth step
@@ -310,6 +336,7 @@ class CheetahEnv(ScaleEnv):
         self.x = torch.where(dead, 0.0, self.x)
         self.trace = self.trace * self.E.reshape(-1)
         self.earn_avg = self.earn_avg * self.E
+        self.earn_avg_d = self.earn_avg_d * self.E
         self.bank = torch.where(dead, 0.0, self.bank)
 
     def _life(self):
@@ -387,9 +414,10 @@ class CheetahEnv(ScaleEnv):
         e = self.earn_avg                                                  # what each own axon earned (slow average), scaled per env
         e = e / (e.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
         sav = torch.tanh(self.bank / self.cfg.div_bank) if self.cfg.upkeep > 0 else torch.zeros_like(self.bank)
-        obs["own"] = torch.cat([obs["own"], sav[..., None]], -1)
+        obs["own"] = torch.cat([obs["own"], sav[..., None], self.eta[..., None]], -1)
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
-        obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
+        ed = self.earn_avg_d / (self.earn_avg_d.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
+        obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], torch.tanh(ed)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
         if "awake" in obs and self.cfg.upkeep > 0:
             obs["awake"] = obs["awake"] & self.alive
             self.awake = obs["awake"]
