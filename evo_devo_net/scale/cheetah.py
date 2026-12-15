@@ -14,8 +14,8 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   class's potential differences are exactly these flows.)
 * **Payments: local, signed, Hebbian, real time** (no backward pass, nothing global but dopamine).
   Dopamine d = reward - its running average. Motor m earns d * (a trace of its torque minus its running
-  mean). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's Hebbian trace
-  of |w| x_pre (x_post - mean x_post): a positive payment says raise w, a negative one lower it (below 0
+  mean). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's eligibility trace
+  of |w| x_pre (three-factor: the income carries dopamine x post, the split the pre): a positive payment says raise w, a negative one lower it (below 0
   if it goes on). It keeps the rest. Money moves one hop per step.
   Memory: one trace per axon, one running mean per neuron.
 * **Lifetime.** The net lives persist_episodes episodes (1000 control steps each); between them only
@@ -168,8 +168,8 @@ class CheetahEnv(ScaleEnv):
           motor m earns d * e_m, e_m a trace of its torque minus its running mean torque;
           neuron j's income = its motor earnings (if a motor) + payments that reached it this step;
           j pays each supplier i  hebb_pass * income_j * c_ij / sum_i |c_ij|, where c_ij is the axon's
-          Hebbian trace of |w_ij| x_i (x_j - mean x_j) (three-factor: dopamine x pre x post). The sign of a
-          payment says which way the weight should move: positive, raise w; negative, lower it (below 0
+          eligibility trace of |w_ij| x_i (three-factor: income carries dopamine x post, the share the pre).
+          The sign of a payment says which way the weight should move: positive, raise w; negative, lower it (below 0
           if it goes on); its size grows with |w|, the axon's stake;
           j keeps the rest; payments arrive at the suppliers on the next step (one hop per step)."""
         cfg, B, N, S, M = self.cfg, self.B, self.N, self.S, self.M
@@ -204,7 +204,7 @@ class CheetahEnv(ScaleEnv):
             self.r_base = self.r_base + cfg.base_rate * dop
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
-            self.trace = cfg.trace_decay * self.trace + wf.abs() * xin * dev_post[dst]   # sign: which way w should move
+            self.trace = cfg.trace_decay * self.trace + wf.abs() * xin          # pre-synaptic eligibility (stake |w|)
             self.m_trace = cfg.pay_gamma * self.m_trace + dev_post.reshape(B, N)[:, self.out_slice]
             income = self.inbox.clone()
             income.view(B, N)[:, self.out_slice] += dop[:, None] * self.m_trace
