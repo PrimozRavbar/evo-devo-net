@@ -659,3 +659,26 @@ through the hypernet: taylor credit (dG/dgate), the gradient features (dG/dw, dG
 agents, on by default) and the external lifetime learner (Adam through the world). Each hands the agents
 a global learning signal the framework does not allow. They are now off by default (`grad_features=False`,
 `learn_steps=0`); credit is the market. Agents see only local information plus the broadcast reward G.
+
+# Phase 5: the game, local only
+
+Framework: agents are neurons in a game; selfish, restrained by the game's rules to cooperate. Everything
+is local except the global reward (dopamine) and MAPPO, which trains the shared policy. No backprop or
+anything like it. Agents can be added (division) and removed (death). Goal: energy efficient, scalable:
+per step cost O(axons).
+
+* **Payments: local, signed, Hebbian, real time** (`scale/cheetah.py`). Dopamine d = reward - its running
+  average (rate 0.1 per control step). Motor m earns d x a trace of its own noise (node perturbation; its
+  input-driven activity follows the body state and confounds). Each neuron passes 80% of its income to its
+  suppliers split by each axon's eligibility trace of w x_pre (its signed contribution), keeps the rest;
+  payments arrive one hop per step. Memory: one trace per axon, one mean per neuron. Money is conserved.
+  Pay = income x w x pre, so an axon earns by having w on the side the signal points; a selfish agent moves
+  w that way, across 0 if need be.
+* **Offline check of the signal** (not part of the system: every weight nudged the way its income points,
+  w += lr sign(w) earn, 128 agents, 15 episodes): -262 -> about -170 (best -137); doing nothing ~ -240.
+  Earlier variants failed: splitting by a Hebbian pre x post trace (the post term then appears twice and its
+  sign is lost), motors paid by their torque deviation (confounded), a slow dopamine baseline (stride noise).
+* **Policy halved** (trunk 128, candidate encoder 32: 91k parameters).
+* **Event-driven decisions** (`--wake-bg`): an agent acts only when woken by surprise in its income, a
+  change at its axons, a dopamine surprise (with probability 0.2) or chance; asleep it no-ops and the
+  policy is not run for it. About 20% awake per segment; update time down about 3x.
