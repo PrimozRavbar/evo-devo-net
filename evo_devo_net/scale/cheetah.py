@@ -13,8 +13,8 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   its market income of the segment minus its costs. (phi_G and phi_own accumulate, so the base
   class's potential differences are exactly these flows.)
 * **Payments: local, signed, Hebbian, real time** (no backward pass, nothing global but dopamine).
-  Dopamine d = reward - its running average. Motor m earns d * (a trace of its torque minus its running
-  mean). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's eligibility trace
+  Dopamine d = reward - its running average. Motor m earns d * (a trace of its own noise: its fluctuation, not
+  the part its inputs drive, which would confound). Each neuron passes hebb_pass of its income to its suppliers, split by each axon's eligibility trace
   of |w| x_pre (three-factor: the income carries dopamine x post, the split the pre): a positive payment says raise w, a negative one lower it (below 0
   if it goes on). It keeps the rest. Money moves one hop per step.
   Memory: one trace per axon, one running mean per neuron.
@@ -165,7 +165,8 @@ class CheetahEnv(ScaleEnv):
 
         Payments are local and real-time (no backward pass). Each control step:
           dopamine d = r - running reward (global);
-          motor m earns d * e_m, e_m a trace of its torque minus its running mean torque;
+          motor m earns d * e_m, e_m a trace of its own noise (node perturbation: the input-driven part
+          of its activity follows the body state and would confound);
           neuron j's income = its motor earnings (if a motor) + payments that reached it this step;
           j pays each supplier i  hebb_pass * income_j * c_ij / sum_i |c_ij|, where c_ij is the axon's
           eligibility trace of |w_ij| x_i (three-factor: income carries dopamine x post, the share the pre).
@@ -191,8 +192,8 @@ class CheetahEnv(ScaleEnv):
             xin = xh.reshape(-1)[src]
             pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
             drive = pre.reshape(B, N).clone()
-            if cfg.motor_noise > 0:                                        # noisy motors: the body explores
-                drive[:, self.out_slice] += cfg.motor_noise * torch.randn(B, M, generator=self.gen, device=self.device)
+            noise = cfg.motor_noise * torch.randn(B, M, generator=self.gen, device=self.device)
+            drive[:, self.out_slice] += noise                              # noisy motors: the body explores
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
             u = x[:, self.out_slice]
             r = self._act(u)
@@ -205,7 +206,7 @@ class CheetahEnv(ScaleEnv):
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
             self.trace = cfg.trace_decay * self.trace + wf.abs() * xin          # pre-synaptic eligibility (stake |w|)
-            self.m_trace = cfg.pay_gamma * self.m_trace + dev_post.reshape(B, N)[:, self.out_slice]
+            self.m_trace = cfg.pay_gamma * self.m_trace + noise           # the motor's own fluctuation (not its input-driven part)
             income = self.inbox.clone()
             income.view(B, N)[:, self.out_slice] += dop[:, None] * self.m_trace
             denom = torch.zeros(B * N, device=self.device).index_add(0, dst, self.trace.abs()) + 1e-6
