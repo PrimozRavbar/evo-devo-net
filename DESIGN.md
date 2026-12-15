@@ -739,3 +739,20 @@ per step cost O(axons).
 * **Wiring was the limit.** Plasticity tunes existing axons only; with 4 random axons per agent the net
   plateaus. With 16 per agent (weights 0.1), TD dopamine, eligibility 0.95: velocity -0.12 -> **+0.17 m/s**
   (return -230 -> -60) by 80 chunks (8 nets, 80k steps each), still rising.
+* **Scripted rate and TD** (8 nets, eta +1, 16 axons): rate 0.006 -> **+0.33 m/s, return +32** by chunk 120
+  (plateau ~0.3); TD dopamine vs running-mean: 0.20 vs 0.12 m/s at chunk 120. 1024 agents: slower (0.12 at
+  chunk 228). Motor noise 0.3: no better.
+* **MAPPO with agents' own plasticity**, problems found and fixed:
+  - Market bug: an agent with no suppliers kept 100% of its income (else 20%), so agents cut every
+    supplier (8000 cuts, wiring gone). Now every neuron passes 80% on regardless; unclaimed shares are lost.
+  - Prices: the cap (1e-4 per axon) was 10x what an axon earns here, so every axon lost money. Cap 1e-5
+    (with growth factor 0.1).
+  - Hidden noise income (dopamine x own noise) is large and zero-mean: in an agent's reward it drowns the
+    steady axon earnings; under near-random exploration prunes outpace new axons and wiring collapses
+    (confirmed: without hidden noise wiring holds). `--money growth`: money (own reward) = kept growth factor;
+    dopamine x noise flows only as the learning signal. Wiring then holds and grows (~15 axons).
+  - Agents do not choose plasticity: eta drifts to ~0 (also when born with eta +1): one agent's plasticity
+    pays the whole net, not itself.
+* **Variant (needs sign-off): plasticity as a fixed local rule** (`--plast-fixed --eta-init 1`), MAPPO agents
+  control structure (new axons, prunes, biases, prices). m11: return -213 -> -67 by iteration 40, velocity
+  rising.
