@@ -16,7 +16,6 @@ class ScaleEnvConfig:
                                  # moving patches with mixed odors, worth set by a nonlinear teacher of odor and cue
     motor_noise: float = 0.5     # cheetah: motor activity is tanh(drive + motor_noise * N(0, 1)): exploration
     base_rate: float = 0.05      # cheetah: motors are paid the reward minus a running baseline (per env, this rate per segment)
-    grad_ema: float = 0.3        # cheetah: the observed perturbation gradient is averaged over segments at this rate
     pay_gamma: float = 0.8       # cheetah: a torque is paid against the reward of the next few steps (discount)
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:

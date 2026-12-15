@@ -60,7 +60,6 @@ def parse() -> ScaleConfig:
     ap.add_argument("--world", default=e.world, help="patch | multi (phase 3) | cheetah (phase 4)")
     ap.add_argument("--motor-noise", type=float, default=e.motor_noise, help="cheetah: motor noise (exploration)")
     ap.add_argument("--w-delta", type=float, default=e.w_delta, help=">0: weight / bias edits are increments of w_delta * value")
-    ap.add_argument("--grad-ema", type=float, default=e.grad_ema, help="cheetah: averaging rate of the observed gradient")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
     ap.add_argument("--n-patches", type=int, default=e.n_patches)
@@ -112,14 +111,14 @@ def parse() -> ScaleConfig:
     e.teacher_hidden, e.patch_sigma, e.patch_speed = a.teacher_hidden, a.patch_sigma, a.patch_speed
     if e.world == "multi":                                                 # the sensor count follows the world
         e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
-    e.seg_steps, e.motor_noise, e.w_delta, e.grad_ema = a.seg_steps, a.motor_noise, a.w_delta, a.grad_ema
+    e.seg_steps, e.motor_noise, e.w_delta = a.seg_steps, a.motor_noise, a.w_delta
     e.ticks = a.ticks
     e.feature_every = a.feature_every
     e.learn_l1 = a.learn_l1
     e.path_features = a.path_features
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, not a.no_grad_features
     if e.world == "cheetah":                                               # 17 sensors, 6 motors; agents learn online
-        e.n_sensors, e.learn_steps, e.eval_every = 17, 0, 1
+        e.n_sensors, e.grad_features, e.learn_steps, e.eval_every = 17, False, 0, 1
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
     p.store_body = not a.no_store_body

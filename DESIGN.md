@@ -647,3 +647,9 @@ learn while it runs (`scale/cheetah.py`, `--world cheetah`).
 * **Lifetime.** A net lives `persist_episodes` episodes; between them only the body resets.
 * Physics is cheap (about 38k control steps per second per core). One iteration (16 envs x 1 episode,
   512 agents) takes about 18 s: 9 s rollout, 8 s PPO update.
+
+**No backprop in the hypernet.** Agents see only local information: their own activity, their candidates'
+activity and correlations, and their market income. (A per-axon gradient estimate from the motors' noise,
+carried back through the net one step at a time, was tried and removed: it is backprop. Following it
+offline did improve the return, -231 to -123 over 20 episodes at a small step, but the agents never
+learned to use it from reward.) Weight and bias edits can be increments (`--w-delta`).

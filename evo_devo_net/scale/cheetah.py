@@ -59,6 +59,7 @@ class CheetahEnv(ScaleEnv):
         assert cfg.n_sensors == S, f"cheetah: n_sensors must be {S}"
         assert cfg.n_agents >= S + M, "not enough agents for the sensors and motors"
         assert cfg.learn_steps == 0, "cheetah: no external learner"
+        assert not cfg.grad_features, "cheetah: no backprop through the net (agents see local information only)"
         assert cfg.credit == "market"
         assert cfg.eval_every == 1, "cheetah: the net is run and scored every growth step"
         self.cfg, self.B, self.N, self.device = cfg, n_envs, cfg.n_agents, device
@@ -148,7 +149,7 @@ class CheetahEnv(ScaleEnv):
         W, bias = self.W * self.E, self.bias
         wf, bf = W.reshape(-1), bias.reshape(-1)
         x = self.x
-        xs, pres, us, rs, xo, ns = [], [], [], [], [], []
+        xs, pres, us, rs = [], [], [], []
         for _ in range(self.seg):
             s = self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
@@ -161,7 +162,7 @@ class CheetahEnv(ScaleEnv):
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
             u = x[:, self.out_slice]
             r = self._act(u)
-            xs.append(xh), pres.append(pre.reshape(B, N)), us.append(u), rs.append(r), xo.append(x), ns.append(eps)
+            xs.append(xh), pres.append(pre.reshape(B, N)), us.append(u), rs.append(r)
         self.x = x
         xh, pre, u, r = torch.stack(xs), torch.stack(pres), torch.stack(us), torch.stack(rs)   # (k,B,...)
         self.score = r.mean(0)
@@ -180,10 +181,7 @@ class CheetahEnv(ScaleEnv):
         self.act_mean, self.act_std = xa.mean(0), xa.std(0)
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
-        if cfg.grad_features:
-            self._perturbation_grads(xh, torch.stack(xo), torch.stack(ns), r, wf)
-        else:
-            self.gW = self.gb = None
+        self.gW = self.gb = None
 
     def _future(self, r):
         """Discounted reward of the next few steps (pay_gamma), minus its segment mean. (k,B)"""
@@ -192,38 +190,6 @@ class CheetahEnv(ScaleEnv):
             acc = r[t] + self.cfg.pay_gamma * acc
             ret[t] = acc
         return ret - ret.mean(0)
-
-    def _perturbation_grads(self, xh, x, eps, r, wf):
-        """Observed estimate of dR/dw for every candidate slot and dR/db (no weight is changed by it).
-        The motors' own noise against the reward that follows estimates dR/d(motor drive)
-        (node perturbation); one-step backpropagation through the net carries it to every neuron:
-        d_j(t) = (1 - x_j(t)^2) sum_k w_jk d_k(t+1), and dR/dw_ij = sum_t xh_i(t) d_j(t).
-        Averaged over segments (grad_ema) and scaled by the env's RMS."""
-        cfg, B, N, S = self.cfg, self.B, self.N, self.S
-        k = r.shape[0]
-        A = self._future(r)                                                # (k,B)
-        pert = eps / max(cfg.motor_noise, 1e-6) * A[..., None]             # (k,B,M)
-        d = torch.zeros(B * N, device=self.device)
-        gW = torch.zeros_like(wf)
-        gb = torch.zeros(B * N, device=self.device)
-        hid = (~self._is_input_flat).float()
-        for t in reversed(range(k)):
-            back = torch.zeros(B * N, device=self.device).index_add(0, self.src, wf * d[self.dst])
-            d = (1 - x[t].reshape(-1) ** 2) * back * hid
-            d = d.reshape(B, N)
-            d[:, self.out_slice] += pert[t]
-            d = d.reshape(-1)
-            gW = gW + xh[t].reshape(-1)[self.src] * d[self.dst]
-            gb = gb + d
-        gW, gb = gW.reshape(B, N, self.K), gb.reshape(B, N) * hid.reshape(B, N)
-        rms = (gW.pow(2).mean((1, 2)) + 1e-12).sqrt()[:, None]
-        gW, gb = gW / rms[..., None], gb / rms
-        if self.t == 0 and self.age == 0 or getattr(self, "gW_avg", None) is None:
-            self.gW_avg, self.gb_avg = gW, gb
-        else:
-            self.gW_avg = self.gW_avg + cfg.grad_ema * (gW - self.gW_avg)
-            self.gb_avg = self.gb_avg + cfg.grad_ema * (gb - self.gb_avg)
-        self.gW, self.gb = self.gW_avg / cfg.grad_scale, self.gb_avg / cfg.grad_scale   # observe: tanh(avg)
 
     def segment_credit(self, xh, pre, u, r, W, bias):
         """Market over one segment. Motors: r_mean / M + (u - u_mean)(r - r_mean) per step; every neuron
