@@ -694,3 +694,17 @@ per step cost O(axons).
   -195 -> about -160 (iterations 140-280), velocity -0.10 -> about 0, then back to about -190; edits still
   follow earnings at chance. The signal is there and the incentive is there but tiny: MAPPO does not find
   it in the noise of each agent's returns.
+* **Toy check of MAPPO's reach** (scratch): the same agents and policy in a game where each axon earns
+  w x s + noise (s a hidden per-axon direction). Noise 0: edits align with s (+0.50) within 20 iterations.
+  Noise 1 (per-step): no alignment in 200 iterations. The cheetah's per-axon earnings sit at about noise 2.
+  So the selfish incentive is right, but per-agent returns are too noisy for MAPPO to pick it up.
+* **Time to compete** (`--continuous`, `--upkeep`). Nets live long, continuous lives (persist-episodes
+  chunks; the body restarts every 1000 control steps, the net and its payment state run on); MAPPO
+  bootstraps each chunk's end with the value heads. Each motor's growth factor is a fixed budget split among
+  its suppliers by |contribution| (zero-sum: one supplier's gain is another's loss). Hidden agents live on
+  savings: income - costs - upkeep. Savings < 0: death (the agent's axons in and out go). Savings > div_bank:
+  division into a dormant place among its near candidates (half the savings, the parent's bias, half-strength
+  copies of its axons to targets the child can reach, an axon from the parent). Half the hidden places start
+  dormant. Population is set by the economy: roughly growth budget / upkeep.
+  First run (upkeep 1e-4): the population settled at about 37% of places with heavy turnover (about 75
+  births and deaths per net per 1000 steps); wiring sparse (0.3 axons per agent); return flat.
