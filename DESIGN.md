@@ -774,3 +774,6 @@ per step cost O(axons).
   (-123 at it 40 -> -207 at it 90): agents' weight/bias nudges are noise against the rule.
   `--struct-only` (m16: agents only make new axons, prune, set prices; plasticity sets weights and biases,
   i.e. P2.4's "Option 1" with local plasticity in place of backprop): -180 at it 40, also behind.
+* **Scale with plasticity** (scripted, TD 0.99, traces 0.98, 1 or 2 nets): 512 agents: 0.56 m/s, return
+  +100 at 1.05M steps; 1024: 0.37 m/s, +41 at 280k; **2048 (1 net): 0.49 m/s, return +115 at 120k** --
+  bigger learns faster so far. m16 (MAPPO, struct-only) at it 75: -154 (agents now no-op 95%).
