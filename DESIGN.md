@@ -756,3 +756,11 @@ per step cost O(axons).
 * **Variant (needs sign-off): plasticity as a fixed local rule** (`--plast-fixed --eta-init 1`), MAPPO agents
   control structure (new axons, prunes, biases, prices). m11: return -213 -> -67 by iteration 40, velocity
   rising.
+  m11 later: velocity ~0.15-0.2 m/s (sampled), no better than plasticity alone with no MAPPO (~0.28).
+* `--money paid` (an agent's money = what its axons are paid: growth + dopamine shares, not its own
+  dopamine x noise; ~16x less variance): wiring still collapses (0.2 axons). Dopamine-signed money is too
+  noisy for MAPPO at this scale; growth-only money keeps the wiring.
+* **Noise-free check**: the learned nets run worse with all noise off (-140 to -220 vs -60 to -120 noisy):
+  they rely on their own noise. Returns are reported with noise on (as for PPO's sampled actions).
+* **Rule tuning** (scripted, 8 nets): TD horizon 0.98 or traces 0.98 each help (~0.23-0.27 m/s at chunk 70
+  vs ~0.19); weight decay 0.002 per segment hurts.
