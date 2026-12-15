@@ -785,3 +785,6 @@ per step cost O(axons).
 * **Plasticity + life** (1024 agents, money = growth only, upkeep 3e-4, savings 0.3 at birth, divide at
   0.6, half the places alive at start): heavy turnover (~30 births/deaths per net per 1000 steps), about half
   the places alive; return +117, 0.58 m/s at chunk 195 vs 0.37 m/s for 1024 without life at chunk 280.
+* **Life vs no life, relaunched** (`r11`): 4096 places with life (21% alive, ~1300 births and deaths per
+  1000 steps): **+237, 0.63 m/s at chunk 80** vs +171 / 0.57 without life. 1024 with life: +104 / 0.51
+  at chunk 160 vs -127 / 0.18 without at 120. Single nets, noisy.
