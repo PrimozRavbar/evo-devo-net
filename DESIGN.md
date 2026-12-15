@@ -682,3 +682,15 @@ per step cost O(axons).
 * **Event-driven decisions** (`--wake-bg`): an agent acts only when woken by surprise in its income, a
   change at its axons, a dopamine surprise (with probability 0.2) or chance; asleep it no-ops and the
   policy is not run for it. About 20% awake per segment; update time down about 3x.
+* **Runs (512 agents, 16 envs, nets live 20 episodes, event-driven, w_delta 0.01).**
+  h1 (agents see the last segment's earnings): flat at about -190; agents' weight edits follow their
+  earnings at chance (50%). h2 (5x larger edits): worse (-283), still chance. h3 (agents see each synapse's
+  slow earnings average): chance. Scripted check: agents that follow their earnings do earn more than
+  random movers, but only about +0.00015 per step; with the G and income advantages normalized jointly,
+  that is invisible next to G's noise. h4 (`--separate-norm`): agents turned selfish (pruned losing axons;
+  wiring collapsed to about 3 per agent): money entered only as dopamine x noise, which averages about 0,
+  so an axon was a gamble with no expected profit. h5 (+ a growth factor channel: a steady income per motor
+  that flows back by |w x_pre|, like a neurotrophin supply): wiring holds (about 8 per agent); return
+  -195 -> about -160 (iterations 140-280), velocity -0.10 -> about 0, then back to about -190; edits still
+  follow earnings at chance. The signal is there and the incentive is there but tiny: MAPPO does not find
+  it in the noise of each agent's returns.
