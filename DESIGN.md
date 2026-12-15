@@ -768,3 +768,9 @@ per step cost O(axons).
   TD horizon 0.99 + traces 0.98: velocity 0.40 (150k steps) -> 0.46 m/s, return up to +109 (225k);
   TD 0.98 + traces 0.98: 0.48 m/s, return +106 at 300k. For comparison PPO (backprop) on the same
   hypernet: -157 (0.03 m/s) at 320k, +300 (0.49 m/s) at 1M, +1081 at 2.4M. Still rising.
+  Later: TD 0.99 holds at 0.47-0.50 m/s, return ~+110 (900k steps); TD 0.98 peaked (0.54, +151 at 450k)
+  then fell to ~0.27. 1024 agents (TD 0.99): 0.31 m/s at chunk 200.
+* **MAPPO + fixed plasticity with the tuned rule** (m15): worse than plasticity alone and degrading
+  (-123 at it 40 -> -207 at it 90): agents' weight/bias nudges are noise against the rule.
+  `--struct-only` (m16: agents only make new axons, prune, set prices; plasticity sets weights and biases,
+  i.e. P2.4's "Option 1" with local plasticity in place of backprop): -180 at it 40, also behind.
