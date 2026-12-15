@@ -3,3 +3,4 @@ __pycache__/
 runs/
 .pytest_cache/
 *.egg-info/
+MUJOCO_LOG.TXT
