@@ -732,3 +732,10 @@ per step cost O(axons).
 * **Exact REINFORCE eligibility** (diagnostic `plast_mode=elig`: per synapse, decayed post noise x pre,
   times dopamine): the same plateau (about +0.05 m/s). So the market's payment approximation is not what
   limits learning; node perturbation itself is slow here.
+* **Dopamine as a prediction error** (`dop_baseline`): 46% of (r - running mean) is predictable from the
+  body state before the action (gait), 33% from the motor noise (the signal). "lms": r - v.s (delta rule);
+  "td": r + 0.95 V(s') - V(s), V linear in the sensors (delta rule). Part of the global signal; the net's
+  weights are untouched by it. Alone, neither raised the ~+0.07 m/s plateau.
+* **Wiring was the limit.** Plasticity tunes existing axons only; with 4 random axons per agent the net
+  plateaus. With 16 per agent (weights 0.1), TD dopamine, eligibility 0.95: velocity -0.12 -> **+0.17 m/s**
+  (return -230 -> -60) by 80 chunks (8 nets, 80k steps each), still rising.
