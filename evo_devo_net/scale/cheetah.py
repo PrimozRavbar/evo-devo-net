@@ -246,8 +246,11 @@ class CheetahEnv(ScaleEnv):
             pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
             drive = pre.reshape(B, N).clone()
             noise = torch.randn(B, N, generator=self.gen, device=self.device) * self.noise_scale
+            clean = torch.tanh(drive)
             drive = drive + noise                                          # noisy neurons: motors make the body explore
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
+            if cfg.eff_noise:                                              # what each neuron is paid on: how much its own
+                noise = torch.tanh(drive) - clean                          # output actually wobbled (0 when saturated)
             u = x[:, self.out_slice]
             r = self._act(u)
             # ---- local payments
