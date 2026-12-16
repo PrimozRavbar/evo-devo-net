@@ -804,3 +804,7 @@ per step cost O(axons).
 Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight decay 0.003/segment (seed 0) -213 at 120: decay hurts. Results are strongly seed-dependent. 8192 + life: rate 0.0015 strips reached 0.22 m/s at chunk 299; centre body at rate 0.003 0.15-0.18 m/s by chunk 90-120 (strips at 0.003: ~0).
 
 **Correction.** Every sel.py result above (the scripted runs, including +584 at 4096 and the 8192 runs) used a hard-coded weight rule applied to all axons, with no agent decisions. It is not the system and does not count. From here on only MAPPO agents change weights and structure: no plast_rate, no eta, no fixed rule. Runs m17/m18: 512 agents, money=all, w_delta 0.01/0.03.
+
+## Phase 6: MAPPO only (agent system)
+- a1/a2 (audited PASS; MAPPO only, cuts allowed, w_delta 0.01/0.03): collapsed by mass cutting. Axons per agent went 16 -> 0.12 (a1, it 55) and 1.0 (a2, it 50); ret -223 / -305. Stopped.
+- Researcher's diagnosis: one 0.01 nudge on 1 of 32 axons per decision is ~32x too little edit throughput, and total money is too noisy a reward. New action OP_EDIT (--edit-all, audited PASS): one decision samples a value for every own axon from the shared per-axon head. Runs e1 (no cut), e2 (cuts), e3 (no cut, w_delta 0.03).
