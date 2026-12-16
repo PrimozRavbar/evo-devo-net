@@ -23,3 +23,12 @@
 - Never report a result that breaks the framework as progress. If unsure whether something breaks
   it, ask first.
 - No side tests or diagnostics unless they directly unblock the real system.
+
+## Agent system (.claude/agents/)
+- `experimenter`: writes code, launches runs.
+- `auditor`: independent and read-only. Every run must get a PASS before launch, and every result
+  must be CONFIRMED from raw logs before it reaches the user. Results it marks DOES NOT COUNT are
+  never reported as progress.
+- `researcher`: brings in framework-compatible ideas when experiments stall.
+- The main session orchestrates: picks the next hypothesis, sends it to the experimenter, routes
+  every launch and every result through the auditor, and reports to the user only audited results.
