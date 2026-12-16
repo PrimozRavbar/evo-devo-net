@@ -841,3 +841,5 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - Fix: bias_cost (each neuron pays bias_cost x |bias|; fixed, local energy). b4a/b4b: seed 4 with 1e-4 / 1e-3; b1b: seed 1 with 1e-3.
 - bias_cost: 1e-4 rescued seed 4 (b4a: +280..+380 at it 265-385, though |w| into motors grew to 8.7); 1e-3 held biases (0.27) but seed 4 still drifted to -542 (b4b) and seed 1 trapped (b1b, -598, |b| 0.45, |w| into motors 3.5). The trap is saturation in general (biases or weights). d0 (learner, no bias cost) +334 at it 595.
 - motor_noise_out (auditor PASS): motor noise is added to the torque, clipped to +-1, so a pinned motor's noise still moves it inward and its dopamine x noise pay carries a signed restoring signal. n1/n4/n0: seeds 1, 4, 0.
+- motor_noise_out: worse, rejected. At it 415: n1 (seed 1) -173, n4 (seed 4) -317 with hidden |b| -> 1.65, n0 (seed 0, a learner before) -442 with |w| into motors exploding to 19.7.
+- b4a (seed 4, bias_cost 1e-4) held +285..+340 to it 595 (weights into motors kept growing to 12.6). Seed sweep with bias_cost 1e-4: c1/c0/c2/c3.
