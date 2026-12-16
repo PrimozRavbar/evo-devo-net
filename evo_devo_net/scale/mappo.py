@@ -195,6 +195,13 @@ class ScaleMAPPO:
             "births": getattr(env, "births", 0), "deaths": getattr(env, "deaths", 0),
             "ops": (ops / ops.sum()).tolist(),
         }
+        M = env.M
+        to_m = (env.nbr >= S) & (env.nbr < S + M)                         # axons whose target is a motor
+        aw = (env.W * env.E).abs()
+        stats["b_motor"] = env.bias[:, S:S + M].abs().mean().item()
+        stats["b_hidden"] = env.bias[:, S + M:].abs().mean().item()
+        stats["w_to_motor"] = (aw * to_m).sum((1, 2)).mean().item() / M     # summed |w| into each motor
+        stats["w_mean"] = (aw.sum() / env.E.sum().clamp(min=1)).item()
         return batch, stats
 
     def update(self, batch):

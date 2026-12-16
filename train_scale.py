@@ -230,6 +230,7 @@ def main():
             print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  u {rec['u_rms']:.2f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
                   f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  awake {rec['awake']:.2f}  alive {rec['alive']:.2f} eta {rec['eta']:+.2f} b/d {rec['births']}/{rec['deaths']}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
+                  f"bm {rec.get('b_motor', 0):.2f} bh {rec.get('b_hidden', 0):.2f} wm {rec.get('w_to_motor', 0):.2f} w {rec.get('w_mean', 0):.3f}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
         if it % 50 == 0:
             save("model.pt", it)
