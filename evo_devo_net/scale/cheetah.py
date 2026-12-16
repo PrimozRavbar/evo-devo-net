@@ -314,6 +314,8 @@ class CheetahEnv(ScaleEnv):
             self.credit = kept_g.reshape(B, N) / self.seg                  # factor only; dopamine flows as a learning signal
         elif cfg.money == "paid":                                          # money = what its axons are paid (growth and dopamine
             self.credit = (kept_g + kept_p).reshape(B, N) / self.seg       # shares), not its own dopamine x noise
+        elif cfg.money == "dop":                                           # money = only the signed dopamine shares its axons
+            self.credit = kept_p.reshape(B, N) / self.seg                  # are paid downstream (no growth, no own noise)
         self.axon_earn = earn.reshape(B, N, self.K) / self.seg
         if self.t == 0 and self.age == 0:                                  # each synapse keeps a slow average of its earnings
             self.earn_avg = self.axon_earn.clone()
