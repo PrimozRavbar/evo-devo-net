@@ -790,3 +790,7 @@ per step cost O(axons).
   at chunk 160 vs -127 / 0.18 without at 120. Single nets, noisy.
   Later: 4096 with life **+260, 0.74 m/s at chunk 160** (no life: +147 / 0.56 at 120); 1024 with life
   ~0.45-0.52 m/s at chunks 280-400 (no life: 0.31 at 200). Life helps at both sizes.
+* **Best so far: 4096 places with life, +312, 0.76 m/s at chunk 400** (400k steps, one net; alive ~23%).
+  4096 without life: +299 at 180 then +114 at 200 (noisier). 8192 with life (rate 0.006): fails (-290 at
+  chunk 90); suspected cause: steps are normalized by the net-wide signal size, and in big nets most axons
+  earn ~0, so active axons take oversized steps. Testing rates 0.003 / 0.0015 at 8192.
