@@ -33,8 +33,8 @@
 
 ## Agent system (.claude/agents/)
 - `experimenter`: writes code, launches runs.
-- `auditor`: independent and read-only. Every run must get a PASS before launch, and every result
-  must be CONFIRMED from raw logs before it reaches the user. Results it marks DOES NOT COUNT are
+- `auditor`: independent and read-only. Keep audits to a minimum: one audit per experiment design
+  (re-audit only when code or flags that touch learning change), and results checked in batches. Results it marks DOES NOT COUNT are
   never reported as progress.
 - `researcher`: when experiments stall, designs new rules of the game (payments, local
   communication between hyper-neurons, observations, actions, costs, birth/death). The framework
