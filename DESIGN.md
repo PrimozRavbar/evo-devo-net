@@ -794,3 +794,6 @@ per step cost O(axons).
   4096 without life: +299 at 180 then +114 at 200 (noisier). 8192 with life (rate 0.006): fails (-290 at
   chunk 90); suspected cause: steps are normalized by the net-wide signal size, and in big nets most axons
   earn ~0, so active axons take oversized steps. Testing rates 0.003 / 0.0015 at 8192.
+  8192 with life at chunk 45: rate 0.003 ~0.15-0.18 m/s (best of the three); 0.0015 ~0; axon-only step
+  normalization (rate 0.006) ~0. 4096 without life slides later (+300 -> ~+30 by chunk 260, torques to
+  0.96); with life it stayed stable (u ~0.85).
