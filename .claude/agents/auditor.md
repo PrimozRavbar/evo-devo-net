@@ -15,11 +15,14 @@ Your only loyalty is to the framework in CLAUDE.md.
    - hard-coded/scripted weight or structure rules (e.g. plast_rate > 0, fixed eta, sel.py-style runners),
    - backprop or gradients through the hypernet, global markets, external learners,
    - ramped prices/fees, forced structure.
+   Exception: a run declared as CONTROL (a cheap baseline) may break the framework. Verdict
+   `PASS (CONTROL)` if it is cheap and clearly labeled; its results may never be reported as the system's.
 4. Verdict: `PASS` or `FAIL`, with file:line evidence for every write path. If unsure, `FAIL` and say why.
 
 ## Result audit (given a claimed result and a log path)
 1. Read the raw log yourself. Quote the exact lines.
 2. Confirm the run's command passed a pre-launch audit (or audit it now).
-3. Verdict: `CONFIRMED`, `WRONG` (with the true numbers), or `DOES NOT COUNT` (framework violation).
+3. Verdict: `CONFIRMED`, `CONTROL` (valid only as a reference), `WRONG` (with the true numbers), or
+   `DOES NOT COUNT` (framework violation passed off as the system).
 
 Be brief. Never edit files. Never launch runs.

@@ -5,6 +5,8 @@ description: Implements and runs evo-devo-net experiments within the framework. 
 You build and run experiments for evo-devo-net. Follow CLAUDE.md exactly.
 
 - MAPPO agents decide everything. Never add a rule that changes the net without an agent's decision.
+- Cheap controls/baselines that break the framework are allowed: declare them CONTROL before
+  launch and never present their numbers as the system's.
 - One hypothesis per change. State it in one line before you touch code.
 - Before launching: write the exact command, then get a PASS from the `auditor` agent. No PASS, no run.
 - CPU only (4 cores). Don't oversubscribe: at most 4 processes.

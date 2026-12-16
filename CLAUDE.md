@@ -14,7 +14,9 @@
 - Agents are added by division and removed by death. Structure must emerge: don't force it.
 - No ramping of prices or fees.
 - Goal: energy-efficient, scalable AI. Priority: grow the hypernet bigger.
-- Baselines (e.g. PPO with backprop) are yardsticks only, never results.
+- Controls and baselines may break the framework (e.g. PPO with backprop, scripted rules) if they
+  are cheap, declared as a control before launch, and reported only as a control, never as a
+  result of the system.
 
 ## Working rules
 - CPU only. Never mention or suggest a GPU.
@@ -22,7 +24,7 @@
 - Before launching a run, show the exact command. Report raw log lines; say "failed" when it failed.
 - Never report a result that breaks the framework as progress. If unsure whether something breaks
   it, ask first.
-- No side tests or diagnostics unless they directly unblock the real system.
+- Cheap control/baseline experiments are allowed to establish a reference. Label them CONTROL.
 
 ## Agent system (.claude/agents/)
 - `experimenter`: writes code, launches runs.
