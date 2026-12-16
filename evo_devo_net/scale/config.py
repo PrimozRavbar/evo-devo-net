@@ -29,6 +29,7 @@ class ScaleEnvConfig:
     alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
     bank_init: float = 0.01
     div_bank: float = 0.02
+    motor_own_dop: bool = False  # money=dop: motors also keep their share of their own dopamine x noise income
     eff_noise: bool = False      # cheetah: dopamine x noise pay uses the output's actual wobble, not the injected noise
     act_cost: float = 0.0        # cheetah: each non-sensor neuron pays act_cost x its mean squared activity (energy)
     allow_prune: bool = True     # False: no PRUNE action (a weight reaches 0 only by edits)

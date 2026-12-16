@@ -38,6 +38,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-w", type=float, default=e.init_w)
     ap.add_argument("--w-max", type=float, default=e.w_max)
     ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
+    ap.add_argument("--motor-own-dop", action="store_true", help="money=dop: motors keep their own dopamine x noise share")
     ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
     ap.add_argument("--act-cost", type=float, default=0.0, help="cheetah: neurons pay this x mean squared activity")
     ap.add_argument("--credit", default=e.credit, help="market | taylor | exact (reference only)")
@@ -133,6 +134,7 @@ def parse() -> ScaleConfig:
     e.allow_prune = not a.no_prune
     e.act_cost = a.act_cost
     e.eff_noise = a.eff_noise
+    e.motor_own_dop = a.motor_own_dop
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
