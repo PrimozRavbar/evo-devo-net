@@ -659,3 +659,148 @@ through the hypernet: taylor credit (dG/dgate), the gradient features (dG/dw, dG
 agents, on by default) and the external lifetime learner (Adam through the world). Each hands the agents
 a global learning signal the framework does not allow. They are now off by default (`grad_features=False`,
 `learn_steps=0`); credit is the market. Agents see only local information plus the broadcast reward G.
+
+# Phase 5: the game, local only
+
+Framework: agents are neurons in a game; selfish, restrained by the game's rules to cooperate. Everything
+is local except the global reward (dopamine) and MAPPO, which trains the shared policy. No backprop or
+anything like it. Agents can be added (division) and removed (death). Goal: energy efficient, scalable:
+per step cost O(axons).
+
+* **Payments: local, signed, Hebbian, real time** (`scale/cheetah.py`). Dopamine d = reward - its running
+  average (rate 0.1 per control step). Motor m earns d x a trace of its own noise (node perturbation; its
+  input-driven activity follows the body state and confounds). Each neuron passes 80% of its income to its
+  suppliers split by each axon's eligibility trace of w x_pre (its signed contribution), keeps the rest;
+  payments arrive one hop per step. Memory: one trace per axon, one mean per neuron. Money is conserved.
+  Pay = income x w x pre, so an axon earns by having w on the side the signal points; a selfish agent moves
+  w that way, across 0 if need be.
+* **Offline check of the signal** (not part of the system: every weight nudged the way its income points,
+  w += lr sign(w) earn, 128 agents, 15 episodes): -262 -> about -170 (best -137); doing nothing ~ -240.
+  Earlier variants failed: splitting by a Hebbian pre x post trace (the post term then appears twice and its
+  sign is lost), motors paid by their torque deviation (confounded), a slow dopamine baseline (stride noise).
+* **Policy halved** (trunk 128, candidate encoder 32: 91k parameters).
+* **Event-driven decisions** (`--wake-bg`): an agent acts only when woken by surprise in its income, a
+  change at its axons, a dopamine surprise (with probability 0.2) or chance; asleep it no-ops and the
+  policy is not run for it. About 20% awake per segment; update time down about 3x.
+* **Runs (512 agents, 16 envs, nets live 20 episodes, event-driven, w_delta 0.01).**
+  h1 (agents see the last segment's earnings): flat at about -190; agents' weight edits follow their
+  earnings at chance (50%). h2 (5x larger edits): worse (-283), still chance. h3 (agents see each synapse's
+  slow earnings average): chance. Scripted check: agents that follow their earnings do earn more than
+  random movers, but only about +0.00015 per step; with the G and income advantages normalized jointly,
+  that is invisible next to G's noise. h4 (`--separate-norm`): agents turned selfish (pruned losing axons;
+  wiring collapsed to about 3 per agent): money entered only as dopamine x noise, which averages about 0,
+  so an axon was a gamble with no expected profit. h5 (+ a growth factor channel: a steady income per motor
+  that flows back by |w x_pre|, like a neurotrophin supply): wiring holds (about 8 per agent); return
+  -195 -> about -160 (iterations 140-280), velocity -0.10 -> about 0, then back to about -190; edits still
+  follow earnings at chance. The signal is there and the incentive is there but tiny: MAPPO does not find
+  it in the noise of each agent's returns.
+* **Toy check of MAPPO's reach** (scratch): the same agents and policy in a game where each axon earns
+  w x s + noise (s a hidden per-axon direction). Noise 0: edits align with s (+0.50) within 20 iterations.
+  Noise 1 (per-step): no alignment in 200 iterations. The cheetah's per-axon earnings sit at about noise 2.
+  So the selfish incentive is right, but per-agent returns are too noisy for MAPPO to pick it up.
+* **Time to compete** (`--continuous`, `--upkeep`). Nets live long, continuous lives (persist-episodes
+  chunks; the body restarts every 1000 control steps, the net and its payment state run on); MAPPO
+  bootstraps each chunk's end with the value heads. Each motor's growth factor is a fixed budget split among
+  its suppliers by |contribution| (zero-sum: one supplier's gain is another's loss). Hidden agents live on
+  savings: income - costs - upkeep. Savings < 0: death (the agent's axons in and out go). Savings > div_bank:
+  division into a dormant place among its near candidates (half the savings, the parent's bias, half-strength
+  copies of its axons to targets the child can reach, an axon from the parent). Half the hidden places start
+  dormant. Population is set by the economy: roughly growth budget / upkeep.
+  First run (upkeep 1e-4): the population settled at about 37% of places with heavy turnover (about 75
+  births and deaths per net per 1000 steps); wiring sparse (0.3 axons per agent); return flat.
+* **PPO baseline (backprop; a yardstick only, not the system)** (`baselines/ppo_cheetah.py`, 16 envs,
+  1000-step episodes, 2.4M steps). The hypernet's own network trained end to end (512 neurons, every
+  candidate axon trainable, no direct sensor -> motor, one hop per control step, BPTT over 20 steps;
+  about 16k weights): -200 -> +300 at 1M steps -> **+1081** at 2.4M (1.31 m/s). A 64x64 MLP: +1057 at 1M
+  -> **+1377** at 2.4M. So the hypernet's architecture can run; the agents' runs sit at about -190.
+* **Selection alone** (policy no-ops; scratch `sel.py`, 8 nets of 512, init 8 random axons): with savings
+  from all income (upkeep 3e-5 or 1e-4) or from dopamine only, populations shrink to 6-16% of places or
+  die out; deaths follow pay swings, not long-run losses; return no better than a quiet net (~-200 to -240,
+  vs -340 for the untouched random net). Not a lever on its own.
+* **Own plasticity** (`--plast-rate`, OP_PLAST): an agent sets eta in [-1, 1]; each segment its axons move
+  w += rate x eta x g, g the axon's slow dopamine earnings (scaled per env), its bias by its own dopamine
+  income. Scripted, all agents eta fixed: following *all* earnings (growth factor included) inflates
+  weights (-550); dopamine-only, w += sign(w) x earnings: eta +1 about -250, eta -1 about -650 (the sign is
+  right, the effect small). "div" form g = earnings / w (= dopamine x pre: node perturbation, local).
+* **Noisy hidden neurons** (`hidden_noise`): every neuron adds its own noise and earns dopamine x its noise
+  trace (Williams' REINFORCE for stochastic units: three-factor, local + dopamine). With eta +1, rate 0.003:
+  -340 -> about -250 over 30 chunks (240k steps), slowly rising.
+* **Velocity check** (the -100 returns): with motor noise 0.5 standing still costs about -100 in control,
+  so return alone misleads. Scripted eta +1 (div, hidden noise 0.1-0.3, rate 0.003, 4 initial axons):
+  velocity -0.11 -> about +0.05 m/s, torques larger (0.41 -> 0.50): real learning, but small; plateaus by
+  ~100 chunks (8 nets, 100k steps each). Rate 0.01+: torques saturate (u -> 0.9), worse.
+* **Exact REINFORCE eligibility** (diagnostic `plast_mode=elig`: per synapse, decayed post noise x pre,
+  times dopamine): the same plateau (about +0.05 m/s). So the market's payment approximation is not what
+  limits learning; node perturbation itself is slow here.
+* **Dopamine as a prediction error** (`dop_baseline`): 46% of (r - running mean) is predictable from the
+  body state before the action (gait), 33% from the motor noise (the signal). "lms": r - v.s (delta rule);
+  "td": r + 0.95 V(s') - V(s), V linear in the sensors (delta rule). Part of the global signal; the net's
+  weights are untouched by it. Alone, neither raised the ~+0.07 m/s plateau.
+* **Wiring was the limit.** Plasticity tunes existing axons only; with 4 random axons per agent the net
+  plateaus. With 16 per agent (weights 0.1), TD dopamine, eligibility 0.95: velocity -0.12 -> **+0.17 m/s**
+  (return -230 -> -60) by 80 chunks (8 nets, 80k steps each), still rising.
+* **Scripted rate and TD** (8 nets, eta +1, 16 axons): rate 0.006 -> **+0.33 m/s, return +32** by chunk 120
+  (plateau ~0.3); TD dopamine vs running-mean: 0.20 vs 0.12 m/s at chunk 120. 1024 agents: slower (0.12 at
+  chunk 228). Motor noise 0.3: no better.
+* **MAPPO with agents' own plasticity**, problems found and fixed:
+  - Market bug: an agent with no suppliers kept 100% of its income (else 20%), so agents cut every
+    supplier (8000 cuts, wiring gone). Now every neuron passes 80% on regardless; unclaimed shares are lost.
+  - Prices: the cap (1e-4 per axon) was 10x what an axon earns here, so every axon lost money. Cap 1e-5
+    (with growth factor 0.1).
+  - Hidden noise income (dopamine x own noise) is large and zero-mean: in an agent's reward it drowns the
+    steady axon earnings; under near-random exploration prunes outpace new axons and wiring collapses
+    (confirmed: without hidden noise wiring holds). `--money growth`: money (own reward) = kept growth factor;
+    dopamine x noise flows only as the learning signal. Wiring then holds and grows (~15 axons).
+  - Agents do not choose plasticity: eta drifts to ~0 (also when born with eta +1): one agent's plasticity
+    pays the whole net, not itself.
+* **Variant (needs sign-off): plasticity as a fixed local rule** (`--plast-fixed --eta-init 1`), MAPPO agents
+  control structure (new axons, prunes, biases, prices). m11: return -213 -> -67 by iteration 40, velocity
+  rising.
+  m11 later: velocity ~0.15-0.2 m/s (sampled), no better than plasticity alone with no MAPPO (~0.28).
+* `--money paid` (an agent's money = what its axons are paid: growth + dopamine shares, not its own
+  dopamine x noise; ~16x less variance): wiring still collapses (0.2 axons). Dopamine-signed money is too
+  noisy for MAPPO at this scale; growth-only money keeps the wiring.
+* **Noise-free check**: the learned nets run worse with all noise off (-140 to -220 vs -60 to -120 noisy):
+  they rely on their own noise. Returns are reported with noise on (as for PPO's sampled actions).
+* **Rule tuning** (scripted, 8 nets): TD horizon 0.98 or traces 0.98 each help (~0.23-0.27 m/s at chunk 70
+  vs ~0.19); weight decay 0.002 per segment hurts.
+* **Long runs per net** (scripted eta +1, 2 nets each, 16 axons, rate 0.006, hidden noise 0.3; `r10`):
+  TD horizon 0.99 + traces 0.98: velocity 0.40 (150k steps) -> 0.46 m/s, return up to +109 (225k);
+  TD 0.98 + traces 0.98: 0.48 m/s, return +106 at 300k. For comparison PPO (backprop) on the same
+  hypernet: -157 (0.03 m/s) at 320k, +300 (0.49 m/s) at 1M, +1081 at 2.4M. Still rising.
+  Later: TD 0.99 holds at 0.47-0.50 m/s, return ~+110 (900k steps); TD 0.98 peaked (0.54, +151 at 450k)
+  then fell to ~0.27. 1024 agents (TD 0.99): 0.31 m/s at chunk 200.
+* **MAPPO + fixed plasticity with the tuned rule** (m15): worse than plasticity alone and degrading
+  (-123 at it 40 -> -207 at it 90): agents' weight/bias nudges are noise against the rule.
+  `--struct-only` (m16: agents only make new axons, prune, set prices; plasticity sets weights and biases,
+  i.e. P2.4's "Option 1" with local plasticity in place of backprop): -180 at it 40, also behind.
+* **Scale with plasticity** (scripted, TD 0.99, traces 0.98, 1 or 2 nets): 512 agents: 0.56 m/s, return
+  +100 at 1.05M steps; 1024: 0.37 m/s, +41 at 280k; **2048 (1 net): 0.49 m/s, return +115 at 120k** --
+  bigger learns faster so far. m16 (MAPPO, struct-only) at it 75: -154 (agents now no-op 95%).
+  2048 dip at chunk 180 was transient: +156 / +170 (0.52-0.56 m/s) at chunks 210-240. **4096 (1 net):
+  +109 at chunk 60, +171 at 80, ~0.56 m/s** (~9 s per 1000 control steps on one core). Slow-normalized
+  steps (2048): +152 at chunk 80; rate 0.003: slower (~0.3 m/s). Bigger nets learn faster.
+* **Container restart cut these runs short.** 4096 (1 net): **+204, 0.61 m/s at chunk 160** (best so far).
+  2048 slow-norm: +155 at 180, then ~0 (torques up to 0.9). 8192: unstable early (-766 at chunk 15, -247 at 45).
+* **Plasticity + life** (1024 agents, money = growth only, upkeep 3e-4, savings 0.3 at birth, divide at
+  0.6, half the places alive at start): heavy turnover (~30 births/deaths per net per 1000 steps), about half
+  the places alive; return +117, 0.58 m/s at chunk 195 vs 0.37 m/s for 1024 without life at chunk 280.
+* **Life vs no life, relaunched** (`r11`): 4096 places with life (21% alive, ~1300 births and deaths per
+  1000 steps): **+237, 0.63 m/s at chunk 80** vs +171 / 0.57 without life. 1024 with life: +104 / 0.51
+  at chunk 160 vs -127 / 0.18 without at 120. Single nets, noisy.
+  Later: 4096 with life **+260, 0.74 m/s at chunk 160** (no life: +147 / 0.56 at 120); 1024 with life
+  ~0.45-0.52 m/s at chunks 280-400 (no life: 0.31 at 200). Life helps at both sizes.
+* **Best so far: 4096 places with life, +312, 0.76 m/s at chunk 400** (400k steps, one net; alive ~23%).
+  4096 without life: +299 at 180 then +114 at 200 (noisier). 8192 with life (rate 0.006): fails (-290 at
+  chunk 90); suspected cause: steps are normalized by the net-wide signal size, and in big nets most axons
+  earn ~0, so active axons take oversized steps. Testing rates 0.003 / 0.0015 at 8192.
+  8192 with life at chunk 45: rate 0.003 ~0.15-0.18 m/s (best of the three); 0.0015 ~0; axon-only step
+  normalization (rate 0.006) ~0. 4096 without life slides later (+300 -> ~+30 by chunk 260, torques to
+  0.96); with life it stayed stable (u ~0.85).
+* 4096 without life, chunk 300: **+502, 1.06 m/s** (one body episode; torques ~0.98). 8192 with life at
+  chunk 90: rates 0.006 / 0.003 / axon-norm all ~0 or negative; 0.0015: ~0.13 m/s, slowly rising.
+
+4096 without life peaked at +584 (1.12 m/s) at chunk 320, then swung back to +110..+170 (u ~0.9). The life result did not reproduce: seed 1 (alive_frac 0.25) stayed near 0 m/s through chunk 220 (seed 0: +200 at the same point). 8192 with life at rate 0.0015: ~0.2 m/s at chunk 195. Next: a seed-1 check of the no-life 4096 run, and 8192 with the body at the centre (placement=center; short paths whatever N).
+Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight decay 0.003/segment (seed 0) -213 at 120: decay hurts. Results are strongly seed-dependent. 8192 + life: rate 0.0015 strips reached 0.22 m/s at chunk 299; centre body at rate 0.003 0.15-0.18 m/s by chunk 90-120 (strips at 0.003: ~0).
+
+**Correction.** Every sel.py result above (the scripted runs, including +584 at 4096 and the 8192 runs) used a hard-coded weight rule applied to all axons, with no agent decisions. It is not the system and does not count. From here on only MAPPO agents change weights and structure: no plast_rate, no eta, no fixed rule. Runs m17/m18: 512 agents, money=all, w_delta 0.01/0.03.

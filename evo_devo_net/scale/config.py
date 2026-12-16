@@ -15,8 +15,38 @@ class ScaleEnvConfig:
     world: str = "patch"         # "patch" (one or two patches, as above) or "multi": the phase 3 world (world.py):
                                  # moving patches with mixed odors, worth set by a nonlinear teacher of odor and cue
     motor_noise: float = 0.5     # cheetah: motor activity is tanh(drive + motor_noise * N(0, 1)): exploration
-    base_rate: float = 0.05      # cheetah: motors are paid the reward minus a running baseline (per env, this rate per segment)
-    pay_gamma: float = 0.8       # cheetah: a torque is paid against the reward of the next few steps (discount)
+    base_rate: float = 0.1       # cheetah: dopamine = reward - its running average (this rate per control step)
+    mean_rate: float = 0.01      # cheetah: rate of each neuron's running mean activity
+    trace_decay: float = 0.9     # cheetah: decay per control step of each axon's Hebbian trace
+    growth_factor: float = 0.01  # cheetah: steady income per motor per control step (neurotrophin supply)
+    earn_rate: float = 0.05      # cheetah: each synapse's running average of its earnings (per segment; observed)
+    hebb_pass: float = 0.8       # cheetah: share of its income a neuron passes to its suppliers
+    pay_gamma: float = 0.8       # cheetah: decay per control step of a motor's torque-deviation trace
+    continuous: bool = False     # cheetah: the net lives persist_episodes chunks of growth steps without stopping;
+                                 # the body restarts every body_steps control steps; MAPPO bootstraps each chunk's end
+    body_steps: int = 1000
+    upkeep: float = 0.0          # cheetah, >0: life. Hidden agents pay this per control step from savings; broke -> death;
+    alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
+    bank_init: float = 0.01
+    div_bank: float = 0.02
+    plast_rate: float = 0.0      # >0: OP_PLAST: an agent sets its plasticity eta in [-1,1]; each segment its axons move
+                                 # w += plast_rate * eta * sign(w) * (the axon's slow earnings average, scaled per env)
+    hidden_noise: float = 0.0    # cheetah: hidden neurons' own noise; each earns dopamine x its noise trace too
+    dop_baseline: str = "ema"    # dopamine = reward - running average ("ema"), - a prediction from the body state ("lms"), or a TD error ("td")
+    lms_rate: float = 0.01
+    td_gamma: float = 0.95       # "td": dopamine = r + td_gamma V(s') - V(s)
+    struct_only: bool = False    # cheetah: agents only make, prune and cut axons and set prices (no weight/bias nudges)
+    plast_fixed: bool = False    # plasticity is a fixed local rule (eta = eta_init; OP_PLAST off)
+    eta_init: float = 0.0        # each agent's plasticity at birth (it may change it with OP_PLAST)
+    plast_mode: str = "div"      # "div": earnings / w (dopamine x pre: node perturbation); "sign": sign(w) x earnings
+    plast_wmin: float = 0.05
+    plast_norm: str = "now"      # plasticity steps scaled by the signal's size now ("now") or a slow average ("slow")
+    plast_norm_rate: float = 0.002
+    plast_decay: float = 0.0     # weights shrink by this fraction per segment (plasticity on)
+    money: str = "all"           # cheetah: an agent's money (own reward): all kept income, only the growth factor, or
+                                 # "paid": what its axons are paid (growth + dopamine shares; not its own dopamine x noise)
+                                 # ("growth"; dopamine x noise then flows only as a learning signal for plasticity)
+    life_currency: str = "all"   # savings from: all income ("all") or only the dopamine channel ("dop")
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
                                  # a fixed heading, so a late command never arrives rotated
@@ -78,7 +108,7 @@ class ScaleEnvConfig:
                                  # transfer: the global axon_fee goes to the axon's target; sink: it is lost
     price_max: float = 1e-4      # cap on a posted price (about a tenth of what a useful axon earns); fixed.
                                  # A price action maps value/w_max, clipped to 0..1, to the cap: 0 or less is free
-    n_markers: int = 4
+    n_markers: int = 0           # random per-agent tags; 0 = none (they are noise to the policy)
     # credit (per-agent reward) without ablations
     credit: str = "market"       # taylor: first-order D_i = dG/dgate_i (one backward pass)
                                  # market: food is paid to the motors and flows back along axons
@@ -89,6 +119,13 @@ class ScaleEnvConfig:
                                     # reward for cutting useful suppliers). False: bias counts as a share kept
     market_signed: bool = False  # market: split by signed input share (inputs against the net drive are
                                  # charged) instead of |input| share
+    wake_bg: float = 0.0         # >0: event-driven decisions. An agent acts only when woken: by surprise in its income
+                                 # (|z| > wake_z against its running mean and spread), a change at its axons (new or
+                                 # lost incoming axon, own axon cut), a dopamine surprise (each agent with wake_dop),
+                                 # or at random with this rate. Asleep: no-op, and the policy is not run for it.
+    wake_z: float = 2.0
+    wake_dop: float = 0.2
+    wake_rate: float = 0.1       # rate of the running income / G statistics
     actors_per_step: int = 0     # >0: only this many random agents per env may edit at each growth step
                                  # (the others no-op). An actor's own reward is then the change of G
                                  # caused by the step, split among the actors: with 1 actor it is exactly
@@ -121,8 +158,8 @@ class ScaleEnvConfig:
 
 @dataclass
 class ScaleModelConfig:
-    enc_hidden: int = 256
-    cand_hidden: int = 64
+    enc_hidden: int = 64
+    cand_hidden: int = 16
     init_log_std: float = -2.5     # quiet start: weights and biases ~ +-0.8 (w = w_max * tanh(u)), so the
                                    # first random networks do not drown the sensors (large random motor
                                    # biases fix the vote and no axon can steer)

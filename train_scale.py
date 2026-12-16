@@ -60,6 +60,29 @@ def parse() -> ScaleConfig:
     ap.add_argument("--world", default=e.world, help="patch | multi (phase 3) | cheetah (phase 4)")
     ap.add_argument("--motor-noise", type=float, default=e.motor_noise, help="cheetah: motor noise (exploration)")
     ap.add_argument("--w-delta", type=float, default=e.w_delta, help=">0: weight / bias edits are increments of w_delta * value")
+    ap.add_argument("--enc-hidden", type=int, default=cfg.model.enc_hidden, help="policy trunk width")
+    ap.add_argument("--cand-hidden", type=int, default=cfg.model.cand_hidden, help="policy candidate encoder width")
+    ap.add_argument("--wake-bg", type=float, default=e.wake_bg, help=">0: event-driven decisions (random wake rate)")
+    ap.add_argument("--wake-z", type=float, default=e.wake_z)
+    ap.add_argument("--growth-factor", type=float, default=e.growth_factor, help="cheetah: steady income per motor per step")
+    ap.add_argument("--continuous", action="store_true", help="cheetah: continuous lives (persist-episodes = chunks per life)")
+    ap.add_argument("--upkeep", type=float, default=0.0, help="cheetah: life (savings, death, division) with this upkeep")
+    ap.add_argument("--alive-frac", type=float, default=0.5)
+    ap.add_argument("--bank-init", type=float, default=0.01)
+    ap.add_argument("--div-bank", type=float, default=0.02)
+    ap.add_argument("--plast-rate", type=float, default=0.0, help="cheetah: OP_PLAST, agents set their own plasticity")
+    ap.add_argument("--hidden-noise", type=float, default=0.0, help="cheetah: hidden neurons' own noise (earn dopamine x noise)")
+    ap.add_argument("--n-markers", type=int, default=0, help="random per-agent marker dims seen by the policy (0 = none)")
+    ap.add_argument("--dop-baseline", choices=["ema", "lms", "td"], default="ema")
+    ap.add_argument("--td-gamma", type=float, default=0.95)
+    ap.add_argument("--pay-gamma", type=float, default=0.8, help="decay of each neuron's noise trace")
+    ap.add_argument("--trace-decay", type=float, default=0.9, help="decay of each axon's contribution trace")
+    ap.add_argument("--plast-mode", choices=["div", "sign", "elig"], default="div")
+    ap.add_argument("--money", choices=["all", "growth", "paid"], default="all")
+    ap.add_argument("--eta-init", type=float, default=0.0)
+    ap.add_argument("--plast-fixed", action="store_true")
+    ap.add_argument("--struct-only", action="store_true", help="cheetah: agents decide wiring only; plasticity sets weights")
+    ap.add_argument("--earn-rate", type=float, default=e.earn_rate, help="cheetah: per-synapse earnings average rate")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
     ap.add_argument("--n-patches", type=int, default=e.n_patches)
@@ -112,6 +135,16 @@ def parse() -> ScaleConfig:
     e.teacher_hidden, e.patch_sigma, e.patch_speed = a.teacher_hidden, a.patch_sigma, a.patch_speed
     if e.world == "multi":                                                 # the sensor count follows the world
         e.n_sensors = e.odor_ring * e.n_odors + e.n_odors + e.cue_dims
+    cfg.model.enc_hidden, cfg.model.cand_hidden = a.enc_hidden, a.cand_hidden
+    e.continuous = a.continuous
+    e.plast_rate = a.plast_rate
+    e.money = a.money
+    e.eta_init, e.plast_fixed, e.struct_only = a.eta_init, a.plast_fixed, a.struct_only
+    e.hidden_noise, e.dop_baseline, e.td_gamma = a.hidden_noise, a.dop_baseline, a.td_gamma
+    e.n_markers = a.n_markers
+    e.pay_gamma, e.trace_decay, e.plast_mode = a.pay_gamma, a.trace_decay, a.plast_mode
+    e.upkeep, e.alive_frac, e.bank_init, e.div_bank = a.upkeep, a.alive_frac, a.bank_init, a.div_bank
+    e.wake_bg, e.wake_z, e.earn_rate, e.growth_factor = a.wake_bg, a.wake_z, a.earn_rate, a.growth_factor
     e.seg_steps, e.motor_noise, e.w_delta = a.seg_steps, a.motor_noise, a.w_delta
     e.ticks = a.ticks
     e.feature_every = a.feature_every
@@ -185,7 +218,7 @@ def main():
         del recent[:-20]
         if it % cfg.log_every == 0 or it == 1:
             print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  u {rec['u_rms']:.2f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
-                  f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
+                  f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  awake {rec['awake']:.2f}  alive {rec['alive']:.2f} eta {rec['eta']:+.2f} b/d {rec['births']}/{rec['deaths']}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
         if it % 50 == 0:

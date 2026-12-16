@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from .config import ScaleConfig
-from .env import N_OPS, ScaleEnv
+from .env import N_OPS, OP_NOOP, ScaleEnv
 from .model import LocalActorCritic
 
 def make_env(cfg, n_envs, device, seed=0):
@@ -31,11 +31,12 @@ AGENT_KEYS = ("own", "cand", "op_mask", "set_mask", "prune_mask", "cut_mask")
 ENV_KEYS = ("pooled", "glob")
 
 
-def gae(rewards, values, gamma, lam):
+def gae(rewards, values, gamma, lam, boot=None):
+    """boot: the value after the last step (a life that goes on), else 0."""
     T = rewards.shape[0]
     adv, last = torch.zeros_like(rewards), torch.zeros_like(rewards[0])
     for t in reversed(range(T)):
-        next_v = values[t + 1] if t + 1 < T else torch.zeros_like(values[0])
+        next_v = values[t + 1] if t + 1 < T else (boot if boot is not None else torch.zeros_like(values[0]))
         last = rewards[t] + gamma * next_v - values[t] + gamma * lam * last
         adv[t] = last
     return adv, adv + values
@@ -47,7 +48,8 @@ def _norm(x):
 
 class AlphaLearner(nn.Module):
     """Learned selfishness: each env draws alpha = sigmoid(z), z ~ N(mu, sigma). The policy sees alpha;
-    mu and log sigma follow REINFORCE on the envs' final G (food), never on the agents' own rewards."""
+    mu and log sigma follow REINFORCE on the envs' G (food), never on the agents' own rewards. A net that
+    lives on across rollouts is scored by its change in G over the rollout, not its inherited level."""
 
     def __init__(self, alpha0: float, sigma0: float):
         super().__init__()
@@ -93,6 +95,26 @@ class ScaleMAPPO:
             o[k] = obs[k][:, None].expand(-1, N, -1)
         return o
 
+    def _act(self, ao, awake, keep):
+        """The policy runs only for the awake agents and the stored ones (event-driven decisions); the
+        rest no-op. Returns full (B,N) tensors (logp and values 0 where the policy did not run)."""
+        if awake is None:
+            return self.model.act(ao)
+        B, N = awake.shape
+        sel = awake.clone()
+        sel[torch.arange(B, device=awake.device)[:, None], keep] = True
+        bi, ai = sel.nonzero(as_tuple=True)
+        sub = {k: v[bi, ai] for k, v in ao.items()}
+        op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
+        op = torch.full((B, N), OP_NOOP, dtype=op_s.dtype, device=awake.device)
+        target = torch.zeros((B, N), dtype=tg_s.dtype, device=awake.device)
+        u = torch.zeros((B, N), dtype=u_s.dtype, device=awake.device)
+        logp = torch.zeros((B, N), dtype=lp_s.dtype, device=awake.device)
+        values = torch.zeros((B, N, v_s.shape[-1]), dtype=v_s.dtype, device=awake.device)
+        op[bi, ai], target[bi, ai], u[bi, ai], logp[bi, ai], values[bi, ai] = op_s, tg_s, u_s, lp_s, v_s
+        self._n_awake = self._n_awake + awake.float().mean().item()
+        return op, target, u, logp, values
+
     @torch.no_grad()
     def play(self, deterministic: bool = False, layout_seed: int | None = None):
         env = self.env
@@ -117,14 +139,16 @@ class ScaleMAPPO:
         else:
             z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
         obs = env.reset()
+        cont = (getattr(env, "age", None) or 0) > 0 and getattr(self, "_prev_G", None) is not None
         buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
         ops = torch.zeros(N_OPS, device=dev)
+        self._n_awake = 0.0
         with torch.no_grad():
             for _ in range(T):
                 ao = self._agent_obs(obs, N)
                 if sequential:
                     keep = env.actor_idx
-                op, target, u, logp, values = self.model.act(ao)
+                op, target, u, logp, values = self._act(ao, obs.get("awake"), keep)
                 for k in AGENT_KEYS + ENV_KEYS:
                     buf[k].append(ao[k][bi, keep])
                 for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
@@ -135,10 +159,20 @@ class ScaleMAPPO:
                 buf["rown"].append(rown[bi, keep])
                 buf["alpha"].append(env.alpha[:, None].expand(B, keep.shape[1]))
         batch = {k: torch.stack(v) for k, v in buf.items()}               # (T,B,Sa,...)
-        if z is not None:                                                 # selfishness follows food
+        if getattr(env, "life_goes_on", lambda: False)():                 # continuous life: bootstrap the chunk's end
+            ao = self._agent_obs(obs, N)
+            sub = {k: v[bi, keep].reshape(-1, *v.shape[2:]) for k, v in ao.items()}
+            with torch.no_grad():
+                h = self.model._actor(sub)[0]
+                batch["boot"] = self.model.values(sub, h).reshape(B, keep.shape[1], 2)
+        if z is not None:                                                 # selfishness follows food:
+            # a net that lives on is judged by its improvement while this alpha was in force,
+            # not by the level it inherited from earlier rollouts
+            score = info["G"] - self._prev_G if cont else info["G"]
             self.alpha_opt.zero_grad()
-            self.alpha.loss(z, info["G"]).backward()
+            self.alpha.loss(z, score).backward()
             self.alpha_opt.step()
+        self._prev_G = info["G"].detach().clone()
         outdeg, _ = env.degrees()
         S = env.S
         stats = {
@@ -155,6 +189,10 @@ class ScaleMAPPO:
             "alpha": torch.sigmoid(self.alpha.mu).item() if self.cfg.ppo.learn_alpha else self.cfg.env.alpha,
             "alpha_sigma": self.alpha.log_sigma.exp().item() if self.cfg.ppo.learn_alpha else 0.0,
             "cuts": env.blocked.float().sum((1, 2)).mean().item(),
+            "awake": self._n_awake / T if env.cfg.wake_bg > 0 else 1.0,
+            "alive": env.alive.float().mean().item() if hasattr(env, "alive") else 1.0,
+            "eta": env.eta[:, env.S:].mean().item() if hasattr(env, "eta") else 0.0,
+            "births": getattr(env, "births", 0), "deaths": getattr(env, "deaths", 0),
             "ops": (ops / ops.sum()).tolist(),
         }
         return batch, stats
@@ -165,8 +203,9 @@ class ScaleMAPPO:
         vals = batch["values"]
         # sequential actors: every stored sample is a different agent's single edit, paid at once
         gamma = 0.0 if self.cfg.env.actors_per_step > 0 else p.gamma
-        advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda)
-        advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda)
+        boot = batch.pop("boot", None)
+        advG, retG = gae(batch["rG"], vals[..., 0], gamma, p.gae_lambda, None if boot is None else boot[..., 0])
+        advO, retO = gae(batch["rown"], vals[..., 1], gamma, p.gae_lambda, None if boot is None else boot[..., 1])
         if p.joint_norm:                                                  # one scale (food): alpha sets the balance,
             adv = _norm(alpha * advG + (1 - alpha) * advO)                # and a small fee stays small
         else:

@@ -8,7 +8,7 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal
 
 from .config import ScaleModelConfig
-from .env import N_OPS, OP_CUT, OP_PRICE, OP_PRUNE, OP_SET_W
+from .env import N_OPS, OP_CUT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W
 
 NEG = -1e9
 
@@ -67,7 +67,7 @@ class LocalActorCritic(nn.Module):
 
     @staticmethod
     def _uses(op):
-        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT), (op <= 1) | (op == OP_PRICE)   # target, value used
+        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT), (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST)   # target, value used
 
     @staticmethod
     def decode(u, w_max):
