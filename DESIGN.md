@@ -799,3 +799,5 @@ per step cost O(axons).
   0.96); with life it stayed stable (u ~0.85).
 * 4096 without life, chunk 300: **+502, 1.06 m/s** (one body episode; torques ~0.98). 8192 with life at
   chunk 90: rates 0.006 / 0.003 / axon-norm all ~0 or negative; 0.0015: ~0.13 m/s, slowly rising.
+
+4096 without life peaked at +584 (1.12 m/s) at chunk 320, then swung back to +110..+170 (u ~0.9). The life result did not reproduce: seed 1 (alive_frac 0.25) stayed near 0 m/s through chunk 220 (seed 0: +200 at the same point). 8192 with life at rate 0.0015: ~0.2 m/s at chunk 195. Next: a seed-1 check of the no-life 4096 run, and 8192 with the body at the centre (placement=center; short paths whatever N).
