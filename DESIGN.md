@@ -824,3 +824,6 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - act_cost did not stop the trap: h2 (3e-4) fell to -593, h3 (seed 3) stuck at -582; h1 (1e-4) ~+330 saturated. g4 crashed to -471 at it 595.
 - Suspect: edit-all sums the entropy bonus over ~15 axons, so edit noise is pushed up ~15x harder; e10's entropy rose over training (-0.15 -> +0.26). Noisy edits make |w| random-walk into saturation, which absorbs. i1/i2: entropy_coef 0.001 / 0 (wire 1e-4); i3: 0.001 on seed 3.
 - Entropy: lower bonus stops saturation (u 0.4-0.7) but slows learning. At it 345: i2 (0) ~0 (-20..+49), i1 (0.001) -143, i3 (0.001, seed 3) -219. h1 (0.01) decayed to +158 at it 595. i4: entropy 0.003.
+- At it 595: i1 (entropy 0.001) learned late, +404 at it 545, +273 at 595, saturating again (u 0.98); i2 (0) +56; i3 (seed 3) -204. i4 (0.003): +207..+277 at it 270-345, u 0.85.
+- Summary of 512-agent MAPPO-only: learners plateau around +300..+400 (peak +650), seed 3 never learns, saturation keeps returning. PPO-with-backprop CONTROL: +1081.
+- Scale (priority): j1/j2 = 2048 agents, entropy 0.003 / 0.01, wire 1e-4.
