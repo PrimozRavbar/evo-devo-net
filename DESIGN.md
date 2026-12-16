@@ -827,3 +827,5 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - At it 595: i1 (entropy 0.001) learned late, +404 at it 545, +273 at 595, saturating again (u 0.98); i2 (0) +56; i3 (seed 3) -204. i4 (0.003): +207..+277 at it 270-345, u 0.85.
 - Summary of 512-agent MAPPO-only: learners plateau around +300..+400 (peak +650), seed 3 never learns, saturation keeps returning. PPO-with-backprop CONTROL: +1081.
 - Scale (priority): j1/j2 = 2048 agents, entropy 0.003 / 0.01, wire 1e-4.
+- Entropy 0.003 is the best setting so far: i4 (seed 0) stable +290..+350 to it 595 (u 0.92); i6 (seed 3, never learned before) +406 at it 395; i5 (seed 1) -358 at it 395 (seed 1 learned late before too).
+- 2048 agents: j1 (entropy 0.003) +337 at it 175, earlier than any 512 run; j2 (0.01) -341 at it 175.
