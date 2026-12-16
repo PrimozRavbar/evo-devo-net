@@ -802,3 +802,5 @@ per step cost O(axons).
 
 4096 without life peaked at +584 (1.12 m/s) at chunk 320, then swung back to +110..+170 (u ~0.9). The life result did not reproduce: seed 1 (alive_frac 0.25) stayed near 0 m/s through chunk 220 (seed 0: +200 at the same point). 8192 with life at rate 0.0015: ~0.2 m/s at chunk 195. Next: a seed-1 check of the no-life 4096 run, and 8192 with the body at the centre (placement=center; short paths whatever N).
 Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight decay 0.003/segment (seed 0) -213 at 120: decay hurts. Results are strongly seed-dependent. 8192 + life: rate 0.0015 strips reached 0.22 m/s at chunk 299; centre body at rate 0.003 0.15-0.18 m/s by chunk 90-120 (strips at 0.003: ~0).
+
+**Correction.** Every sel.py result above (the scripted runs, including +584 at 4096 and the 8192 runs) used a hard-coded weight rule applied to all axons, with no agent decisions. It is not the system and does not count. From here on only MAPPO agents change weights and structure: no plast_rate, no eta, no fixed rule. Runs m17/m18: 512 agents, money=all, w_delta 0.01/0.03.
