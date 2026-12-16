@@ -844,3 +844,4 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - motor_noise_out: worse, rejected. At it 415: n1 (seed 1) -173, n4 (seed 4) -317 with hidden |b| -> 1.65, n0 (seed 0, a learner before) -442 with |w| into motors exploding to 19.7.
 - b4a (seed 4, bias_cost 1e-4) held +285..+340 to it 595 (weights into motors kept growing to 12.6). Seed sweep with bias_cost 1e-4: c1/c0/c2/c3.
 - bias_cost 1e-4 sweep at it 445: c0 +332, c2 +201, c3 +392 (but |w| into motors 34, u 1.00), c1 (seed 1, always trapped before) -6 and rising. With seed 4 (b4a), no seed trapped so far.
+- bias_cost 1e-4, it 595: seed 0 +321, seed 2 +386, seed 3 +350 (|w| into motors 46, u 1.00), seed 4 +285 (b4a); seed 1 reached +74 at it 535 then fell to -431 as motor |b| rose to 2.09. 4/5 learn. Next: seed 1 with bias 1e-4 + motor_own_dop (c1m) and bias 3e-4 (c1b); seeds 5, 6 with bias 1e-4.
