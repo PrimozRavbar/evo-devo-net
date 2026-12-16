@@ -788,3 +788,5 @@ per step cost O(axons).
 * **Life vs no life, relaunched** (`r11`): 4096 places with life (21% alive, ~1300 births and deaths per
   1000 steps): **+237, 0.63 m/s at chunk 80** vs +171 / 0.57 without life. 1024 with life: +104 / 0.51
   at chunk 160 vs -127 / 0.18 without at 120. Single nets, noisy.
+  Later: 4096 with life **+260, 0.74 m/s at chunk 160** (no life: +147 / 0.56 at 120); 1024 with life
+  ~0.45-0.52 m/s at chunks 280-400 (no life: 0.31 at 200). Life helps at both sizes.
