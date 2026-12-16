@@ -18,6 +18,11 @@
   are cheap, declared as a control before launch, and reported only as a control, never as a
   result of the system.
 
+## Framework vs rules
+- The framework above is fixed. The rules of the game (payments, local signals/communication
+  between hyper-neurons, observations, actions, costs, birth/death) may change, as long as they
+  stay inside the framework.
+
 ## Working rules
 - CPU only. Never mention or suggest a GPU.
 - Be brief.
@@ -31,6 +36,8 @@
 - `auditor`: independent and read-only. Every run must get a PASS before launch, and every result
   must be CONFIRMED from raw logs before it reaches the user. Results it marks DOES NOT COUNT are
   never reported as progress.
-- `researcher`: brings in framework-compatible ideas when experiments stall.
+- `researcher`: when experiments stall, designs new rules of the game (payments, local
+  communication between hyper-neurons, observations, actions, costs, birth/death). The framework
+  never changes; the rules can.
 - The main session orchestrates: picks the next hypothesis, sends it to the experimenter, routes
   every launch and every result through the auditor, and reports to the user only audited results.
