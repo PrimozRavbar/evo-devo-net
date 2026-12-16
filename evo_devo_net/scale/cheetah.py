@@ -355,6 +355,8 @@ class CheetahEnv(ScaleEnv):
             self.bias = torch.where(self.is_input[None], self.bias,
                                     (self.bias + cfg.plast_rate * self.eta * torch.tanh(gb)).clamp(-lim, lim))
         self.cost = self.own_cost()
+        if cfg.act_cost > 0:                                               # energy: each neuron pays for its own activity
+            self.cost = self.cost + cfg.act_cost * xa.pow(2).mean(0) * ~self.is_input[None]
         if cfg.upkeep > 0:                                                 # living costs: every hidden agent alive pays
             self.cost = self.cost + cfg.upkeep * (self.alive & self.hidden)
         self.G = self.score - self.cost.sum(-1)

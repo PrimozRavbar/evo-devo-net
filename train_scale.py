@@ -38,6 +38,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-w", type=float, default=e.init_w)
     ap.add_argument("--w-max", type=float, default=e.w_max)
     ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
+    ap.add_argument("--act-cost", type=float, default=0.0, help="cheetah: neurons pay this x mean squared activity")
     ap.add_argument("--credit", default=e.credit, help="market | taylor | exact (reference only)")
     ap.add_argument("--market-pass", type=float, default=e.market_pass)
     ap.add_argument("--fee-mode", default=e.fee_mode, help="price | transfer | sink")
@@ -129,6 +130,7 @@ def parse() -> ScaleConfig:
     e.persist_episodes = a.persist_episodes
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
     e.allow_prune = not a.no_prune
+    e.act_cost = a.act_cost
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
