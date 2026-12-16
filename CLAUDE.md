@@ -39,5 +39,5 @@
 - `researcher`: when experiments stall, designs new rules of the game (payments, local
   communication between hyper-neurons, observations, actions, costs, birth/death). The framework
   never changes; the rules can.
-- The main session orchestrates: picks the next hypothesis, sends it to the experimenter, routes
-  every launch and every result through the auditor, and reports to the user only audited results.
+- The main session orchestrates: picks the next hypothesis, sends it to the experimenter, gets each new
+  experiment design audited once, and never reports a framework-breaking result as the system's.
