@@ -797,3 +797,5 @@ per step cost O(axons).
   8192 with life at chunk 45: rate 0.003 ~0.15-0.18 m/s (best of the three); 0.0015 ~0; axon-only step
   normalization (rate 0.006) ~0. 4096 without life slides later (+300 -> ~+30 by chunk 260, torques to
   0.96); with life it stayed stable (u ~0.85).
+* 4096 without life, chunk 300: **+502, 1.06 m/s** (one body episode; torques ~0.98). 8192 with life at
+  chunk 90: rates 0.006 / 0.003 / axon-norm all ~0 or negative; 0.0015: ~0.13 m/s, slowly rising.
