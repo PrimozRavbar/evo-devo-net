@@ -811,3 +811,6 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - e1-e3 (edit-all): collapsed again, now by PRUNE (no cuts needed): axons 13 -> 0.2 by it 25, then ~90% NOOP. Cause: a silent net beats a random one on the global reward (no backwards running, no control cost), and alpha ~0.5 makes that half of every agent's reward.
 - e4 (alpha fixed 0: own money only) and e6 (alpha 0 + init_w 0.02): no collapse, axons ~15, but ret flat ~-220 at it 75; EDIT chosen ~2%. e5 (init_w 0.02, learned alpha): collapsed. So the global term drives the collapse.
 - e7: alpha 0, money=paid (own reward = what its axons are paid downstream, without the zero-mean own-noise income).
+- e4 (alpha 0, money=all) degraded to -323 by it 285. e6 -650. e7 (money=paid): weights inflate for the unsigned growth share, u 0.99, ret -590.
+- e8 (alpha 0, money=dop: only signed dopamine shares paid downstream): best so far, -112..-125 at it 45-75, but axons drain (4 -> 1.4) by PRUNE: pruning is a free exit from negative pay. e9 (same, w_delta 0.03): -137 at it 105.
+- e10/e11: money=dop, alpha 0, no PRUNE action (w_delta 0.01/0.03).
