@@ -427,6 +427,8 @@ class ScaleEnv:
         """(B,N) what each agent pays (+) or receives (-) for axons: length cost and axon fees."""
         cfg = self.cfg
         cost = cfg.wire_cost * ((self.W * self.E).abs() * self.cdist).sum(-1)
+        if cfg.bias_cost > 0:                                              # energy: a tonic drive costs too
+            cost = cost + cfg.bias_cost * self.bias.abs() * ~self.is_input[None]
         if cfg.fee_mode == "price":
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             _, indeg = self.degrees()

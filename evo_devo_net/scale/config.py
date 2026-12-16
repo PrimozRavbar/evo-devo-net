@@ -106,6 +106,7 @@ class ScaleEnvConfig:
                                  # edits: learning); 0: they set it to value_scale * value
     init_out: int = 0            # start overgrown: each agent begins with this many random outgoing axons
     init_w: float = 0.5          # ... with weights init_w * N(0, 1)
+    bias_cost: float = 0.0       # owner pays bias_cost * |bias| per step (energy of a tonic drive)
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
     axon_fee: float = 0.0        # owner pays this per outgoing axon (the value in use; the trainer ramps it)
     fee_mode: str = "price"      # price: each receiver posts its own price per incoming axon (op "price",
