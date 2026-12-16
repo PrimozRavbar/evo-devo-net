@@ -82,6 +82,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--eta-init", type=float, default=0.0)
     ap.add_argument("--plast-fixed", action="store_true")
     ap.add_argument("--struct-only", action="store_true", help="cheetah: agents decide wiring only; plasticity sets weights")
+    ap.add_argument("--edit-all", action="store_true", help="OP_EDIT: one decision nudges every own axon by its own sampled value")
     ap.add_argument("--earn-rate", type=float, default=e.earn_rate, help="cheetah: per-synapse earnings average rate")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
@@ -140,6 +141,7 @@ def parse() -> ScaleConfig:
     e.plast_rate = a.plast_rate
     e.money = a.money
     e.eta_init, e.plast_fixed, e.struct_only = a.eta_init, a.plast_fixed, a.struct_only
+    e.edit_all = a.edit_all
     e.hidden_noise, e.dop_baseline, e.td_gamma = a.hidden_noise, a.dop_baseline, a.td_gamma
     e.n_markers = a.n_markers
     e.pay_gamma, e.trace_decay, e.plast_mode = a.pay_gamma, a.trace_decay, a.plast_mode

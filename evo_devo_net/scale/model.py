@@ -8,7 +8,7 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal
 
 from .config import ScaleModelConfig
-from .env import N_OPS, OP_CUT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W
+from .env import N_OPS, OP_CUT, OP_EDIT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W
 
 NEG = -1e9
 
@@ -73,6 +73,11 @@ class LocalActorCritic(nn.Module):
     def decode(u, w_max):
         return w_max * torch.tanh(u)
 
+    def _edit_dist(self, w_mean):
+        """OP_EDIT: one value per own axon slot, from the same per-candidate head as SET_W."""
+        ls = self.log_std.clamp(*self.log_std_range)
+        return Normal(w_mean, ls[0].exp().expand_as(w_mean))
+
     @torch.no_grad()
     def act(self, obs, deterministic=False):
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
@@ -80,16 +85,23 @@ class LocalActorCritic(nn.Module):
         t_d = self._target_dist(op, tl, obs)
         target = t_d.probs.argmax(-1) if deterministic else t_d.sample()
         v_d = self._value_dist(op, target, w_mean, b_mean)
-        u = v_d.mean if deterministic else v_d.sample()
+        u0 = v_d.mean if deterministic else v_d.sample()
+        e_d = self._edit_dist(w_mean)
+        uk = e_d.mean if deterministic else e_d.sample()
         ut, uv = self._uses(op)
-        logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u)
+        ue = ((op == OP_EDIT)[..., None] & obs["prune_mask"]).float()
+        logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u0) + (ue * e_d.log_prob(uk)).sum(-1)
+        u = torch.cat([u0[..., None], uk], -1)                             # (..., 1+K)
         return op, target, u, logp, self.values(obs, h)
 
     def evaluate(self, obs, op, target, u):
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         t_d = self._target_dist(op, tl, obs)
         v_d = self._value_dist(op, target, w_mean, b_mean)
+        e_d = self._edit_dist(w_mean)
         ut, uv = (x.float() for x in self._uses(op))
-        logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u)
-        ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy()
+        ue = ((op == OP_EDIT)[..., None] & obs["prune_mask"]).float()
+        logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) \
+            + (ue * e_d.log_prob(u[..., 1:])).sum(-1)
+        ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + (ue * e_d.entropy()).sum(-1)
         return logp, ent, self.values(obs, h)

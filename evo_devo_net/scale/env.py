@@ -40,8 +40,8 @@ import torch
 from .config import ScaleEnvConfig
 from .world import MultiPatchWorld
 
-OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST = 0, 1, 2, 3, 4, 5, 6
-N_OPS = 7
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST, OP_EDIT = 0, 1, 2, 3, 4, 5, 6, 7
+N_OPS = 8
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
@@ -575,7 +575,8 @@ class ScaleEnv:
                                prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
                                cut_mask.any(-1),
                                (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price"),
-                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed)], -1)
+                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed),
+                               prune_mask.any(-1) & cfg.edit_all], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def incoming(self):
@@ -583,8 +584,12 @@ class ScaleEnv:
         return self.E.reshape(-1)[self.in_flat].reshape(self.E.shape) & self.in_valid
 
     def step(self, op, target, value):
-        """op, target (slot index), value (weight or bias): (B,N)."""
+        """op, target (slot index): (B,N). value: (B,N) weight/bias/price, or (B,N,1+K) with the per-axon
+        values of OP_EDIT in [..., 1:] (the agent nudges every own axon k by w_delta * value_k)."""
         cfg = self.cfg
+        vk = None
+        if value.dim() == 3:
+            value, vk = value[..., 0], value[..., 1:]
         _, set_mask, _, cut_mask = self.masks()
         E_old = self.E
         self._cost_before, self._actors_before = self.cost, self.actor_idx
@@ -599,6 +604,10 @@ class ScaleEnv:
             W = torch.where(setw, (self.W + cfg.w_delta * value[..., None]).clamp(-lim, lim), self.W)
         else:
             W = torch.where(setw, cfg.value_scale * value[..., None], self.W)
+        if vk is not None and cfg.edit_all:                                # OP_EDIT: every own axon, its own value
+            ed = (op == OP_EDIT)[..., None] & self.E
+            lim = cfg.value_scale * cfg.w_max
+            W = torch.where(ed, (W + cfg.w_delta * vk).clamp(-lim, lim), W)
         E = (self.E | setw) & ~prune
         # simultaneous new axons may exceed a target's max_in: drop the new ones to that target
         indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())

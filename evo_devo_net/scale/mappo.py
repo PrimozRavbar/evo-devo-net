@@ -108,7 +108,7 @@ class ScaleMAPPO:
         op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
         op = torch.full((B, N), OP_NOOP, dtype=op_s.dtype, device=awake.device)
         target = torch.zeros((B, N), dtype=tg_s.dtype, device=awake.device)
-        u = torch.zeros((B, N), dtype=u_s.dtype, device=awake.device)
+        u = torch.zeros((B, N, *u_s.shape[1:]), dtype=u_s.dtype, device=awake.device)
         logp = torch.zeros((B, N), dtype=lp_s.dtype, device=awake.device)
         values = torch.zeros((B, N, v_s.shape[-1]), dtype=v_s.dtype, device=awake.device)
         op[bi, ai], target[bi, ai], u[bi, ai], logp[bi, ai], values[bi, ai] = op_s, tg_s, u_s, lp_s, v_s
