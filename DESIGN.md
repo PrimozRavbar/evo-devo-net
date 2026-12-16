@@ -829,3 +829,5 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - Scale (priority): j1/j2 = 2048 agents, entropy 0.003 / 0.01, wire 1e-4.
 - Entropy 0.003 is the best setting so far: i4 (seed 0) stable +290..+350 to it 595 (u 0.92); i6 (seed 3, never learned before) +406 at it 395; i5 (seed 1) -358 at it 395 (seed 1 learned late before too).
 - 2048 agents: j1 (entropy 0.003) +337 at it 175, earlier than any 512 run; j2 (0.01) -341 at it 175.
+- j1 (2048, entropy 0.003) holds ~+330 at it 275: same plateau as 512. j2 (2048, 0.01) and i5 (512 seed 1, 0.003) fell into the -600 pinned trap; i6 (seed 3) ended +331.
+- Root cause guess: a neuron is paid dopamine x its injected noise even when saturated, where that noise changes nothing; its pay (and what it passes to suppliers) becomes pure noise, so suppliers' weights drift. eff_noise: pay on the actual output wobble tanh(drive+noise) - tanh(drive), which is 0 when pinned, so the wire cost can shrink the weights back. k1/k2/k3: eff_noise, seeds 1/0/2 (512, entropy 0.003, wire 1e-4).
