@@ -835,3 +835,5 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - Success-rate check of the best setting (entropy 0.003, wire 1e-4): seeds 2, 4, 5 (s2/s4/s5).
 - j1 (2048) stopped at it ~380, ~+330 plateau.
 - Researcher: likely trap cause: under money=dop motors earn ~nothing (no downstream), so their free bias edits get no signal; only the entropy bonus moves them, biases random-walk into saturation, which absorbs. Fits "more entropy -> more traps". Fix: motor_own_dop (motors keep their share of their own dopamine x noise, the node-perturbation signal for their bias). m1: seed 1 (trapped as i5) with it.
+- motor_own_dop did not stop the trap (m1, seed 1: -596 at it 395). Best setting over seeds (entropy 0.003, wire 1e-4): seeds 0, 2, 3, 5 learn (+280..+350); seeds 1, 4 trap. s2 dipped to +165 at it 415.
+- Added diagnostics to the log (bm/bh: mean |bias| motor/hidden; wm: summed |w| into each motor; w: mean |w|). d4 (trap seed) and d0 (learner) rerun with them to see what diverges.
