@@ -108,7 +108,7 @@ class ScaleEnvConfig:
                                  # transfer: the global axon_fee goes to the axon's target; sink: it is lost
     price_max: float = 1e-4      # cap on a posted price (about a tenth of what a useful axon earns); fixed.
                                  # A price action maps value/w_max, clipped to 0..1, to the cap: 0 or less is free
-    n_markers: int = 4
+    n_markers: int = 0           # random per-agent tags; 0 = none (they are noise to the policy)
     # credit (per-agent reward) without ablations
     credit: str = "market"       # taylor: first-order D_i = dG/dgate_i (one backward pass)
                                  # market: food is paid to the motors and flows back along axons

@@ -72,6 +72,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--div-bank", type=float, default=0.02)
     ap.add_argument("--plast-rate", type=float, default=0.0, help="cheetah: OP_PLAST, agents set their own plasticity")
     ap.add_argument("--hidden-noise", type=float, default=0.0, help="cheetah: hidden neurons' own noise (earn dopamine x noise)")
+    ap.add_argument("--n-markers", type=int, default=0, help="random per-agent marker dims seen by the policy (0 = none)")
     ap.add_argument("--dop-baseline", choices=["ema", "lms", "td"], default="ema")
     ap.add_argument("--td-gamma", type=float, default=0.95)
     ap.add_argument("--pay-gamma", type=float, default=0.8, help="decay of each neuron's noise trace")
@@ -140,6 +141,7 @@ def parse() -> ScaleConfig:
     e.money = a.money
     e.eta_init, e.plast_fixed, e.struct_only = a.eta_init, a.plast_fixed, a.struct_only
     e.hidden_noise, e.dop_baseline, e.td_gamma = a.hidden_noise, a.dop_baseline, a.td_gamma
+    e.n_markers = a.n_markers
     e.pay_gamma, e.trace_decay, e.plast_mode = a.pay_gamma, a.trace_decay, a.plast_mode
     e.upkeep, e.alive_frac, e.bank_init, e.div_bank = a.upkeep, a.alive_frac, a.bank_init, a.div_bank
     e.wake_bg, e.wake_z, e.earn_rate, e.growth_factor = a.wake_bg, a.wake_z, a.earn_rate, a.growth_factor
