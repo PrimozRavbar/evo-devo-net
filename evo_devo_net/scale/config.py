@@ -29,6 +29,7 @@ class ScaleEnvConfig:
     alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
     bank_init: float = 0.01
     div_bank: float = 0.02
+    allow_prune: bool = True     # False: no PRUNE action (a weight reaches 0 only by edits)
     edit_all: bool = False       # OP_EDIT: one decision nudges every own axon, each by its own sampled value
     plast_rate: float = 0.0      # >0: OP_PLAST: an agent sets its plasticity eta in [-1,1]; each segment its axons move
                                  # w += plast_rate * eta * sign(w) * (the axon's slow earnings average, scaled per env)

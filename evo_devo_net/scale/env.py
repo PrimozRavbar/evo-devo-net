@@ -572,7 +572,7 @@ class ScaleEnv:
         prune_mask = self.E
         cut_mask = self.incoming() & cfg.allow_cut
         op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
-                               prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
+                               prune_mask.any(-1) & cfg.allow_prune, torch.ones_like(outdeg, dtype=torch.bool),
                                cut_mask.any(-1),
                                (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price"),
                                (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed),

@@ -99,6 +99,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--fixed-alpha", action="store_true", help="use --alpha for every env (no learned alpha)")
     ap.add_argument("--alpha-lr", type=float, default=p.alpha_lr)
     ap.add_argument("--no-cut", action="store_true", help="receivers may not cut incoming axons")
+    ap.add_argument("--no-prune", action="store_true", help="agents may not prune their own axons (weights reach 0 only by edits)")
     ap.add_argument("--eval-every", type=int, default=e.eval_every)
     ap.add_argument("--no-grad-features", action="store_true")
     ap.add_argument("--grad-features", action="store_true", help="observe dG/dw (backprop through the net: not part of the framework)")
@@ -127,6 +128,7 @@ def parse() -> ScaleConfig:
     e.actors_per_step = a.actors_per_step
     e.persist_episodes = a.persist_episodes
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
+    e.allow_prune = not a.no_prune
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
