@@ -48,7 +48,8 @@ def _norm(x):
 
 class AlphaLearner(nn.Module):
     """Learned selfishness: each env draws alpha = sigmoid(z), z ~ N(mu, sigma). The policy sees alpha;
-    mu and log sigma follow REINFORCE on the envs' final G (food), never on the agents' own rewards."""
+    mu and log sigma follow REINFORCE on the envs' G (food), never on the agents' own rewards. A net that
+    lives on across rollouts is scored by its change in G over the rollout, not its inherited level."""
 
     def __init__(self, alpha0: float, sigma0: float):
         super().__init__()
@@ -138,6 +139,7 @@ class ScaleMAPPO:
         else:
             z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
         obs = env.reset()
+        cont = (getattr(env, "age", None) or 0) > 0 and getattr(self, "_prev_G", None) is not None
         buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
         ops = torch.zeros(N_OPS, device=dev)
         self._n_awake = 0.0
@@ -163,10 +165,14 @@ class ScaleMAPPO:
             with torch.no_grad():
                 h = self.model._actor(sub)[0]
                 batch["boot"] = self.model.values(sub, h).reshape(B, keep.shape[1], 2)
-        if z is not None:                                                 # selfishness follows food
+        if z is not None:                                                 # selfishness follows food:
+            # a net that lives on is judged by its improvement while this alpha was in force,
+            # not by the level it inherited from earlier rollouts
+            score = info["G"] - self._prev_G if cont else info["G"]
             self.alpha_opt.zero_grad()
-            self.alpha.loss(z, info["G"]).backward()
+            self.alpha.loss(z, score).backward()
             self.alpha_opt.step()
+        self._prev_G = info["G"].detach().clone()
         outdeg, _ = env.degrees()
         S = env.S
         stats = {
