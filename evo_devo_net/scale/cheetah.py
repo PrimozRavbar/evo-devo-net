@@ -249,6 +249,9 @@ class CheetahEnv(ScaleEnv):
             clean = torch.tanh(drive)
             drive = drive + noise                                          # noisy neurons: motors make the body explore
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
+            if cfg.motor_noise_out:                                        # muscle noise: on the torque, not the drive, so a
+                xm = (clean + noise)[:, self.out_slice].clamp(-1, 1)       # pinned motor's noise still moves it (inward)
+                x = torch.cat([x[:, :S], xm, x[:, S + self.M:]], -1)
             if cfg.eff_noise:                                              # what each neuron is paid on: how much its own
                 noise = torch.tanh(drive) - clean                          # output actually wobbled (0 when saturated)
             u = x[:, self.out_slice]
