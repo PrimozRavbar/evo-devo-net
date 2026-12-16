@@ -337,7 +337,10 @@ class CheetahEnv(ScaleEnv):
                 g = self.earn_avg_d / wsafe * self.E
             else:                                                          # sign(w) x earnings
                 g = torch.where(self.W >= 0, 1.0, -1.0) * self.earn_avg_d
-            rms = g.pow(2).mean((1, 2), keepdim=True).sqrt()
+            if cfg.plast_norm == "axons":                                  # signal size over existing axons only
+                rms = (g.pow(2).sum((1, 2), keepdim=True) / self.E.sum((1, 2), keepdim=True).clamp(min=1)).sqrt()
+            else:
+                rms = g.pow(2).mean((1, 2), keepdim=True).sqrt()
             if cfg.plast_norm == "slow":                                   # scale by a slow running size of the signal,
                 if getattr(self, "_g_rms", None) is None or self._g_rms.shape != rms.shape:   # so steps shrink as it fades
                     self._g_rms = rms.clone()
