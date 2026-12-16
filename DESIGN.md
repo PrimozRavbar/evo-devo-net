@@ -823,3 +823,4 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - New game cost act_cost: each non-sensor neuron pays act_cost x its mean squared activity (energy; local; fixed). h1/h2: wire 1e-4 + act 1e-4 / 3e-4; h3: act 3e-4 on seed 3.
 - act_cost did not stop the trap: h2 (3e-4) fell to -593, h3 (seed 3) stuck at -582; h1 (1e-4) ~+330 saturated. g4 crashed to -471 at it 595.
 - Suspect: edit-all sums the entropy bonus over ~15 axons, so edit noise is pushed up ~15x harder; e10's entropy rose over training (-0.15 -> +0.26). Noisy edits make |w| random-walk into saturation, which absorbs. i1/i2: entropy_coef 0.001 / 0 (wire 1e-4); i3: 0.001 on seed 3.
+- Entropy: lower bonus stops saturation (u 0.4-0.7) but slows learning. At it 345: i2 (0) ~0 (-20..+49), i1 (0.001) -143, i3 (0.001, seed 3) -219. h1 (0.01) decayed to +158 at it 595. i4: entropy 0.003.
