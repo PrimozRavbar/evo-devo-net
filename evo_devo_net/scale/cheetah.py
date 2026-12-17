@@ -281,8 +281,9 @@ class CheetahEnv(ScaleEnv):
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
             if local:                                                      # strictly local three-factor statistics:
-                self.lq = cfg.trace_decay * self.lq + dev_post             # own activity deviation (post), O(N)
-                self.lp = cfg.trace_decay * self.lp + xf                   # own output (pre side of own axons), O(N)
+                ld = cfg.local_trace_decay or cfg.trace_decay
+                self.lq = ld * self.lq + dev_post                          # own activity deviation (post), O(N)
+                self.lp = ld * self.lp + xf                   # own output (pre side of own axons), O(N)
                 dflat = dop[:, None].expand(B, N).reshape(-1)
                 zb_acc = zb_acc + dflat * self.lq                          # bias: dopamine x own deviation, O(N)
                 if step_i % cfg.local_stride == 0:                         # synapse: dopamine x pre x post, sampled
@@ -448,6 +449,8 @@ class CheetahEnv(ScaleEnv):
         self.credit_dop = self.credit
         self._dW_acc = torch.zeros_like(self.W)
         self._db_acc = torch.zeros_like(self.bias)
+        a, b_ = self.z_obs[E > 0], zn[E > 0]                               # diagnostic only (logged): is z consistent?
+        self.zcorr = ((a - a.mean()) * (b_ - b_.mean())).mean().item() / (a.std().item() * b_.std().item() + 1e-12)
         self.z_obs = self.z_obs + cfg.earn_rate * (zn - self.z_obs)       # what each agent observes of its own synapses
         self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
         self.earn_avg, self.earn_avg_d = self.z_obs, zn                   # (observation slots)

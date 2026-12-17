@@ -41,6 +41,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--motor-own-dop", action="store_true", help="money=dop: motors keep their own dopamine x noise share")
     ap.add_argument("--motor-noise-out", action="store_true", help="cheetah: motor noise on the torque (clipped), not the drive")
     ap.add_argument("--local-stride", type=int, default=5, help="money=local: sample synapse statistics every N steps")
+    ap.add_argument("--local-trace-decay", type=float, default=0.0, help="money=local: decay of local traces (0 = --trace-decay)")
     ap.add_argument("--corr-samples", type=int, default=32, help="steps sampled per segment for candidate activity correlations")
     ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
     ap.add_argument("--bias-cost", type=float, default=0.0, help="neurons pay this x |bias| per step")
@@ -141,6 +142,7 @@ def parse() -> ScaleConfig:
     e.eff_noise = a.eff_noise
     e.local_stride = a.local_stride
     e.corr_samples = a.corr_samples
+    e.local_trace_decay = a.local_trace_decay
     e.motor_noise_out = a.motor_noise_out
     e.motor_own_dop = a.motor_own_dop
     e.learn_cut_body = not a.learn_full_gradient
@@ -238,7 +240,7 @@ def main():
             print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  u {rec['u_rms']:.2f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
                   f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  awake {rec['awake']:.2f}  alive {rec['alive']:.2f} eta {rec['eta']:+.2f} b/d {rec['births']}/{rec['deaths']}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
-                  f"bm {rec.get('b_motor', 0):.2f} bh {rec.get('b_hidden', 0):.2f} wm {rec.get('w_to_motor', 0):.2f} w {rec.get('w_mean', 0):.3f}  "
+                  f"bm {rec.get('b_motor', 0):.2f} bh {rec.get('b_hidden', 0):.2f} wm {rec.get('w_to_motor', 0):.2f} w {rec.get('w_mean', 0):.3f} zc {rec.get('zcorr', 0):+.3f}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
         if it % 50 == 0:
             save("model.pt", it)

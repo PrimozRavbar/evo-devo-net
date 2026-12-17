@@ -201,6 +201,7 @@ class ScaleMAPPO:
         stats["b_motor"] = env.bias[:, S:S + M].abs().mean().item()
         stats["b_hidden"] = env.bias[:, S + M:].abs().mean().item()
         stats["w_to_motor"] = (aw * to_m).sum((1, 2)).mean().item() / M     # summed |w| into each motor
+        stats["zcorr"] = getattr(env, "zcorr", 0.0)
         stats["w_mean"] = (aw.sum() / env.E.sum().clamp(min=1)).item()
         return batch, stats
 
