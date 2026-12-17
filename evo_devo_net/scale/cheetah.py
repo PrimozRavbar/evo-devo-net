@@ -391,6 +391,8 @@ class CheetahEnv(ScaleEnv):
         # activity features
         self.act_mean, self.act_std = xa.mean(0), xa.std(0)
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
+        ks = min(cfg.corr_samples, z.shape[-1])                            # few sampled steps: corr costs << forward
+        z = z[..., torch.linspace(0, z.shape[-1] - 1, ks, device=z.device).long()]
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
         self.gW = self.gb = None
 
