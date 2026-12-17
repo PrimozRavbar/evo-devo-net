@@ -8,6 +8,10 @@
 - **MAPPO decides everything**: every weight change, connection, cut, price, division. Nothing else
   changes the net.
 - **No backprop in the hypernet**, and nothing like it. No global market, no external learner.
+- **Nothing like backprop in cost either.** No credit that flows backward through the net (no
+  pass-on of payments to suppliers, hop by hop), and learning must cost far less than backprop: count
+  the per-step learning cost and compare it with the forward pass. Dense per-axon, per-step credit
+  (O(axons) every step) fails.
 - **No hard-coded/scripted learning rules** that change weights or structure without an agent's
   decision. Fixed rules are allowed only for the game itself (payments, dopamine, upkeep), never
   as a substitute for agent decisions.
