@@ -31,6 +31,7 @@ class ScaleEnvConfig:
     div_bank: float = 0.02
     motor_own_dop: bool = False  # money=dop: motors also keep their share of their own dopamine x noise income
     motor_noise_out: bool = False  # cheetah: motor noise is added to the torque (clipped), not inside the tanh
+    local_stride: int = 5        # money=local: synapse statistics sampled once every local_stride steps
     eff_noise: bool = False      # cheetah: dopamine x noise pay uses the output's actual wobble, not the injected noise
     act_cost: float = 0.0        # cheetah: each non-sensor neuron pays act_cost x its mean squared activity (energy)
     allow_prune: bool = True     # False: no PRUNE action (a weight reaches 0 only by edits)

@@ -40,6 +40,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
     ap.add_argument("--motor-own-dop", action="store_true", help="money=dop: motors keep their own dopamine x noise share")
     ap.add_argument("--motor-noise-out", action="store_true", help="cheetah: motor noise on the torque (clipped), not the drive")
+    ap.add_argument("--local-stride", type=int, default=5, help="money=local: sample synapse statistics every N steps")
     ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
     ap.add_argument("--bias-cost", type=float, default=0.0, help="neurons pay this x |bias| per step")
     ap.add_argument("--act-cost", type=float, default=0.0, help="cheetah: neurons pay this x mean squared activity")
@@ -83,7 +84,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--pay-gamma", type=float, default=0.8, help="decay of each neuron's noise trace")
     ap.add_argument("--trace-decay", type=float, default=0.9, help="decay of each axon's contribution trace")
     ap.add_argument("--plast-mode", choices=["div", "sign", "elig"], default="div")
-    ap.add_argument("--money", choices=["all", "growth", "paid", "dop"], default="all")
+    ap.add_argument("--money", choices=["all", "growth", "paid", "dop", "local"], default="all")
     ap.add_argument("--eta-init", type=float, default=0.0)
     ap.add_argument("--plast-fixed", action="store_true")
     ap.add_argument("--struct-only", action="store_true", help="cheetah: agents decide wiring only; plasticity sets weights")
@@ -137,6 +138,7 @@ def parse() -> ScaleConfig:
     e.act_cost = a.act_cost
     e.bias_cost = a.bias_cost
     e.eff_noise = a.eff_noise
+    e.local_stride = a.local_stride
     e.motor_noise_out = a.motor_noise_out
     e.motor_own_dop = a.motor_own_dop
     e.learn_cut_body = not a.learn_full_gradient

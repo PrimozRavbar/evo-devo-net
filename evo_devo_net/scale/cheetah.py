@@ -239,7 +239,12 @@ class CheetahEnv(ScaleEnv):
         motor = torch.zeros(B, N, dtype=torch.bool, device=self.device)
         motor[:, self.out_slice] = True
         motor = motor.reshape(-1)
-        for _ in range(self.seg):
+        local = cfg.money == "local"
+        if local:
+            self._local_init_check()
+            z_acc = torch.zeros(B * N * self.K, device=self.device)
+            zb_acc = torch.zeros(B * N, device=self.device)
+        for step_i in range(self.seg):
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
             xin = xh.reshape(-1)[src]
@@ -275,6 +280,15 @@ class CheetahEnv(ScaleEnv):
                 self.r_base = self.r_base + cfg.base_rate * dop
             dev_post = xf - self.x_mean
             self.x_mean = self.x_mean + cfg.mean_rate * dev_post
+            if local:                                                      # strictly local three-factor statistics:
+                self.lq = cfg.trace_decay * self.lq + dev_post             # own activity deviation (post), O(N)
+                self.lp = cfg.trace_decay * self.lp + xf                   # own output (pre side of own axons), O(N)
+                dflat = dop[:, None].expand(B, N).reshape(-1)
+                zb_acc = zb_acc + dflat * self.lq                          # bias: dopamine x own deviation, O(N)
+                if step_i % cfg.local_stride == 0:                         # synapse: dopamine x pre x post, sampled
+                    z_acc = z_acc + dflat[dst] * self.lp[src] * self.lq[dst]   # O(axons) once every local_stride steps
+                xa_l.append(x), us.append(u), rs.append(r)
+                continue
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
             if cfg.plast_mode == "elig":                                   # diagnostic: exact REINFORCE eligibility
                 self.elig = cfg.pay_gamma * self.elig + noise.reshape(-1)[dst] * xin
@@ -325,18 +339,10 @@ class CheetahEnv(ScaleEnv):
             if cfg.motor_own_dop:                                          # motors (no downstream) keep their share of their
                 mo = (1 - cfg.hebb_pass) * own_d.reshape(B, N) / self.seg  # own dopamine x noise: the signal for their bias
                 self.credit[:, self.out_slice] = self.credit[:, self.out_slice] + mo[:, self.out_slice]
-        self.axon_earn = earn.reshape(B, N, self.K) / self.seg
-        if self.t == 0 and self.age == 0:                                  # each synapse keeps a slow average of its earnings
-            self.earn_avg = self.axon_earn.clone()
+        if local:
+            self._local_credit(z_acc, zb_acc)
         else:
-            self.earn_avg = self.earn_avg + cfg.earn_rate * (self.axon_earn - self.earn_avg)
-        ed = earn_d.reshape(B, N, self.K) / self.seg                       # ... of it, from dopamine
-        od = (own_d / self.seg).reshape(B, N)                              # own dopamine x noise income
-        self.own_avg_d = od.clone() if self.t == 0 and self.age == 0 else self.own_avg_d + cfg.earn_rate * (od - self.own_avg_d)
-        if self.t == 0 and self.age == 0:
-            self.earn_avg_d = ed.clone()
-        else:
-            self.earn_avg_d = self.earn_avg_d + cfg.earn_rate * (ed - self.earn_avg_d)
+            self._market_stats(earn, earn_d, own_d)
         if cfg.plast_rate > 0 and rewards and hasattr(self, "eta"):        # own plasticity: follow own earnings
             lim = cfg.value_scale * cfg.w_max
             if cfg.plast_mode == "elig":
@@ -387,6 +393,63 @@ class CheetahEnv(ScaleEnv):
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
         self.gW = self.gb = None
+
+    def _market_stats(self, earn, earn_d, own_d):
+        """Banned pass-on market only (money != local): per-axon earnings averages."""
+        cfg, B, N = self.cfg, self.B, self.N
+        self.axon_earn = earn.reshape(B, N, self.K) / self.seg
+        if self.t == 0 and self.age == 0:
+            self.earn_avg = self.axon_earn.clone()
+        else:
+            self.earn_avg = self.earn_avg + cfg.earn_rate * (self.axon_earn - self.earn_avg)
+        ed = earn_d.reshape(B, N, self.K) / self.seg
+        od = (own_d / self.seg).reshape(B, N)
+        self.own_avg_d = od.clone() if self.t == 0 and self.age == 0 else self.own_avg_d + cfg.earn_rate * (od - self.own_avg_d)
+        if self.t == 0 and self.age == 0:
+            self.earn_avg_d = ed.clone()
+        else:
+            self.earn_avg_d = self.earn_avg_d + cfg.earn_rate * (ed - self.earn_avg_d)
+
+    def _local_init_check(self):
+        """Per-neuron traces and the agents' edit accumulators for the strictly local game."""
+        B, N, dev = self.B, self.N, self.device
+        if getattr(self, "lq", None) is None or self.lq.shape[0] != B * N or (self.t == 0 and self.age == 0):
+            self.lq = torch.zeros(B * N, device=dev)
+            self.lp = torch.zeros(B * N, device=dev)
+            self.zb_sq = torch.ones(B, N, device=dev) * 1e-8
+            self.z_obs = torch.zeros(B, N, self.K, device=dev)
+            self.zb_obs = torch.zeros(B, N, device=dev)
+
+    def _local_credit(self, z_acc, zb_acc):
+        """Strictly local game. Each neuron's statistics this segment: per own axon, dopamine x its own
+        output (pre) x the target's activity deviation (post); for its bias, dopamine x its own deviation.
+        Its own reward: the edits it made before this segment, scored by this fresh, independent evidence
+        (did they point where reward went up?). Only its own synapses, its targets' activity and the global
+        dopamine: nothing is passed between neurons."""
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        E = self.E.float()
+        z = z_acc.reshape(B, N, K) * E
+        rms = (z.pow(2).sum(-1, keepdim=True) / E.sum(-1, keepdim=True).clamp(min=1)).sqrt()
+        zn = z / (rms + 1e-12)                                            # scaled by the neuron's own axons only
+        zb = zb_acc.reshape(B, N)
+        self.zb_sq = self.zb_sq + cfg.earn_rate * (zb.pow(2) - self.zb_sq)
+        zbn = zb / (self.zb_sq.sqrt() + 1e-12)                            # scaled by its own running size
+        dW = getattr(self, "_dW_acc", None)
+        db = getattr(self, "_db_acc", None)
+        scale = cfg.w_delta * cfg.w_max if cfg.w_delta > 0 else 1.0
+        cr = torch.zeros(B, N, device=self.device)
+        if dW is not None:
+            cr = cr + (dW * zn).sum(-1) / scale
+        if db is not None:
+            cr = cr + db * zbn / scale
+        self.credit = cr / self.seg
+        self.credit_dop = self.credit
+        self._dW_acc = torch.zeros_like(self.W)
+        self._db_acc = torch.zeros_like(self.bias)
+        self.z_obs = self.z_obs + cfg.earn_rate * (zn - self.z_obs)       # what each agent observes of its own synapses
+        self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
+        self.earn_avg, self.earn_avg_d = self.z_obs, zn                   # (observation slots)
+        self.own_avg_d = self.zb_obs
 
     # ------------------------------------------------------------------ life
     @property
@@ -488,11 +551,13 @@ class CheetahEnv(ScaleEnv):
         obs = super().observe()
         bidx = torch.arange(self.B, device=self.device)[:, None, None]
         e = self.earn_avg                                                  # what each own axon earned (slow average), scaled per env
-        e = e / (e.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
+        if self.cfg.money != "local":
+            e = e / (e.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
         sav = torch.tanh(self.bank / self.cfg.div_bank) if self.cfg.upkeep > 0 else torch.zeros_like(self.bank)
         obs["own"] = torch.cat([obs["own"], sav[..., None], self.eta[..., None]], -1)
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
-        ed = self.earn_avg_d / (self.earn_avg_d.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
+        ed = self.earn_avg_d if self.cfg.money == "local" else \
+            self.earn_avg_d / (self.earn_avg_d.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
         obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], torch.tanh(ed)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
         if "awake" in obs and self.cfg.upkeep > 0:
             obs["awake"] = obs["awake"] & self.alive
