@@ -850,3 +850,14 @@ Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight deca
 - bias 1e-4 + motor_own_dop is not a clean win: seed 0 (c0m, a learner otherwise) trapped (-596, |b| ~0.9); seed 5 (c5m) was trapped (-532 at it 385) but escaped (u 0.90 -> 0.43, weights into motors shrinking 2.35 -> 1.61; -229 at it 445). Trap outcome looks largely stochastic per run; ~1/4-1/3 of runs trap with any setting tried.
 
 **Correction (cost).** The Hebbian pass-on market (every neuron passes hebb_pass of its income to its suppliers, per axon, every step) moves credit backward hop by hop and costs O(axons) per step, the same order as backprop. It breaks the framework. Every phase-6 result (e10 onward, money=dop) relies on it and DOES NOT COUNT as a result of the system. What carries over: free biases drive the pinned-torque trap (bias cost helps); alpha 0 stops collapse by pruning; OP_EDIT's summed entropy needs a smaller coefficient. CLAUDE.md and the auditor now FAIL backward credit flow and backprop-order learning cost.
+
+## Phase 7: strictly local game (money=local), 2026-12-17
+No pass-on. Per-neuron traces O(N)/step; synapse stat dop x pre x post sampled every 25 steps; corr from 4 sampled steps.
+Audited cost about 16% of forward pass. All runs 512 agents, edit-all, no-cut, no-prune.
+- L1 (alpha 0, wire/bias cost 1e-4, stride 25), seeds 0/1/4: FAILED. NOOP 0.95-1.00, ret -187..-214 at it 65.
+- L2 (alpha 0, local-trace-decay 0.96, no costs): FAILED, ret -239.5 at it 95. zc (z consistency) noise, -0.14..+0.25.
+- L2ref (same, default decay): FAILED, ret -248.0 at it 95.
+- G1 (alpha 1, global reward only): FAILED at 100 it, ret -205.6. G05 (alpha 0.5): FAILED, ret -227.0.
+Diagnosis (researcher): pre x post x dop without variability measures body-state/reward correlation,
+not the effect of a weight change; per-segment signal is noise, so selfish agents pick NOOP.
+Noise-based node perturbation was proposed but not used (user rejected injected noise).
