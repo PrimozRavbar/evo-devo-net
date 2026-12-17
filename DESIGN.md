@@ -861,3 +861,4 @@ Audited cost about 16% of forward pass. All runs 512 agents, edit-all, no-cut, n
 Diagnosis (researcher): pre x post x dop without variability measures body-state/reward correlation,
 not the effect of a weight change; per-segment signal is noise, so selfish agents pick NOOP.
 Noise-based node perturbation was proposed but not used (user rejected injected noise).
+- G1long (alpha 1, 600 it planned): FAILED, flat ret -175..-213 at it 120-190; stopped at it 190.
