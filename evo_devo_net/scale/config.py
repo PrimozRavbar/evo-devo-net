@@ -32,6 +32,8 @@ class ScaleEnvConfig:
     motor_own_dop: bool = False  # money=dop: motors also keep their share of their own dopamine x noise income
     motor_noise_out: bool = False  # cheetah: motor noise is added to the torque (clipped), not inside the tanh
     local_trace_decay: float = 0.0  # money=local: decay of the local traces (0 = trace_decay)
+    local_trace_reset: bool = False  # money=local: zero the local traces at each segment start
+    edit_cost: float = 0.0       # money=local: cost per unit |edit| (scaled by w_delta*w_max), charged on own credit
     local_stride: int = 5        # money=local: synapse statistics sampled once every local_stride steps
     local_post: str = "activity" # money=local: post signal = own activity deviation ("activity") or own injected noise ("noise")
     eff_noise: bool = False      # cheetah: dopamine x noise pay uses the output's actual wobble, not the injected noise

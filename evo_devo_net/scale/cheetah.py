@@ -246,6 +246,8 @@ class CheetahEnv(ScaleEnv):
         clk = time.perf_counter
         if local:
             self._local_init_check()
+            if cfg.local_trace_reset:                                      # fresh, independent evidence each segment
+                self.lq = torch.zeros_like(self.lq); self.lp = torch.zeros_like(self.lp)
             zb_acc = torch.zeros(B * N, device=self.device)
             live = self.E.reshape(-1).nonzero().squeeze(1)                 # the existing axons (W is fixed in a segment):
             src, dst, wf = src[live], dst[live], wf[live]                  # the forward pass runs over them only
@@ -482,6 +484,8 @@ class CheetahEnv(ScaleEnv):
         cr = cr.view(B, N)
         if db is not None:
             cr = cr + db * zbn / scale
+        if cfg.edit_cost > 0 and dW is not None:                           # game cost on the action itself: |own edits|
+            cr = cr - cfg.edit_cost * (dW.abs().sum(-1) + (db.abs() if db is not None else 0)) / scale
         self.credit = cr / self.seg
         self.credit_dop = self.credit
         self._dW_acc = torch.zeros_like(self.W)

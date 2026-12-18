@@ -51,6 +51,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--minibatches", type=int, default=p.minibatches)
     ap.add_argument("--wake-dop", type=float, default=e.wake_dop)
     ap.add_argument("--timing", action="store_true", help="log a per-iteration cost breakdown (wall time and op counts)")
+    ap.add_argument("--local-trace-reset", action="store_true")
+    ap.add_argument("--edit-cost", type=float, default=0.0)
     ap.add_argument("--corr-samples", type=int, default=32, help="steps sampled per segment for candidate activity correlations")
     ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
     ap.add_argument("--bias-cost", type=float, default=0.0, help="neurons pay this x |bias| per step")
@@ -151,6 +153,7 @@ def parse() -> ScaleConfig:
     e.eff_noise = a.eff_noise
     e.local_stride = a.local_stride
     e.corr_samples = a.corr_samples
+    e.local_trace_reset, e.edit_cost = a.local_trace_reset, a.edit_cost
     e.local_post = a.local_post
     cfg.model.edit_head = a.edit_head
     p.ppo_sample = a.ppo_sample
