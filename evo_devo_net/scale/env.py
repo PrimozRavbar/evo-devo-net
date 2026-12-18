@@ -597,6 +597,7 @@ class ScaleEnv:
         values of OP_EDIT in [..., 1:] (the agent nudges every own axon k by w_delta * value_k)."""
         cfg = self.cfg
         vk = None
+        t_step = time.perf_counter()
         W_before, b_before = self.W, self.bias
         if value.dim() == 3:
             value, vk = value[..., 0], value[..., 1:]
@@ -645,9 +646,15 @@ class ScaleEnv:
         if cfg.plast_rate > 0:                                             # the agent sets its own plasticity
             setl = (op == OP_PLAST) & ~self.is_input[None]
             self.eta = torch.where(setl, (value / cfg.w_max).clamp(-1, 1), self.eta)
+        if getattr(self, "z_obs", None) is not None:                     # a removed axon's statistic goes with it
+            gone = E_old & ~self.E
+            if gone.any():
+                self.z_obs.masked_fill_(gone, 0.0)
         if getattr(self, "_dW_acc", None) is not None:                   # the agents' own edits, scored by the local game
             self._dW_acc = self._dW_acc + (self.W - W_before)
             self._db_acc = self._db_acc + (self.bias - b_before)
+        if cfg.timing:                                                     # applying the decisions (dense per slot)
+            self.tm["apply"] += time.perf_counter() - t_step
         self.t += 1
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own

@@ -47,6 +47,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--edit-head", choices=["mlp", "linear"], default="mlp",
                     help="linear: per-candidate outputs = cand @ P(trunk), no per-candidate MLP")
     ap.add_argument("--ppo-sample", type=int, default=0, help=">0: PPO on at most this many sampled awake decisions")
+    ap.add_argument("--ppo-epochs", type=int, default=p.epochs)
+    ap.add_argument("--minibatches", type=int, default=p.minibatches)
     ap.add_argument("--wake-dop", type=float, default=e.wake_dop)
     ap.add_argument("--timing", action="store_true", help="log a per-iteration cost breakdown (wall time and op counts)")
     ap.add_argument("--corr-samples", type=int, default=32, help="steps sampled per segment for candidate activity correlations")
@@ -152,6 +154,7 @@ def parse() -> ScaleConfig:
     e.local_post = a.local_post
     cfg.model.edit_head = a.edit_head
     p.ppo_sample = a.ppo_sample
+    p.epochs, p.minibatches = a.ppo_epochs, a.minibatches
     p.learn_alpha, p.alpha_lr = not a.fixed_alpha, a.alpha_lr                 # (--fixed-alpha was parsed but not applied before)
     e.lazy_cand = a.ppo_sample > 0                                         # candidate features for the deciders only
     e.wake_dop = a.wake_dop
@@ -257,9 +260,9 @@ def main():
                   f"bm {rec.get('b_motor', 0):.2f} bh {rec.get('b_hidden', 0):.2f} wm {rec.get('w_to_motor', 0):.2f} w {rec.get('w_mean', 0):.3f} zc {rec.get('zcorr', 0):+.3f}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
             if "t_fwd" in rec:
-                print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} (fwd {rec['t_fwd']:.2f}s)"
+                print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} apply {rec['tr_apply']:.3f} (fwd {rec['t_fwd']:.2f}s)"
                       f"  ops: hebb {rec['or_hebb']:.4f} (traces {rec['or_hebb_only']:.4f} credit {rec['or_credit']:.4f} corr {rec['or_corr']:.4f})"
-                      f" policy {rec['or_policy']:.3f} ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}", flush=True)
+                      f" policy {rec['or_policy']:.3f} ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb", flush=True)
         if it % 50 == 0:
             save("model.pt", it)
             if len(recent) == 20 and sum(recent) / 20 > best:

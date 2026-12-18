@@ -417,6 +417,7 @@ class ScaleMAPPO:
         out["or_hebb_only"] = oc["hebb"] / max(oc["fwd"], 1.0)
         out["or_credit"] = oc["credit"] / max(oc["fwd"], 1.0)
         out["or_corr"] = oc["corr"] / max(oc["fwd"], 1.0)
+        out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr
         return out
 

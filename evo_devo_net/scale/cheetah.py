@@ -368,12 +368,10 @@ class CheetahEnv(ScaleEnv):
                 self.credit[:, self.out_slice] = self.credit[:, self.out_slice] + mo[:, self.out_slice]
         if local:
             t4 = clk()
-            zf = torch.zeros(B * N * self.K, device=self.device)
-            zf[live] = z_acc
-            self._local_credit(zf, zb_acc)
+            self._local_credit(z_acc, zb_acc, live)
             if tm is not None:
                 tm["credit"] += clk() - t4
-                self.op_count["credit"] += 12 * B * N * self.K             # dense per-slot normalization and scoring
+                self.op_count["credit"] += 12 * A + 10 * BN                # per existing axon: normalize, score, observe
         else:
             self._market_stats(earn, earn_d, own_d)
         if cfg.plast_rate > 0 and rewards and hasattr(self, "eta"):        # own plasticity: follow own earnings
@@ -459,37 +457,43 @@ class CheetahEnv(ScaleEnv):
             self.z_obs = torch.zeros(B, N, self.K, device=dev)
             self.zb_obs = torch.zeros(B, N, device=dev)
 
-    def _local_credit(self, z_acc, zb_acc):
+    def _local_credit(self, z, zb_acc, live):
         """Strictly local game. Each neuron's statistics this segment: per own axon, dopamine x its own
-        output (pre) x the target's activity deviation (post); for its bias, dopamine x its own deviation.
+        output (pre) x the target's post signal; for its bias, dopamine x its own post trace.
         Its own reward: the edits it made before this segment, scored by this fresh, independent evidence
-        (did they point where reward went up?). Only its own synapses, its targets' activity and the global
-        dopamine: nothing is passed between neurons."""
+        (did they point where reward went up?). Only its own synapses, its targets' post signal and the global
+        dopamine: nothing is passed between neurons. Works on the existing axons only (z, live: (A,))."""
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
-        E = self.E.float()
-        z = z_acc.reshape(B, N, K) * E
-        rms = (z.pow(2).sum(-1, keepdim=True) / E.sum(-1, keepdim=True).clamp(min=1)).sqrt()
-        zn = z / (rms + 1e-12)                                            # scaled by the neuron's own axons only
+        BN, dev = B * N, self.device
+        own = self.src[live]                                               # owner neuron of each existing axon
+        ss = torch.zeros(BN, device=dev).index_add(0, own, z * z)
+        cnt = torch.zeros(BN, device=dev).index_add(0, own, torch.ones_like(z))
+        rms = (ss / cnt.clamp(min=1)).sqrt()
+        zn = z / (rms[own] + 1e-12)                                       # scaled by the neuron's own axons only
         zb = zb_acc.reshape(B, N)
         self.zb_sq = self.zb_sq + cfg.earn_rate * (zb.pow(2) - self.zb_sq)
         zbn = zb / (self.zb_sq.sqrt() + 1e-12)                            # scaled by its own running size
         dW = getattr(self, "_dW_acc", None)
         db = getattr(self, "_db_acc", None)
         scale = cfg.w_delta * cfg.w_max if cfg.w_delta > 0 else 1.0
-        cr = torch.zeros(B, N, device=self.device)
+        cr = torch.zeros(BN, device=dev)
         if dW is not None:
-            cr = cr + (dW * zn).sum(-1) / scale
+            cr = cr.index_add(0, own, dW.reshape(-1)[live] * zn) / scale
+        cr = cr.view(B, N)
         if db is not None:
             cr = cr + db * zbn / scale
         self.credit = cr / self.seg
         self.credit_dop = self.credit
         self._dW_acc = torch.zeros_like(self.W)
         self._db_acc = torch.zeros_like(self.bias)
-        a, b_ = self.z_obs[E > 0], zn[E > 0]                               # diagnostic only (logged): is z consistent?
-        self.zcorr = ((a - a.mean()) * (b_ - b_.mean())).mean().item() / (a.std().item() * b_.std().item() + 1e-12)
-        self.z_obs = self.z_obs + cfg.earn_rate * (zn - self.z_obs)       # what each agent observes of its own synapses
+        zo = self.z_obs.view(-1)
+        a = zo[live]                                                       # diagnostic only (logged): is z consistent?
+        self.zcorr = ((a - a.mean()) * (zn - zn.mean())).mean().item() / (a.std().item() * zn.std().item() + 1e-12)
+        zo[live] = a + cfg.earn_rate * (zn - a)                            # what each agent observes of its own synapses
         self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
-        self.earn_avg, self.earn_avg_d = self.z_obs, zn                   # (observation slots)
+        znf = torch.zeros(B * N * K, device=dev)
+        znf[live] = zn
+        self.earn_avg, self.earn_avg_d = self.z_obs, znf.view(B, N, K)    # (observation slots; read for deciders only)
         self.own_avg_d = self.zb_obs
 
     # ------------------------------------------------------------------ life
