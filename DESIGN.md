@@ -865,3 +865,10 @@ Noise-based node perturbation was proposed but not used (user rejected injected 
 - CORRECTION: --fixed-alpha was parsed but never applied (fixed in a282d00). In L1/L2/L2ref/G1/G05/G1long
   alpha was learned per env (log shows alpha mean ±~1.0), not fixed at the stated value. Those runs test
   the local game with a learned, random alpha, not alpha 0/0.5/1.
+
+## Phase 8: 4096 HNs, 160 axons, noise post-signal, linear edit head (audited PASS at 6240846)
+Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
+- N4k s0/1/4 (w-delta 0.01, init-w 0.1, no costs): FAILED, pinned torque, ret -600 by it 30.
+- T1 (w-delta 0.003, init-w 0.03): s0 ret +200..+404 from it 50 (u 0.98, w ~0.26); s1/s4 flat to it 25 (stopped early).
+- T2 (as N4k + wire/bias cost 1e-4): s4 +352 at it 20 (upright, vx +0.97, bang-bang); s1 +244..+425 to it 75 (w grows to 7); s0 pinned -600.
+- CONTROL lr 0 (T2 s1, policy frozen): w stays 0.08, ret -135..-297 to it 35. Gait needs MAPPO learning.
