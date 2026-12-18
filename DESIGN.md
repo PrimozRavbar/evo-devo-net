@@ -872,3 +872,8 @@ Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
 - T1 (w-delta 0.003, init-w 0.03): s0 ret +200..+404 from it 50 (u 0.98, w ~0.26); s1/s4 flat to it 25 (stopped early).
 - T2 (as N4k + wire/bias cost 1e-4): s4 +352 at it 20 (upright, vx +0.97, bang-bang); s1 +244..+425 to it 75 (w grows to 7); s0 pinned -600.
 - CONTROL lr 0 (T2 s1, policy frozen): w stays 0.08, ret -135..-297 to it 35. Gait needs MAPPO learning.
+- Researcher: saturated motors make the noise signal meaningless; traces carried across segments made "fresh" evidence overlap z_obs.
+- Fix tests, seed 1, 150 it (audited PASS at 3095fa9): A --local-trace-reset: +438 at it 25, +398 at it 120 (w 0.14).
+  B --edit-cost 0.01: flat -130..-234. C both: flat -165..-266. Edit cost blocks learning.
+- A config 600 it: s4 +408 at it 60; s0 pinned -595 (stopped at it 60); s2 launched.
+- T1 s0 (no reset) still +234..+418 at it 365.
