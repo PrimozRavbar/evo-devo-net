@@ -33,6 +33,7 @@ class ScaleEnvConfig:
     motor_noise_out: bool = False  # cheetah: motor noise is added to the torque (clipped), not inside the tanh
     local_trace_decay: float = 0.0  # money=local: decay of the local traces (0 = trace_decay)
     local_stride: int = 5        # money=local: synapse statistics sampled once every local_stride steps
+    local_post: str = "activity" # money=local: post signal = own activity deviation ("activity") or own injected noise ("noise")
     eff_noise: bool = False      # cheetah: dopamine x noise pay uses the output's actual wobble, not the injected noise
     act_cost: float = 0.0        # cheetah: each non-sensor neuron pays act_cost x its mean squared activity (energy)
     allow_prune: bool = True     # False: no PRUNE action (a weight reaches 0 only by edits)
@@ -163,6 +164,8 @@ class ScaleEnvConfig:
     grad_features: bool = False   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0
     corr_samples: int = 32       # activity samples used for candidate correlations
+    lazy_cand: bool = False      # observe() leaves out per-candidate features; cand_obs(b, i) builds them for the deciders only
+    timing: bool = False         # record per-part wall time and op counts (cost breakdown)
 
 
 @dataclass
@@ -174,6 +177,7 @@ class ScaleModelConfig:
                                    # biases fix the vote and no axon can steer)
     mean_bound: float = 2.5
     log_std_range: tuple = (-4.0, 0.5)
+    edit_head: str = "mlp"         # "linear": per-candidate outputs = cand @ P(trunk) (hypernetwork, no per-candidate MLP)
 
 
 @dataclass
@@ -190,6 +194,7 @@ class ScalePPOConfig:
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
     store_agents: int = 64       # agents per env stored for the update (random each episode)
+    ppo_sample: int = 0          # >0: train on at most this many sampled awake decisions (asleep agents cost nothing)
     joint_norm: bool = True      # normalize the alpha-mixed advantage once (False: each part separately, then mix)
     store_body: bool = True      # always store the body agents (sensors, motors); hidden agents fill the rest
     learn_alpha: bool = True     # each env draws its alpha = sigmoid(z), z ~ N(mu, sigma); the policy sees

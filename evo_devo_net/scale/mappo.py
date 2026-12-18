@@ -173,6 +173,11 @@ class ScaleMAPPO:
             self.alpha.loss(z, score).backward()
             self.alpha_opt.step()
         self._prev_G = info["G"].detach().clone()
+        return batch, self._stats(info, ops, T)
+
+    def _stats(self, info, ops, T):
+        env = self.env
+        N = env.N
         outdeg, _ = env.degrees()
         S = env.S
         stats = {
@@ -203,7 +208,151 @@ class ScaleMAPPO:
         stats["w_to_motor"] = (aw * to_m).sum((1, 2)).mean().item() / M     # summed |w| into each motor
         stats["zcorr"] = getattr(env, "zcorr", 0.0)
         stats["w_mean"] = (aw.sum() / env.E.sum().clamp(min=1)).item()
-        return batch, stats
+        return stats
+
+    # ------------------------------------------------------------- sampled awake decisions (ppo_sample > 0)
+    def rollout_sampled(self):
+        """Event-driven rollout: the policy runs only for awake agents; a uniform reservoir of at most
+        ppo_sample of their decisions (algorithm R, exact) is kept for the update. Advantages are per
+        agent over its own decisions (semi-MDP GAE: rewards between an agent's decisions are summed,
+        discounted, until its next decision), so asleep agents (forced NOOP) cost no training compute."""
+        env, dev, p = self.env, self.device, self.cfg.ppo
+        B, N, T, M = env.B, env.N, env.T, p.ppo_sample
+        if self.cfg.ppo.learn_alpha:
+            z, env.alpha = self.alpha.sample(B, dev)
+        else:
+            z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
+        obs = env.reset()
+        cont = (getattr(env, "age", None) or 0) > 0 and getattr(self, "_prev_G", None) is not None
+        res, seen = None, 0
+        dec_mask = torch.zeros(T, B, N, dtype=torch.bool, device=dev)
+        Vd = torch.zeros(T, B, N, 2, device=dev)
+        rGs, rowns, envs_pg = [], [], []
+        ops = torch.zeros(N_OPS, device=dev)
+        self._n_awake, n_dec, t_pol = 0.0, 0, 0.0
+        with torch.no_grad():
+            for t in range(T):
+                awake = obs.get("awake")
+                if awake is None:
+                    awake = torch.ones(B, N, dtype=torch.bool, device=dev)
+                t0 = time.perf_counter()
+                bi, ai = awake.nonzero(as_tuple=True)
+                n = bi.shape[0]
+                sub = {k: obs[k][bi, ai] for k in ("own", "op_mask", "set_mask", "prune_mask", "cut_mask")}
+                sub["cand"] = env.cand_obs(bi, ai) if env.cfg.lazy_cand else obs["cand"][bi, ai]
+                sub["pooled"], sub["glob"] = obs["pooled"][bi], obs["glob"][bi]
+                op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
+                t_pol += time.perf_counter() - t0
+                op = torch.full((B, N), OP_NOOP, dtype=op_s.dtype, device=dev)
+                target = torch.zeros((B, N), dtype=tg_s.dtype, device=dev)
+                u = torch.zeros((B, N, *u_s.shape[1:]), dtype=u_s.dtype, device=dev)
+                op[bi, ai], target[bi, ai], u[bi, ai] = op_s, tg_s, u_s
+                dec_mask[t, bi, ai] = True
+                Vd[t, bi, ai] = v_s
+                self._n_awake += awake.float().mean().item()
+                n_dec += n
+                # reservoir (algorithm R): decision number c is kept with prob M/(c+1), replacing a random slot
+                c = seen + torch.arange(n, device=dev)
+                j = torch.where(c < M, c, (torch.rand(n, device=dev) * (c + 1).float()).long())
+                acc = (j < M).nonzero().squeeze(1)
+                seen += n
+                if acc.numel():
+                    slot = j[acc]
+                    last = torch.full((M,), -1, dtype=torch.long, device=dev).scatter_reduce(0, slot, acc, "amax")
+                    win = acc[last[slot] == acc]                           # duplicates in one batch: the later wins
+                    slot = j[win]
+                    rec = {**{k: v[win] for k, v in sub.items() if k not in ("pooled", "glob")},
+                           "op": op_s[win], "target": tg_s[win], "u": u_s[win], "logp": lp_s[win],
+                           "t": torch.full_like(win, t), "b": bi[win], "i": ai[win]}
+                    if res is None:
+                        res = {k: torch.zeros((M, *v.shape[1:]), dtype=v.dtype, device=dev) for k, v in rec.items()}
+                    for k, v in rec.items():
+                        res[k][slot] = v
+                envs_pg.append((obs["pooled"], obs["glob"]))
+                ops += torch.bincount(op.flatten(), minlength=N_OPS).float()
+                obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
+                rGs.append(rG), rowns.append(rown)
+            boot = torch.zeros(B, N, 2, device=dev)
+            if getattr(env, "life_goes_on", lambda: False)():              # continuous life: the critic at the chunk's end
+                ao = {"own": obs["own"], "pooled": obs["pooled"][:, None].expand(-1, N, -1),
+                      "glob": obs["glob"][:, None].expand(-1, N, -1)}
+                boot = self.model.values(ao, self.model.trunk(ao["own"]))
+        # semi-MDP GAE per agent, backwards over time (dense O(T B N), no network passes)
+        gam, lam = p.gamma, p.gae_lambda
+        nextV, nextA = boot, torch.zeros(B, N, 2, device=dev)
+        accR = torch.zeros(B, N, 2, device=dev)
+        accD, accL = torch.ones(B, N, device=dev), torch.ones(B, N, device=dev)
+        Ad = torch.zeros(T, B, N, 2, device=dev)
+        for t in reversed(range(T)):
+            r_t = torch.stack([rGs[t][:, None].expand(B, N), rowns[t]], -1)
+            accR, accD, accL = r_t + gam * accR, gam * accD, gam * lam * accL
+            m = dec_mask[t][..., None]
+            A = accR + accD[..., None] * nextV - Vd[t] + accL[..., None] * nextA
+            Ad[t] = torch.where(m, A, 0.0)
+            nextV, nextA = torch.where(m, Vd[t], nextV), torch.where(m, A, nextA)
+            accR = torch.where(m, 0.0, accR)
+            accD, accL = torch.where(m[..., 0], 1.0, accD), torch.where(m[..., 0], 1.0, accL)
+        ns = min(seen, M)
+        batch = {k: v[:ns] for k, v in res.items()}
+        tt, bb, ii = batch.pop("t"), batch.pop("b"), batch.pop("i")
+        adv2 = Ad[tt, bb, ii]
+        batch["ret"] = adv2 + Vd[tt, bb, ii]
+        batch["pooled"] = torch.stack([pg[0] for pg in envs_pg])[tt, bb]
+        batch["glob"] = torch.stack([pg[1] for pg in envs_pg])[tt, bb]
+        alpha = env.alpha[bb]
+        if p.joint_norm:
+            batch["adv"] = _norm(alpha * adv2[:, 0] + (1 - alpha) * adv2[:, 1])
+        else:
+            batch["adv"] = alpha * _norm(adv2[:, 0]) + (1 - alpha) * _norm(adv2[:, 1])
+        if z is not None:
+            score = info["G"] - self._prev_G if cont else info["G"]
+            self.alpha_opt.zero_grad()
+            self.alpha.loss(z, score).backward()
+            self.alpha_opt.step()
+        self._prev_G = info["G"].detach().clone()
+        self._t_policy, self._n_dec, self._n_train = t_pol, n_dec, ns
+        return batch, self._stats(info, ops, T)
+
+    def update_flat(self, flat):
+        """PPO on a flat batch of decisions (from rollout_sampled)."""
+        p = self.cfg.ppo
+        n = flat["adv"].shape[0]
+        mb = max(1, n // p.minibatches)
+        logs = {"pi_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "clipfrac": 0.0}
+        count = 0
+        for _ in range(p.epochs):
+            perm = torch.randperm(n, device=self.device)
+            for s in range(0, n, mb):
+                idx = perm[s : s + mb]
+                obs = {k: flat[k][idx] for k in AGENT_KEYS + ENV_KEYS}
+                logp, ent, v = self.model.evaluate(obs, flat["op"][idx], flat["target"][idx], flat["u"][idx])
+                ratio = (logp - flat["logp"][idx]).exp()
+                a = flat["adv"][idx]
+                pi_loss = -torch.min(ratio * a, ratio.clamp(1 - p.clip, 1 + p.clip) * a).mean()
+                v_loss = (v - flat["ret"][idx]).pow(2).mean()
+                ent = ent.mean()
+                loss = pi_loss + p.value_coef * v_loss - p.entropy_coef * ent
+                self.opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
+                self.opt.step()
+                logs["pi_loss"] += pi_loss.item()
+                logs["v_loss"] += v_loss.item()
+                logs["entropy"] += ent.item()
+                logs["clipfrac"] += ((ratio - 1).abs() > p.clip).float().mean().item()
+                count += 1
+        return {k: v / max(count, 1) for k, v in logs.items()}
+
+    def policy_flops(self) -> float:
+        """Analytic flops of one decision (multiply-adds count 2): trunk, heads, per-candidate part, critic."""
+        m, K = self.model, self.env.K
+        lin = lambda mod: sum(2 * l.in_features * l.out_features for l in mod.modules() if isinstance(l, nn.Linear))
+        f = lin(m.trunk) + lin(m.op_head) + lin(m.bias_head) + lin(m.ctx) + lin(m.critic)
+        if m.linear:
+            f += lin(m.P_head) + 2 * K * m.cand_dim * 4
+        else:
+            f += lin(m.cand_ctx) + K * (lin(m.cand_in) + lin(m.cand_out))
+        return float(f)
 
     def update(self, batch):
         p = self.cfg.ppo
@@ -249,17 +398,44 @@ class ScaleMAPPO:
                 count += 1
         return {k: v / count for k, v in logs.items()}
 
+    def _cost_breakdown(self, t_ppo, sampled):
+        """Per iteration: wall time and analytic op counts of each part, as ratios to the hypernet forward pass."""
+        env, p = self.env, self.cfg.ppo
+        tm, oc = env.tm, env.op_count
+        pf = self.policy_flops()
+        n_dec = self._n_dec if sampled else 0
+        n_tr = self._n_train if sampled else 0
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"],
+                "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"],
+                 "policy": n_dec * pf + oc["cand_obs"], "ppo": p.epochs * n_tr * 3 * pf, "body": 0.0}
+        out = {"t_fwd": wall["fwd"]}
+        for k in ("hebb", "policy", "ppo", "body"):
+            out[f"tr_{k}"] = wall[k] / max(wall["fwd"], 1e-9)
+            out[f"or_{k}"] = flops[k] / max(flops["fwd"], 1.0)
+        out["fl_fwd"] = flops["fwd"]
+        out["or_hebb_only"] = oc["hebb"] / max(oc["fwd"], 1.0)
+        out["or_credit"] = oc["credit"] / max(oc["fwd"], 1.0)
+        out["or_corr"] = oc["corr"] / max(oc["fwd"], 1.0)
+        out["n_dec"], out["n_train"] = n_dec, n_tr
+        return out
+
     def train(self, iterations: int | None = None, callback=None):
         iterations = iterations or self.cfg.ppo.iterations
         history = []
         for _ in range(iterations):
             self.iteration += 1
             self.env.cfg.axon_fee = self.fee_now(self.iteration)
+            self.env.reset_timing()
+            sampled = self.cfg.ppo.ppo_sample > 0
             t0 = time.time()
-            batch, stats = self.rollout()
+            batch, stats = self.rollout_sampled() if sampled else self.rollout()
             t1 = time.time()
-            logs = self.update(batch)
-            rec = {"iter": self.iteration, **stats, **logs, "t_rollout": t1 - t0, "t_update": time.time() - t1}
+            logs = self.update_flat(batch) if sampled else self.update(batch)
+            t2 = time.time()
+            rec = {"iter": self.iteration, **stats, **logs, "t_rollout": t1 - t0, "t_update": t2 - t1}
+            if self.env.cfg.timing:
+                rec.update(self._cost_breakdown(t2 - t1, sampled))
             history.append(rec)
             if callback is not None:
                 callback(rec)

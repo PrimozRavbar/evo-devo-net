@@ -27,6 +27,7 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
 from __future__ import annotations
 
 import os
+import time
 
 import mujoco
 import numpy as np
@@ -100,6 +101,7 @@ class CheetahEnv(ScaleEnv):
         ns[self.out_slice] = cfg.motor_noise
         ns[S + M:] = cfg.hidden_noise
         self.noise_scale = ns                                              # each neuron's own noise
+        self.reset_timing()
 
     # ------------------------------------------------------------------ bodies
     def _obs_scale(self):
@@ -240,16 +242,30 @@ class CheetahEnv(ScaleEnv):
         motor[:, self.out_slice] = True
         motor = motor.reshape(-1)
         local = cfg.money == "local"
+        tm = self.tm if cfg.timing else None
+        clk = time.perf_counter
         if local:
             self._local_init_check()
-            z_acc = torch.zeros(B * N * self.K, device=self.device)
             zb_acc = torch.zeros(B * N, device=self.device)
+            live = self.E.reshape(-1).nonzero().squeeze(1)                 # the existing axons (W is fixed in a segment):
+            src, dst, wf = src[live], dst[live], wf[live]                  # the forward pass runs over them only
+            z_acc = torch.zeros(live.shape[0], device=self.device)
+            noise_post = cfg.local_post == "noise"
+            A, BN = live.shape[0], B * N
+            if tm is not None:                                             # analytic op counts (multiply-adds count 2)
+                ops = self.op_count
+                ops["fwd"] += self.seg * (2 * A + 3 * BN)                  # gather x w, scatter-add, bias, tanh
+                ops["hebb"] += self.seg * ((6 if noise_post else 9) * BN + 2 * BN) \
+                    + len(range(0, self.seg, cfg.local_stride)) * 4 * A    # noise, traces, bias stat; sampled synapse stat
         for step_i in range(self.seg):
+            t0 = clk() if tm is not None else 0.0
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
             xin = xh.reshape(-1)[src]
             pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
             drive = pre.reshape(B, N).clone()
+            if tm is not None:
+                t1 = clk(); tm["fwd"] += t1 - t0
             noise = torch.randn(B, N, generator=self.gen, device=self.device) * self.noise_scale
             clean = torch.tanh(drive)
             drive = drive + noise                                          # noisy neurons: motors make the body explore
@@ -260,6 +276,8 @@ class CheetahEnv(ScaleEnv):
             if cfg.eff_noise:                                              # what each neuron is paid on: how much its own
                 noise = torch.tanh(drive) - clean                          # output actually wobbled (0 when saturated)
             u = x[:, self.out_slice]
+            if tm is not None:
+                t2 = clk(); tm["fwd_noise"] += t2 - t1                     # tanh (forward) + own noise (Hebbian side)
             r = self._act(u)
             # ---- local payments
             xf = x.reshape(-1)
@@ -278,17 +296,25 @@ class CheetahEnv(ScaleEnv):
             else:
                 dop = r - self.r_base                                      # dopamine (global)
                 self.r_base = self.r_base + cfg.base_rate * dop
-            dev_post = xf - self.x_mean
-            self.x_mean = self.x_mean + cfg.mean_rate * dev_post
+            if tm is not None:
+                t3 = clk(); tm["body_dop"] += t3 - t2                      # MuJoCo step + dopamine (the game)
+            if local and noise_post:                                       # post = the neuron's own injected noise
+                post = noise.reshape(-1)                                   # (it knows it: local); no running mean needed
+            else:
+                dev_post = xf - self.x_mean
+                self.x_mean = self.x_mean + cfg.mean_rate * dev_post
+                post = dev_post
             if local:                                                      # strictly local three-factor statistics:
                 ld = cfg.local_trace_decay or cfg.trace_decay
-                self.lq = ld * self.lq + dev_post                          # own activity deviation (post), O(N)
+                self.lq = ld * self.lq + post                              # own post signal trace, O(N)
                 self.lp = ld * self.lp + xf                   # own output (pre side of own axons), O(N)
                 dflat = dop[:, None].expand(B, N).reshape(-1)
-                zb_acc = zb_acc + dflat * self.lq                          # bias: dopamine x own deviation, O(N)
+                zb_acc = zb_acc + dflat * self.lq                          # bias: dopamine x own post trace, O(N)
                 if step_i % cfg.local_stride == 0:                         # synapse: dopamine x pre x post, sampled
                     z_acc = z_acc + dflat[dst] * self.lp[src] * self.lq[dst]   # O(axons) once every local_stride steps
                 xa_l.append(x), us.append(u), rs.append(r)
+                if tm is not None:
+                    tm["hebb"] += clk() - t3
                 continue
             self.trace = cfg.trace_decay * self.trace + wf * xin               # eligibility: the axon's signed contribution
             if cfg.plast_mode == "elig":                                   # diagnostic: exact REINFORCE eligibility
@@ -341,7 +367,13 @@ class CheetahEnv(ScaleEnv):
                 mo = (1 - cfg.hebb_pass) * own_d.reshape(B, N) / self.seg  # own dopamine x noise: the signal for their bias
                 self.credit[:, self.out_slice] = self.credit[:, self.out_slice] + mo[:, self.out_slice]
         if local:
-            self._local_credit(z_acc, zb_acc)
+            t4 = clk()
+            zf = torch.zeros(B * N * self.K, device=self.device)
+            zf[live] = z_acc
+            self._local_credit(zf, zb_acc)
+            if tm is not None:
+                tm["credit"] += clk() - t4
+                self.op_count["credit"] += 12 * B * N * self.K             # dense per-slot normalization and scoring
         else:
             self._market_stats(earn, earn_d, own_d)
         if cfg.plast_rate > 0 and rewards and hasattr(self, "eta"):        # own plasticity: follow own earnings
@@ -390,11 +422,15 @@ class CheetahEnv(ScaleEnv):
             self.done_rets.append(self.ep_ret.clone())
             self._new_bodies()
         # activity features
+        t5 = clk()
         self.act_mean, self.act_std = xa.mean(0), xa.std(0)
         z = xa.permute(1, 2, 0)                                            # (B,N,k)
         ks = min(cfg.corr_samples, z.shape[-1])                            # few sampled steps: corr costs << forward
         z = z[..., torch.linspace(0, z.shape[-1] - 1, ks, device=z.device).long()]
         self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
+        if tm is not None:
+            tm["corr"] += clk() - t5
+            self.op_count["corr"] += 4 * B * N * self.seg + 6 * B * N * ks  # activity mean/std, normalized samples
         self.gW = self.gb = None
 
     def _market_stats(self, earn, earn_d, own_d):
@@ -563,11 +599,18 @@ class CheetahEnv(ScaleEnv):
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
         ed = self.earn_avg_d if self.cfg.money == "local" else \
             self.earn_avg_d / (self.earn_avg_d.pow(2).mean((1, 2), keepdim=True).sqrt() + 1e-12)
-        obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], torch.tanh(ed)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
+        if self.cfg.lazy_cand:                                             # cand_obs() adds these for the deciders
+            self._earn_obs = (e, ed)
+        else:
+            obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], torch.tanh(ed)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
         if "awake" in obs and self.cfg.upkeep > 0:
             obs["awake"] = obs["awake"] & self.alive
             self.awake = obs["awake"]
         return obs
+
+    def _cand_extra(self, bb, ii, j):
+        e, ed = self._earn_obs
+        return [torch.tanh(e[bb, ii])[..., None], torch.tanh(ed[bb, ii])[..., None], self.alive[bb[:, None], j].float()[..., None]]
 
     def step(self, op, target, value):
         obs, rG, rown, done, info = super().step(op, target, value)

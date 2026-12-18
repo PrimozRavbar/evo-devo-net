@@ -34,6 +34,7 @@ roughly linear in N:
 from __future__ import annotations
 
 import math
+import time
 
 import torch
 
@@ -119,6 +120,12 @@ class ScaleEnv:
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + M + gf + pf
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)      # per-env alpha (the trainer may set it)
         self.glob_dim = GLOB_DIM
+        self.reset_timing()
+
+    def reset_timing(self):
+        """Cost breakdown (cfg.timing): wall seconds and analytic op counts per part, since the last call."""
+        from collections import defaultdict
+        self.tm, self.op_count = defaultdict(float), defaultdict(float)
 
     # ------------------------------------------------------------------ layout
     def _gen(self, layout_seed, offset=0):
@@ -655,9 +662,54 @@ class ScaleEnv:
             rown[torch.arange(self.B, device=self.device)[:, None], self._actors_before] += \
                 (rG / cfg.actors_per_step)[:, None]
         info = {"G": self.G, "score": self.score, "found": self.found, "cost": self.cost.sum(-1)}
-        return self.observe(), rG, rown, done, info
+        t0 = time.perf_counter()
+        obs = self.observe()
+        if cfg.timing:
+            self.tm["obs"] += time.perf_counter() - t0
+        return obs, rG, rown, done, info
 
     # ----------------------------------------------------------- observation
+    def cand_obs(self, bb: torch.Tensor, ii: torch.Tensor) -> torch.Tensor:
+        """Per-candidate features of agents (bb[n], ii[n]) only: (n, K, cand_dim). Same features as observe()."""
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        t0 = time.perf_counter()
+        c = self._obs_cache
+        outdeg, indeg = c["outdeg"], c["indeg"]
+        bj = bb[:, None]
+        j = self.nbr[bb, ii]                                               # (n,K)
+        fl = self.in_flat.view(B, N, K)[bb, ii]
+        e_ji = self.E.reshape(-1)[fl] & self.in_valid[bb, ii]
+        vs = cfg.value_scale * cfg.w_max
+        w_ji = self.W.reshape(-1)[fl] * e_ji / vs
+        gs = cfg.grad_scale
+        t1 = time.perf_counter()
+        az = self.act_z
+        corr = (az[bb, ii][:, None, :] * az[bj, j]).mean(-1)               # (n,K)
+        t2 = time.perf_counter()
+        cand = [self.cdxy[bb, ii], self.cdist[bb, ii][..., None], self.role_oh[j], self.port[j],
+                self.E[bb, ii].float()[..., None], (self.W[bb, ii] / vs)[..., None], e_ji.float()[..., None],
+                w_ji[..., None], self.blocked[bb, ii].float()[..., None],
+                (indeg[bj, j] / cfg.max_in)[..., None], (outdeg[bj, j].float() / cfg.max_out)[..., None],
+                self.act_mean[bj, j][..., None], torch.tanh(gs * N / 16 * self.credit[bj, j])[..., None],
+                corr[..., None], self.is_self[bb, ii].float()[..., None], self.price[bj, j][..., None],
+                self.markers[bj, j]]
+        if cfg.grad_features:
+            cand.append(torch.tanh(gs * self.gW[bb, ii])[..., None])
+        if cfg.path_features:
+            cand.append(c["depth"][bj, j])
+        cand = torch.cat(cand + self._cand_extra(bb, ii, j), -1)
+        if cfg.timing:
+            t3 = time.perf_counter()
+            self.tm["corr"] += t2 - t1
+            self.tm["cand_obs"] += (t1 - t0) + (t3 - t2)
+            n, ks = len(bb), az.shape[-1]
+            self.op_count["corr"] += 2 * n * K * ks
+            self.op_count["cand_obs"] += n * K * self.cand_dim
+        return cand
+
+    def _cand_extra(self, bb, ii, j):
+        return []
+
     def _pick_actors(self):
         k = self.cfg.actors_per_step
         if k <= 0:
@@ -738,6 +790,16 @@ class ScaleEnv:
             depth = self.path_depth()                                      # (B, N, 2)
             own.append(depth)
         own = torch.cat(own, -1)
+        self._obs_cache = {"outdeg": outdeg, "indeg": indeg, "depth": depth if cfg.path_features else None}
+        if cfg.lazy_cand:                                                  # per-candidate features: built for deciders only
+            glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
+                                torch.full_like(self.G, 1000 * cfg.axon_fee + 1e4 * self.price_cap), self.alpha], -1)
+            out = {"own": own, "glob": glob, "pooled": torch.cat([own.mean(1), own.amax(1)], -1),
+                   "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}
+            if awake is not None:
+                out["awake"] = awake
+                self.awake = awake
+            return out
         # candidates
         j = self.nbr
         e_ji = self.incoming()                                             # j -> i exists
