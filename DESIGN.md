@@ -862,3 +862,6 @@ Diagnosis (researcher): pre x post x dop without variability measures body-state
 not the effect of a weight change; per-segment signal is noise, so selfish agents pick NOOP.
 Noise-based node perturbation was proposed but not used (user rejected injected noise).
 - G1long (alpha 1, 600 it planned): FAILED, flat ret -175..-213 at it 120-190; stopped at it 190.
+- CORRECTION: --fixed-alpha was parsed but never applied (fixed in a282d00). In L1/L2/L2ref/G1/G05/G1long
+  alpha was learned per env (log shows alpha mean ±~1.0), not fixed at the stated value. Those runs test
+  the local game with a learned, random alpha, not alpha 0/0.5/1.
