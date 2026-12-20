@@ -706,7 +706,8 @@ class ScaleEnv:
         E_r = E_r & ~(over & ~E_r0)
         cut = (op_r == OP_CUT) & cut_r.gather(-1, tk).squeeze(-1)
         fc = getattr(self, "_fcsr", None)                                  # (engineering) in place on the deciders' rows,
-        fast = fc is not None and self._fast_apply_ok() and not bool(cut.any())   # reported to the kept forward matrix
+        fast = fc is not None and self._fast_apply_ok()                    # reported to the kept forward matrix
+        cut_idx = None
         if fast:
             outdeg0 = self.degrees()[0]                                    # (before the in-place writes)
             E, W = E_old, W_old
@@ -715,13 +716,24 @@ class ScaleEnv:
             dW_r = W_rf - W_old[bb, ii]
             gone_r = E_r0 & ~E_r
             E[bb, ii], W[bb, ii] = E_r, W_rf
-            fc.mark(W, E, (bb * self.N + ii).numpy(), v0)
+            rows_m = bb * self.N + ii
+            if cut.any():                                                  # cut sender slots: their rows too
+                cut_idx = self.in_flat.view(E_old.shape)[bb, ii].gather(-1, tk).squeeze(-1)[cut]
+                cut_idx = cut_idx[E.view(-1)[cut_idx]]
+                rows_m = torch.cat([rows_m, cut_idx // self.K])
         else:
             E, W = E_old.clone(), W_old.clone()
             E[bb, ii], W[bb, ii] = E_r, W_r
         # cuts: receiver i drops the axon from its candidate k and blocks that sender's slot
         if cut.any():
             idx = self.in_flat.view(E_old.shape)[bb, ii].gather(-1, tk).squeeze(-1)[cut]   # flat sender slots
+            if fast:                                                       # in place: the axon's weight goes, its owner's
+                wc = W.view(-1)[cut_idx]                                   # edit record and statistic with it
+                if getattr(self, "_dW_acc", None) is not None:
+                    self._dW_acc.view(-1)[cut_idx] -= wc
+                if getattr(self, "z_obs", None) is not None:
+                    self.z_obs.view(-1)[cut_idx] = 0.0
+                W.view(-1)[cut_idx] = 0.0
             E.view(-1)[idx] = False
             bl = self.blocked.reshape(-1).clone()
             bl[idx] = True
@@ -729,13 +741,19 @@ class ScaleEnv:
         if bool((ok_set & ~E_r0.gather(-1, tk).squeeze(-1)).any() | ok_pr.any() | cut.any()):   # wiring changed
             self.E_ver = getattr(self, "E_ver", 0) + 1
         deg_new = None
-        if not cut.any():                                                  # degrees of the new wiring: the deciders' changes
+        if not cut.any() or fast:                                          # degrees of the new wiring: the deciders' changes
             if not fast:
                 outdeg0 = self.degrees()[0]
             outdeg = outdeg0.clone()
             outdeg[bb, ii] = E_r.sum(-1)
-            deg_new = (outdeg, indeg0.reshape(-1).index_add(0, d_r.reshape(-1), (E_r.float() - E_r0.float()).reshape(-1))
-                       .view(indeg0.shape))
+            indeg = indeg0.reshape(-1).index_add(0, d_r.reshape(-1), (E_r.float() - E_r0.float()).reshape(-1))
+            if cut_idx is not None and cut_idx.numel():                    # (fast: cuts are counted too)
+                src_c = cut_idx // self.K
+                outdeg.view(-1).index_add_(0, src_c, -torch.ones_like(src_c))
+                indeg = indeg.index_add(0, self.dst[cut_idx], -torch.ones(cut_idx.numel()))
+            deg_new = (outdeg, indeg.view(indeg0.shape))
+        if fast:
+            fc.mark(W, E, rows_m.numpy(), v0)
         if not fast:
             self.E, self.W = E, W * E
         if deg_new is not None:

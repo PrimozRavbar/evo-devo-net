@@ -390,13 +390,14 @@ def _act_stats(xa, idx, mean, std, az, eps):
         a0 = a0 + a3
         mean[c] = a0 / fT
         m = 0.0
+        for t in range(T):
+            m += np.float64(xa[t, c])
+        m /= T
         m2 = 0.0
         for t in range(T):
-            x = np.float64(xa[t, c])
-            d = x - m
-            m += d / (t + 1)
-            m2 += d * (x - m)
-        std[c] = F32(np.sqrt(m2 / (T - 1))) if T > 1 else F32(np.nan)
+            d = np.float64(xa[t, c]) - m
+            m2 += d * d
+        std[c] = F32(np.sqrt(m2 / (T - 1))) if T > 1 else F32(np.nan)      # (two-pass float64: no division chain)
         s = xa[idx[0], c]
         for q in range(1, ks):
             s = s + xa[idx[q], c]
@@ -422,6 +423,35 @@ def act_stats(xa, idx):
     az = torch.empty(B * N, idx.shape[0], dtype=torch.float32)
     _act_stats(x2.numpy(), idx.numpy(), mean.numpy(), std.numpy(), az.numpy(), F32(1e-4))
     return mean.view(B, N), std.view(B, N), az.view(B, N, -1)
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False)
+def _live(nrow, ok, od, cap, K, live, ldst):
+    c = 0
+    for i in range(nrow.shape[0]):
+        for m in range(nrow[i]):
+            live[c] = i * K + ok[i * cap + m]
+            ldst[c] = od[i * cap + m]
+            c += 1
+
+
+def _live_both(fc):
+    key = getattr(fc, "_live_key", None)
+    if key != fc.version:
+        live = np.empty(fc.A, np.int64)
+        ldst = np.empty(fc.A, np.int32)
+        _live(fc.nrow, fc.ok, fc.od, fc.cap, fc.K, live, ldst)
+        fc._live_c, fc._live_key = (live, ldst), fc.version
+    return fc._live_c
+
+
+def live_list(fc):
+    """Flat indices of the existing axons in owner order (= E.nonzero())."""
+    return torch.from_numpy(_live_both(fc)[0])
+
+
+def live_dst(fc):
+    return _live_both(fc)[1]
 
 
 def np_of(t):
@@ -483,8 +513,11 @@ class FastCSR:
         else:
             self.known = None
 
+    version = 0
+
     def update(self, E, W):
         """Bring the matrix up to date with E, W (flat (BN*K,) views). Returns the rows compared."""
+        self.version += 1
         k = self.known
         if k is not None and k[0] is W and k[2] is E and k[1] == W._version and k[3] == E._version:
             rows = k[4]
@@ -570,7 +603,7 @@ def credit_rows(fc, P, Q, dW, zobs, er, znf):
             dWn[rm] = 0.0
     dirty = np.zeros(BN, np.uint8)                                         # rows whose dW may be nonzero: the rows the
     if has:                                                                # decisions touched since the last update
-        if fc.fresh or fc.last_rows.shape[0] == BN:
+        if fc.fresh or getattr(fc, "all_dirty", False) or fc.last_rows.shape[0] == BN:
             dirty[:] = 1
         else:
             dirty[fc.last_rows] = 1

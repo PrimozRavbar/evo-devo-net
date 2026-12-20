@@ -871,7 +871,7 @@ class CheetahEnv(ScaleEnv):
             self._local_credit_fast(torch.stack(P_s, 0), torch.stack(Q_s, 0), zb_acc)
         else:
             if fast:
-                _, live, src, dst, wf, crow_s, Ms = self._slow_structs(need_mw=False)
+                live, src, dst, wf, crow_s, Ms = self._fc_live()
             if P_s:                                                    # synapse stat: sum_s dop lq[dst] lp[src], O(axons) per sample
                 z_acc = torch.sparse.sampled_addmm(Ms, torch.stack(P_s, 1), torch.stack(Q_s, 0), beta=0.0).values()
             else:
@@ -905,7 +905,7 @@ class CheetahEnv(ScaleEnv):
         tr_up = None
         if self.tgame:                                                     # trophic pay and upkeep (once per segment)
             tc0 = clk()
-            tr_up = self._tr_pay(live)
+            tr_up = self._tr_pay(live if live is not None else self._fc_live()[0])
             if tm is not None:
                 tm["clonal"] += clk() - tc0
         if osc_on:
@@ -1037,11 +1037,51 @@ class CheetahEnv(ScaleEnv):
 
     def _fast_ok(self):
         """The kept forward matrix and the fused credit serve the plain game (the games below read the live-axon list)."""
-        return fastk.HAVE_NUMBA and self.cfg.money == "local" and self.cfg.edit_cost == 0 and not (self.castes or self.colonies or self.clonal
-                                                                               or self.tgame)
+        return fastk.HAVE_NUMBA and self.cfg.money == "local" and self.cfg.edit_cost == 0 and not (self.castes or self.colonies
+                                                                                                    or self.clonal)
+
+    def degrees(self):
+        """(outdeg, indeg): from the kept matrix's counts when it matches E (no dense pass), else the base."""
+        c = getattr(self, "_deg_cache", None)
+        if c is not None and self.same_wiring(c[0]):
+            return c[1], c[2]
+        fc = getattr(self, "_fcsr", None)
+        if fc is not None and fc.current(self.E):
+            od = torch.from_numpy(fc.nrow.astype(np.int64)).view(self.B, self.N)
+            idg = torch.from_numpy(fc.cnt.astype(np.float32)).view(self.B, self.N)
+            self._deg_cache = (self.wiring_key(), od, idg)
+            return od, idg
+        return super().degrees()
+
+    def _touch(self, *rows):
+        """Rows (flat b*N+i) whose W / E a game op changed (reported to the kept forward matrix by _rows_op)."""
+        if getattr(self, "_touched", None) is not None:
+            self._touched.extend(r.reshape(-1) for r in rows)
+
+    def _rows_op(self, fn, *a):
+        """Run a game op that edits W / E on a few rows (cloning or in place) and report those rows to the kept matrix;
+        an op that changes W / E without reporting its rows makes the next update compare all rows."""
+        fc = getattr(self, "_fcsr", None)
+        if fc is None:
+            return fn(*a)
+        E0, W0, v0 = self.E, self.W, (self.W._version, self.E._version)
+        self._touched = []
+        try:
+            out = fn(*a)
+        finally:
+            rows, self._touched = self._touched, None
+        if self.E is E0 and self.W is W0 and (self.W._version, self.E._version) == v0:
+            return out
+        k = fc.known
+        if rows and k is not None and k[0] is W0 and k[2] is E0 and (k[1], k[3]) == v0:
+            r = torch.unique(torch.cat(rows)).numpy().astype(np.int64)
+            fc.known = (self.W, self.W._version, self.E, self.E._version, np.union1d(k[4], r))
+        else:
+            fc.known = None
+        return out
 
     def _fast_apply_ok(self):
-        return self._fast_ok() and not (self.cons or self.twins or self.junc or self.osc)
+        return self._fast_ok() and not (self.cons or self.junc or self.osc)
 
     def _fast_forward(self):
         """The forward matrix (CSR by target) of the existing axons, updated in place (fastk.FastCSR)."""
@@ -1053,6 +1093,18 @@ class CheetahEnv(ScaleEnv):
         else:
             fc.update(self.E, self.W)
         return fc.matrix()
+
+    def _fc_live(self):
+        """The live-axon list (flat order), sources, targets, weights, owner CSR and the sampled-statistic pattern, from the
+        kept owner lists (O(axons), no dense pass)."""
+        fc, B, N = self._fcsr, self.B, self.N
+        live = fastk.live_list(fc)
+        src, dst = live // self.K, torch.from_numpy(fastk.live_dst(fc)).long()
+        wf = self.W.reshape(-1).index_select(0, live)
+        crow_s = torch.zeros(B * N + 1, dtype=torch.int64)
+        crow_s[1:] = torch.from_numpy(fc.nrow).long().cumsum(0)
+        Ms = torch.sparse_csr_tensor(crow_s.to(torch.int32), dst.to(torch.int32), wf, size=(B * N, B * N), check_invariants=False)
+        return live, src, dst, wf, crow_s, Ms
 
     def _slow_structs(self, need_mw=True):
         """The live-axon list (flat order), its sources / targets / weights, the owner CSR (sampled statistic) and the
@@ -1240,6 +1292,7 @@ class CheetahEnv(ScaleEnv):
                 or ed.data_ptr() == self.z_obs.data_ptr() or getattr(self, "_ed_fast", None) is not ed:
             ed = (self.earn_avg_d * self.E).contiguous() if ed is not None and ed.shape == (B, N, K) \
                 else torch.zeros(B, N, K, device=dev)                      # the existing axons only from here on
+        self._fcsr.all_dirty = self.tgame                                  # (trophic edits dW outside the decisions' rows)
         cr_raw, st = fastk.credit_rows(self._fcsr, P.contiguous(), Q.contiguous(), dW, self.z_obs, cfg.earn_rate,
                                        ed.reshape(-1))                     # (dW zeroed, z_obs, ed updated in place)
         znf = ed
@@ -1309,7 +1362,7 @@ class CheetahEnv(ScaleEnv):
         if self.tgame:                                                     # trophic: sparse death; division only by DIVIDE
             if dead.any():
                 self.deaths += int(dead.sum())
-                self._tr_kill(dead)
+                self._rows_op(self._tr_kill, dead)
             return
         if dead.any():
             self.deaths += int(dead.sum())
@@ -1526,6 +1579,8 @@ class CheetahEnv(ScaleEnv):
             jb, jl, kk, ax = jb[ok], jl[ok], kk[ok], ax[ok]
             self.E[jb, jl, kk] = True
             self.W[jb, jl, kk] = self.W.view(-1)[ax]
+            self._touch(jb * N + jl)
+        self._touch(b * N + p, b * N + c)
         # caps: senders over max_out or targets over max_in drop the new copies
         newE = self.E & ~E_before
         outdeg, indeg = self.degrees()
@@ -1805,6 +1860,7 @@ class CheetahEnv(ScaleEnv):
             self.E[jb, jl, kk] = True
             self.W[jb, jl, kk] = self.W.view(-1)[ax]
             p2 = (jb * N + jl) * K + kk
+            self._touch(jb * N + jl)
         else:
             p2 = torch.zeros(0, dtype=torch.long, device=dev)
         # caps: new axons dropped where the sender's out or the target's in count exceeds its cap (exact counts:
@@ -1822,6 +1878,7 @@ class CheetahEnv(ScaleEnv):
             one = torch.ones(drop.numel(), dtype=torch.float64, device=dev)
             outdeg = outdeg.index_add(0, self.src[drop], -one)
             indeg = indeg.index_add(0, self.dst[drop], -one)
+        self._touch(b * N + p, b * N + c)
         self._deg_cache = (self.wiring_key(), outdeg.view(B, N).to(outdeg0.dtype), indeg.view(B, N).to(indeg0.dtype))
         if cfg.timing:
             self.op_count["clonal"] += 16 * n * K + 2 * L2 * (rr.numel() + n_ax) + 3 * n_in + 8 * T.numel()
@@ -1973,7 +2030,11 @@ class CheetahEnv(ScaleEnv):
         in_ax = self._in_slots(r)
         gone = torch.unique(torch.cat([out_ax, in_ax]))
         self.E_ver += 1
-        E, W = self.E.clone(), self.W.clone()
+        if getattr(self, "_fcsr", None) is not None:                       # (in place: rows reported to the kept matrix)
+            E, W = self.E, self.W
+            self._touch(gone // K)
+        else:
+            E, W = self.E.clone(), self.W.clone()
         E.view(-1)[gone] = False
         W.view(-1)[gone] = 0.0
         one = torch.ones(gone.numel(), device=dev)
@@ -2765,7 +2826,7 @@ class CheetahEnv(ScaleEnv):
         elif self.cons_lens:
             self._cons_choice = None
         if self.twins:
-            self._twin_ops(op, value)
+            self._rows_op(self._twin_ops, op, value)
         if self.clonal:                                                    # frozen weights: any other op is a NOOP
             ok = (op == OP_NOOP) | (op == OP_DIE) | (op == OP_DIVIDE) | (op == OP_CONTEST)
             op = torch.where(ok, op, torch.full_like(op, OP_NOOP))
@@ -2773,7 +2834,7 @@ class CheetahEnv(ScaleEnv):
         if self.tgame:                                                     # only NOOP, EDIT, SET_W, CUT, SET_B, DIVIDE
             ok = (op == OP_NOOP) | (op == OP_EDIT) | (op == OP_SET_W) | (op == OP_CUT) | (op == OP_SET_B) | (op == OP_DIVIDE)
             op = torch.where(ok, op, torch.full_like(op, OP_NOOP))
-            self._tr_ops(op, value)
+            self._rows_op(self._tr_ops, op, value)
         if self.games2:
             self._game_ops(op, target, value)
         if self.junc and getattr(self, "jopen", None) is not None:
