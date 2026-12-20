@@ -135,7 +135,12 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
-    ap.add_argument("--game", choices=["none", "twins"], default=e.game, help="cheetah: twins = germinal-centre twins (TWIN, APOPTOSE)")
+    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies"], default=e.game,
+                    help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay)")
+    ap.add_argument("--caste-a-max", type=float, default=e.caste_a_max, help="castes: max explorer noise amplitude")
+    ap.add_argument("--explorer-cost", type=float, default=e.explorer_cost, help="castes: explorers pay this x a^2 per step")
+    ap.add_argument("--police-cost", type=float, default=e.police_cost, help="colonies: cost of one POLICE cut")
+    ap.add_argument("--divide-cost", type=float, default=e.divide_cost, help="colonies: cost of one DIVIDE")
     ap.add_argument("--twin-period", type=int, default=e.twin_period, help="twins: control steps per turn")
     ap.add_argument("--twin-window", type=int, default=e.twin_window, help="twins: control steps to the pair's verdict")
     ap.add_argument("--max-agents", type=int, default=0, help=">0: preallocated agent slots; --n-agents of them start alive")
@@ -149,6 +154,7 @@ def parse() -> ScaleConfig:
     p.policy_anchor, p.anchor_tau, p.target_kl = a.policy_anchor, a.anchor_tau, a.target_kl
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
+    e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
         e.n_agents, e.init_alive = a.max_agents, a.n_agents
@@ -284,9 +290,15 @@ def main():
                       f"  flop/dec {rec['fl_policy_dec']:.0f} (net {rec['pf_dec']:.0f})"
                       + (f"  twins ops {rec['or_twins']:.4f} wall {rec['tr_twins']:.3f}" if cfg.env.game == "twins" else "")
                       + (f"  cons ops {rec['or_cons']:.4f} wall {rec['tr_cons']:.3f}" if cfg.env.consolidate > 0 else "")
-                      + (f"  anchor ops {rec['or_anchor']:.4f}" if cfg.ppo.policy_anchor > 0 else ""), flush=True)
+                      + (f"  anchor ops {rec['or_anchor']:.4f}" if cfg.ppo.policy_anchor > 0 else "")
+                      + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else ""), flush=True)
             if cfg.env.game == "twins":
                 print(f"  twins: pairs {rec['pairs']:.1f}  twin births {rec['tw_births']}  apoptoses {rec['apoptoses']}", flush=True)
+            if cfg.env.game == "castes":
+                print(f"  castes: explorer frac {rec.get('ex_frac', 0):.3f}  mean amp {rec.get('ex_amp', 0):.3f}", flush=True)
+            if cfg.env.game == "colonies":
+                print(f"  colonies: n {rec.get('colonies', 0):.1f}  mean size {rec.get('col_size', 0):.2f}  max size {rec.get('col_max', 0):.1f}"
+                      f"  police {rec.get('police', 0)}  divides {rec.get('divides', 0)}", flush=True)
             if cfg.env.consolidate > 0:
                 print(f"  cons: tagged {rec.get('tagged', 0):.3f}  tags {rec.get('tags', 0)}  captures {rec.get('captures', 0)}  reverts {rec.get('reverts', 0)}", flush=True)
             if cfg.ppo.policy_anchor > 0 or cfg.ppo.target_kl > 0:

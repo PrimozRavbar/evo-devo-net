@@ -34,6 +34,26 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   w_c = W for its tagged axons and clears the tags. A tag that expires uncaptured reverts W to w_c. The agent
   observes its fraction of tagged axons, its oldest tag's age / T, and its pay since tagging minus its pay
   EMA at tagging. Cost: O(edits) per decision + O(tagged axons) per segment (a list of tagged axons).
+* **Game "castes"** (explorer / consolidator; response-threshold division of labour, and birdsong LMAN -> RA
+  learning, Fiete & Seung 2006; see _caste_*). Op SET_ROLE (MAPPO action, hidden agents): its scalar value v
+  (in [-w_max, w_max]) picks the role: v > 0 explorer with amplitude a = caste_a_max * v / w_max, v <= 0 consolidator.
+  An explorer adds its own noise xi = a * eps, eps ~ N(0, 1), to its OUTPUT each control step (every target gets
+  w * xi). Hidden agents have no other injected noise in this game (hidden_noise is ignored; motors keep motor_noise).
+  Every non-sensor neuron's post signal is the noise part of its drive: sum over explorer senders of w * xi (from the
+  previous step's outputs, computed on the explorers' axons only) + its own injected drive noise (motors). Its
+  edits are scored by this evidence as before (own edits x fresh evidence). Explorers: EDIT and SET_B are masked and
+  SET_W only makes new axons (they explore, they do not tune). Explorer pay (fixed rule): with m a trace of its own
+  eps and e = sum over the segment of dopamine x m, its pay per control step is a^2 (e^2 - v) / seg_steps, v its own
+  running variance of e (the null expectation of e^2 when its noise does not move the reward; e is per unit
+  amplitude, so the null does not change with a); energy cost explorer_cost * a^2 per control step.
+* **Game "colonies"** (clonal colonies with policing; Michod & Roze, Ratnieks & Visscher 1989; see _colony_*). Each
+  agent has a colony id (initially its own index: singletons). Op DIVIDE (hidden agent with a dormant neighbour place):
+  a daughter is born there (the same birth as division by savings: weaker copies of the parent's out axons, a parent ->
+  daughter axon) and keeps the parent's colony id. Pay pooling (fixed rule): each agent's own reward of the segment is
+  the mean of its own credit and the credits of its axon neighbours (in or out, one hop, per axon) with the same colony
+  id; computed once per segment from the raw credits (not iterated, nothing chained). Op POLICE (target: an incoming
+  axon from a sender of another colony): cuts it (and blocks that sender's slot, as CUT), at police_cost. DIVIDE costs
+  divide_cost. Simplification: no queen-chosen shared perturbation (too entangled with the latent edit).
 """
 from __future__ import annotations
 
@@ -45,8 +65,8 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import (OP_APOPTOSE, OP_CAPTURE, OP_EDIT, OP_NOOP, OP_SET_B, OP_SET_W, OP_TWIN, N_OPS, N_OPS_CONS,
-                  N_OPS_TWINS, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv)
+from .env import (OP_APOPTOSE, OP_CAPTURE, OP_DIVIDE, OP_EDIT, OP_NOOP, OP_POLICE, OP_SET_B, OP_SET_ROLE, OP_SET_W,
+                  OP_TWIN, N_OPS, N_OPS_CONS, N_OPS_GAMES, N_OPS_TWINS, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv)
 
 FRAME_SKIP = 5
 CTRL_COST = 0.1
@@ -104,8 +124,12 @@ class CheetahEnv(ScaleEnv):
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 3   # + what the axon earned (all, dopamine), target alive
-        if cfg.game not in ("none", "twins"):
+        if cfg.game not in ("none", "twins", "castes", "colonies"):
             raise ValueError(f"cheetah: unknown game {cfg.game}")
+        self.castes, self.colonies = cfg.game == "castes", cfg.game == "colonies"
+        self.games2 = self.castes or self.colonies                         # ops SET_ROLE, DIVIDE, POLICE (11..13)
+        if self.castes and cfg.eff_noise:
+            raise ValueError("game castes: post signal is the explorer-driven input (eff_noise not supported)")
         self.twins = cfg.game == "twins"
         if self.twins and cfg.w_delta <= 0:
             raise ValueError("game twins: needs w_delta > 0 (delta_k = w_delta * w_max * clip(f_k . z))")
@@ -116,6 +140,10 @@ class CheetahEnv(ScaleEnv):
         if self.cons:
             self.n_ops = N_OPS_CONS                                        # ops 8, 9 (TWIN, APOPTOSE) masked without twins
             self.own_dim += 3                                              # fraction tagged, oldest tag age / T, pay change
+        if self.games2:
+            self.n_ops = N_OPS_GAMES                                       # ops 8..10 masked unless twins / consolidate
+            self.own_dim += 4 if self.castes else 3                        # castes: role, amplitude, stimulus, explorer nbrs
+        self.extra_agent_keys = ("police_mask",) if self.colonies else ()  # colonies: founder, colony nbrs, foreign inputs
         self._life_on = cfg.upkeep > 0 or self.twins or cfg.init_alive > 0   # alive / dormant places in use
         # latent edit factors in the candidate vector: [z_obs (tanh), own w / (value_scale w_max), target act mean, corr]
         self.fac_idx = [self.cand_dim - 3, 10, 16, 18]
@@ -130,7 +158,7 @@ class CheetahEnv(ScaleEnv):
         self.x = torch.zeros(n_envs, self.N, device=device)                # network state (carried across segments)
         ns = torch.zeros(self.N, device=device)
         ns[self.out_slice] = cfg.motor_noise
-        ns[S + M:] = cfg.hidden_noise
+        ns[S + M:] = 0.0 if self.castes else cfg.hidden_noise              # castes: hidden noise only from explorers
         self.noise_scale = ns                                              # each neuron's own noise
         self.reset_timing()
 
@@ -242,6 +270,20 @@ class CheetahEnv(ScaleEnv):
         self.tw_verdict = torch.zeros(B, N, dtype=torch.bool, device=dev)
         self.tw_trace = torch.zeros(B, N, device=dev)                      # own pay so far (observed), final at the verdict
         self.twin_births = self.apoptoses = 0
+        if self.castes:                                                    # castes: everyone starts a consolidator
+            self.explorer = torch.zeros(B, N, dtype=torch.bool, device=dev)
+            self.amp = torch.zeros(B, N, device=dev)
+            self.xi_last = torch.zeros(B * N, device=dev)                  # explorers' output noise of the last step
+            self.ex_m = torch.zeros(B * N, device=dev)                     # own trace of eps (xi / a)
+            self.ex_mu = torch.zeros(B, N, device=dev)                     # running mean / variance of own e
+            self.ex_var = torch.zeros(B, N, device=dev)
+            self.ex_n = torch.zeros(B, N, device=dev)                      # explorer segments seen
+            self.ex_pay = torch.zeros(B, N, device=dev)
+            self.stim = torch.zeros(B, N, device=dev)                      # mean square of own post signal (last segment)
+        if self.colonies:                                                  # colonies: singletons
+            self.colony = torch.arange(N, device=dev)[None].repeat(B, 1)
+            self.game_cost = torch.zeros(B, N, device=dev)                 # POLICE / DIVIDE costs due next segment
+            self.n_police = self.n_divide = 0
         if self.cons:                                                      # tagging and capture: the initial weights are consolidated
             self.Wc = self.W.clone()
             self.tag_start = torch.full((B * N * self.K,), -1, dtype=torch.long, device=dev)   # segment of the tag, -1: none
@@ -387,6 +429,19 @@ class CheetahEnv(ScaleEnv):
             in_pair, tw_k = self.tw_sib >= 0, cfg.twin_period
             if tm is not None:
                 ops["twins"] += self.seg * 8 * BN                          # turn (div, mod, compare), gate x and noise, sums
+        if self.castes:                                                    # explorers (roles fixed within a segment)
+            tg0 = clk()
+            ex = self.explorer & self.alive
+            a_ex = (self.amp * ex).reshape(-1)
+            exf = ex.reshape(-1).float()
+            sel = ex.reshape(-1)[src].nonzero().squeeze(1)                 # the explorers' existing axons
+            src_e, dst_e, w_e = src[sel], dst[sel], wf[sel]
+            ex_e = torch.zeros(B * N, device=self.device)
+            stim = torch.zeros(B * N, device=self.device)
+            ld_c = cfg.local_trace_decay or cfg.trace_decay
+            if tm is not None:
+                ops["games"] += self.seg * (14 * BN + 2 * sel.numel()) + 2 * A
+                tm["games"] += clk() - tg0
         for step_i in range(self.seg):
             t0 = clk() if tm is not None else 0.0
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
@@ -412,6 +467,16 @@ class CheetahEnv(ScaleEnv):
                 x, noise = x * g_tw, noise * g_tw
                 if tm is not None:
                     tm["twins"] += clk() - ttw
+            if self.castes:                                                # explorers: own noise on the output
+                tg0 = clk()
+                eps = torch.randn(B * N, generator=self.gen, device=self.device)
+                xi = a_ex * eps
+                x = x + xi.view(B, N)
+                ncomp = torch.zeros(B * N, device=self.device).index_add(0, dst_e, self.xi_last[src_e] * w_e)
+                self.xi_last = xi                                          # (reaches the targets' drive next step)
+                self.ex_m = ld_c * self.ex_m + eps * exf
+                if tm is not None:
+                    tm["games"] += clk() - tg0
             u = x[:, self.out_slice]
             if tm is not None:
                 t2 = clk(); tm["fwd_noise"] += t2 - t1                     # tanh (forward) + own noise (Hebbian side)
@@ -442,7 +507,14 @@ class CheetahEnv(ScaleEnv):
                     tm["twins"] += clk() - ttw
             if tm is not None:
                 t3 = clk(); tm["body_dop"] += t3 - t2                      # MuJoCo step + dopamine (the game)
-            if noise_post:                                       # post = the neuron's own injected noise
+            if self.castes:                                                # post = the noise part of the own drive:
+                post = ncomp + noise.reshape(-1)                           # explorer-driven input (+ motors' own noise)
+                tg0 = clk()
+                ex_e = ex_e + dop[:, None].expand(B, N).reshape(-1) * self.ex_m   # explorers: dopamine x own eps trace
+                stim = stim + post * post
+                if tm is not None:
+                    tm["games"] += clk() - tg0
+            elif noise_post:                                     # post = the neuron's own injected noise
                 post = noise.reshape(-1)                                   # (it knows it: local); no running mean needed
             else:
                 dev_post = xf - self.x_mean
@@ -468,6 +540,19 @@ class CheetahEnv(ScaleEnv):
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
+        if self.castes:
+            tg0 = clk()
+            self.stim = (stim / self.seg).view(B, N)
+            self._caste_pay(ex_e.view(B, N), ex)
+            if tm is not None:
+                tm["games"] += clk() - tg0
+                self.op_count["games"] += 14 * BN
+        if self.colonies:
+            tg0 = clk()
+            self._colony_pool(live)
+            if tm is not None:
+                tm["games"] += clk() - tg0
+                self.op_count["games"] += 8 * A + 4 * BN
         if tw_on:
             ttw = clk()
             self._twin_verdict()
@@ -501,6 +586,11 @@ class CheetahEnv(ScaleEnv):
             self.cost = self.cost + cfg.act_cost * xa.pow(2).mean(0) * ~self.is_input[None]
         if cfg.upkeep > 0:                                                 # living costs: every hidden agent alive pays
             self.cost = self.cost + cfg.upkeep * (self.alive & self.hidden)
+        if self.castes and cfg.explorer_cost > 0:                          # explorers' energy: explorer_cost x a^2 per step
+            self.cost = self.cost + cfg.explorer_cost * (self.amp * (self.explorer & self.alive)).pow(2)
+        if self.colonies:                                                  # POLICE / DIVIDE costs, spread over the segment
+            self.cost = self.cost + self.game_cost / self.seg
+            self.game_cost = torch.zeros_like(self.game_cost)
         self.G = self.score - self.cost.sum(-1)
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
         self.phi_own = self.phi_own + self.credit - self.cost
@@ -602,6 +692,9 @@ class CheetahEnv(ScaleEnv):
         self.earn_avg = self.earn_avg * self.E
         self.earn_avg_d = self.earn_avg_d * self.E
         self.bank = torch.where(dead, 0.0, self.bank)
+        if self.castes and getattr(self, "explorer", None) is not None:
+            self.explorer = self.explorer & ~dead
+            self.amp = torch.where(dead, 0.0, self.amp)
 
     def _life(self):
         """Death when broke; division when rich. A rich agent divides into a dormant place next to it:
@@ -621,6 +714,16 @@ class CheetahEnv(ScaleEnv):
             return
         b, p, c, pk = cl
         self.births += len(c)
+        self._spawn(b, p, c, pk)
+        if self.colonies:                                                  # a daughter stays in the parent's colony
+            self.colony[b, c] = self.colony[b, p]
+
+    def _spawn(self, b, p, c, pk):
+        """Birth of children c from parents p (env b; pk: the parent's slot of the child) in dormant places: half the
+        parent's savings, its bias, half-strength copies of its axons to targets the child can reach, a parent -> child
+        axon. (Division by savings, and op DIVIDE in the colonies game.)"""
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        bidx = torch.arange(B, device=dev)[:, None, None]
         self.alive[b, c] = True
         half = self.bank[b, p] / 2
         self.bank[b, p], self.bank[b, c] = half, half
@@ -652,6 +755,9 @@ class CheetahEnv(ScaleEnv):
             self.Wc[b, c] = self.W[b, c]
             self.Wc[b[ok], p[ok], pk[ok]] = self.W[b[ok], p[ok], pk[ok]]
             self.tag_start.view(B, N, K)[b, c] = -1                        # no stale tags from a dead agent in this place
+        if self.castes:                                                    # a newborn is a consolidator
+            self.explorer[b, c] = False
+            self.amp[b, c] = 0.0
 
     def _free_near(self):
         """(B,N,K): candidate k of agent i is a dormant hidden place among its neighbours (slot 0 is self)."""
@@ -817,6 +923,136 @@ class CheetahEnv(ScaleEnv):
         if cfg.timing:
             self.tm["apply"] += time.perf_counter() - t0
 
+    # ------------------------------------------------------------------ game "castes"
+    def _caste_pay(self, e, ex):
+        """Explorer pay (fixed game rule), once per segment, O(N). e (B,N): dopamine x own eps trace summed over the
+        segment (per unit amplitude). Pay per control step: a^2 (e^2 - v) / seg, v the explorer's own running variance
+        of e (the null expectation of e^2); then its running mean and variance follow e. Added to own credit."""
+        cfg = self.cfg
+        old = ex & (self.ex_n > 0)                                         # the first segment only sets the statistics
+        pay = torch.where(old, self.amp.pow(2) * (e.pow(2) - self.ex_var), 0.0) / self.seg
+        r = cfg.earn_rate
+        first = ex & (self.ex_n == 0)
+        d = e - self.ex_mu
+        mu = torch.where(first, e, self.ex_mu + r * d)
+        var = torch.where(first, e.pow(2), (1 - r) * (self.ex_var + r * d * d))
+        self.ex_mu, self.ex_var = torch.where(ex, mu, self.ex_mu), torch.where(ex, var, self.ex_var)
+        self.ex_n = self.ex_n + ex.float()
+        self.ex_pay = pay
+        self.credit = self.credit + pay
+        self.credit_dop = self.credit
+
+    def _nbr_frac(self, m):
+        """(B,N): fraction of an agent's live candidate neighbours (self excluded) where m (B,N,K) is set. O(N K)."""
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
+        ok = self.alive[bidx, self.nbr] & ~self.is_self
+        return (m & ok).sum(-1) / ok.sum(-1).clamp(min=1)
+
+    # ------------------------------------------------------------------ game "colonies"
+    def _colony_pool(self, live):
+        """Pay pooling (fixed game rule), once per segment, O(axons): own credit -> mean of own credit and the credits
+        of axon neighbours (in or out, one hop, counted per axon) in the same colony. From the raw credits only."""
+        B, N = self.B, self.N
+        cf = self.credit.reshape(-1)
+        col = (self.colony + torch.arange(B, device=self.device)[:, None] * N).reshape(-1)
+        s_, d_ = self.src[live], self.dst[live]
+        same = (col[s_] == col[d_]) & (s_ != d_)
+        s_, d_ = s_[same], d_[same]
+        tot = cf.clone().index_add_(0, s_, cf[d_]).index_add_(0, d_, cf[s_])
+        cnt = torch.ones_like(cf).index_add_(0, s_, torch.ones_like(cf[d_])).index_add_(0, d_, torch.ones_like(cf[s_]))
+        self.credit = (tot / cnt).view(B, N)
+        self.credit_dop = self.credit
+
+    def _police_mask(self):
+        """(B,N,K): candidate k sends an axon to agent i and belongs to another colony (both alive)."""
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
+        m = self.incoming() & (self.colony[bidx, self.nbr] != self.colony[..., None])
+        if getattr(self, "alive", None) is not None:
+            m = m & self.alive[bidx, self.nbr] & self.alive[..., None]
+        return m & ~self.is_input[None, :, None]
+
+    def _game_ops(self, op, target, value):
+        """SET_ROLE (castes), POLICE and DIVIDE (colonies), before the base step applies the other ops."""
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        t0 = time.perf_counter()
+        v = value[..., 0] if value.dim() == 3 else value
+        n_ops = 0
+        if self.castes and getattr(self, "explorer", None) is not None:
+            m = (op == OP_SET_ROLE) & self._role_mask()
+            frac = (v / cfg.w_max).clamp(-1, 1)
+            self.explorer = torch.where(m, frac > 0, self.explorer)
+            self.amp = torch.where(m, cfg.caste_a_max * frac.clamp(min=0), self.amp)
+            n_ops += 6 * B * N
+        if self.colonies and getattr(self, "colony", None) is not None:
+            pm = self._police_mask()
+            tk = target[..., None]
+            po = (op == OP_POLICE) & pm.gather(-1, tk).squeeze(-1)
+            if po.any():                                                   # cut, and block that sender's slot (as CUT)
+                idx = self.in_flat.reshape(self.E.shape).gather(-1, tk).squeeze(-1)[po]
+                E = self.E.reshape(-1).clone(); E[idx] = False
+                self.E = E.view(B, N, K)
+                bl = self.blocked.reshape(-1).clone(); bl[idx] = True
+                self.blocked = bl.view(B, N, K)
+                self.W = self.W * self.E
+                if getattr(self, "z_obs", None) is not None:
+                    self.z_obs.view(-1)[idx] = 0.0
+                self.game_cost = self.game_cost + cfg.police_cost * po
+                self.n_police += int(po.sum())
+            dv = (op == OP_DIVIDE) & self._divide_mask()
+            cl = self._claim(dv) if dv.any() else None
+            if cl is not None:
+                b, p, c, pk = cl
+                self._spawn(b, p, c, pk)
+                self.colony[b, c] = self.colony[b, p]
+                self.game_cost[b, p] += cfg.divide_cost
+                self.n_divide += len(c)
+            n_ops += 4 * B * N * K + 4 * B * N                             # police mask (colony of each candidate)
+        if cfg.timing:
+            self.tm["games"] += time.perf_counter() - t0
+            self.op_count["games"] += n_ops
+
+    def _role_mask(self):
+        m = self.hidden[None].expand(self.B, -1)
+        return m & self.alive if getattr(self, "alive", None) is not None else m
+
+    def _divide_mask(self):
+        if getattr(self, "alive", None) is None:
+            return torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
+        return self.alive & self.hidden & self._free_near().any(-1)
+
+    def _game_obs(self):
+        """castes (B,N,4): explorer, amplitude / a_max, tanh(rms of own post signal), fraction of explorer neighbours.
+        colonies (B,N,3): founder (colony id = own index), fraction of same-colony neighbours, foreign inputs / max_in."""
+        B, N, dev = self.B, self.N, self.device
+        if self.castes:
+            if getattr(self, "explorer", None) is None:
+                return torch.zeros(B, N, 4, device=dev)
+            return torch.stack([self.explorer.float(), self.amp / max(self.cfg.caste_a_max, 1e-12),
+                                torch.tanh(self.stim.sqrt()), self._nbr_frac(self.explorer[torch.arange(B, device=dev)[:, None, None], self.nbr])], -1)
+        if getattr(self, "colony", None) is None:
+            return torch.zeros(B, N, 3, device=dev)
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        same = self.colony[bidx, self.nbr] == self.colony[..., None]
+        founder = (self.colony == torch.arange(N, device=dev)[None]).float()
+        return torch.stack([founder, self._nbr_frac(same),
+                            self._police_mask().sum(-1) / self.cfg.max_in], -1)
+
+    def game_stats(self) -> dict:
+        """Logged: castes (explorer fraction of live hidden agents, mean explorer amplitude); colonies (colonies
+        among live non-sensor agents, mean / max colony size, POLICE cuts and DIVIDE births so far)."""
+        if self.castes and getattr(self, "explorer", None) is not None:
+            h = self.alive & self.hidden
+            ex = self.explorer & h
+            return {"ex_frac": (ex.sum() / h.sum().clamp(min=1)).item(),
+                    "ex_amp": ((self.amp * ex).sum() / ex.sum().clamp(min=1)).item()}
+        if self.colonies and getattr(self, "colony", None) is not None:
+            live = (self.alive & ~self.is_input[None]).float()
+            size = torch.zeros_like(live).scatter_add_(1, self.colony, live)
+            n_col = (size > 0).sum(1).float()
+            return {"colonies": n_col.mean().item(), "col_size": (live.sum(1) / n_col.clamp(min=1)).mean().item(),
+                    "col_max": size.amax(1).float().mean().item(), "police": self.n_police, "divides": self.n_divide}
+        return {}
+
     def masks(self):
         op_mask, set_mask, prune_mask, cut_mask = super().masks()
         if self.cfg.struct_only:                                           # agents decide wiring; plasticity sets weights
@@ -841,6 +1077,22 @@ class CheetahEnv(ScaleEnv):
             if self._life_on and getattr(self, "alive", None) is not None:
                 cap = cap & self.alive
             op_mask = torch.cat([op_mask, cap[..., None]], -1)
+        if self.games2:                                                    # SET_ROLE, DIVIDE, POLICE
+            pad = OP_SET_ROLE - op_mask.shape[-1]
+            if pad > 0:
+                op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :1]).expand(-1, -1, pad)], -1)
+            zero = torch.zeros_like(op_mask[..., 0])
+            role = self._role_mask() if self.castes else zero
+            div = self._divide_mask() if self.colonies else zero
+            pol = self._police_mask().any(-1) if self.colonies and getattr(self, "colony", None) is not None else zero
+            op_mask = torch.cat([op_mask, role[..., None], div[..., None], pol[..., None]], -1)
+            if self.castes and getattr(self, "explorer", None) is not None:   # explorers do not tune weights or bias:
+                exr = self.explorer                                        # SET_W only makes new axons
+                set_mask = set_mask & ~(exr[..., None] & self.E)
+                op_mask = op_mask.clone()
+                op_mask[..., OP_SET_W] &= set_mask.any(-1)
+                op_mask[..., OP_EDIT] &= ~exr
+                op_mask[..., OP_SET_B] &= ~exr
         return op_mask, set_mask, prune_mask, cut_mask
 
     def _wake(self):
@@ -863,6 +1115,11 @@ class CheetahEnv(ScaleEnv):
             obs["own"] = torch.cat([obs["own"], tw], -1)
         if self.cons:                                                      # own tags and pay change since tagging
             obs["own"] = torch.cat([obs["own"], self._cons_obs()], -1)
+        if self.games2:
+            obs["own"] = torch.cat([obs["own"], self._game_obs()], -1)
+        if self.colonies:
+            obs["police_mask"] = self._police_mask() if getattr(self, "colony", None) is not None \
+                else torch.zeros_like(obs["cut_mask"])
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
         ed = self.earn_avg_d
         if self.cfg.lazy_cand:                                             # cand_obs() adds these for the deciders
@@ -900,6 +1157,8 @@ class CheetahEnv(ScaleEnv):
     def step(self, op, target, value):
         if self.twins:
             self._twin_ops(op, value)
+        if self.games2:
+            self._game_ops(op, target, value)
         obs, rG, rown, done, info = super().step(op, target, value)
         n = max(self.ep_n, 1)
         ret = torch.stack(self.done_rets).mean(0) if self.done_rets else self.ep_ret * self.cfg.body_steps / max(self.body_ctr, 1)

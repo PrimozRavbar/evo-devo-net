@@ -665,3 +665,117 @@ def test_anchor_kl_zero_when_slow_equals_policy():
             for q in slow.parameters():
                 q.add_(0.1 * torch.randn_like(q))
         assert m.kl_from(slow, sub, op, tg).mean() > 1e-4
+
+
+# ---------------------------------------------------------------- games "castes" and "colonies"
+def _game_env(game, **kw):
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    a = dict(n_agents=96, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False, growth_steps=8,
+             seg_steps=10, init_out=8, no_direct=True, edit_all=True, w_delta=0.05, hidden_noise=0.1, local_stride=1,
+             k_near=32, k_far=8, game=game, init_alive=64, continuous=True, persist_episodes=100, local_post="noise")
+    a.update(kw)
+    env = CheetahEnv(ScaleEnvConfig(**a), 2, torch.device("cpu"), seed=0)
+    obs = env.reset(layout_seed=0)
+    return env, obs
+
+
+def test_castes_set_role_masks_and_explorer_noise():
+    from evo_devo_net.scale.env import OP_EDIT, OP_NOOP, OP_SET_B, OP_SET_ROLE, N_OPS_GAMES
+    env, obs = _game_env("castes")
+    B, N, K, H = env.B, env.N, env.K, env.S + env.M
+    assert env.n_ops == N_OPS_GAMES and obs["op_mask"].shape[-1] == N_OPS_GAMES
+    rm = obs["op_mask"][..., OP_SET_ROLE]
+    assert not rm[:, :H].any() and not rm[~env.alive].any() and rm[env.alive & env.hidden].all()
+    assert env.noise_scale[H:].abs().sum() == 0                            # hidden noise only from explorers
+    i = H + int(env.E[0, H:64].sum(-1).argmax())                           # an explorer with axons; another sets v < 0
+    j = H + 1 if i != H + 1 else H + 2
+    op = torch.full((B, N), OP_NOOP); op[0, i] = OP_SET_ROLE; op[0, j] = OP_SET_ROLE
+    value = torch.zeros(B, N, 1 + K); value[0, i, 0] = 0.5 * env.cfg.w_max; value[0, j, 0] = -1.0
+    obs, *_ = env.step(op, torch.zeros_like(op), value)
+    assert env.explorer[0, i] and not env.explorer[0, j] and int(env.explorer.sum()) == 1
+    assert torch.isclose(env.amp[0, i], torch.tensor(0.5 * env.cfg.caste_a_max)) and env.amp[0, j] == 0
+    m = obs["op_mask"]
+    assert not m[0, i, OP_EDIT] and not m[0, i, OP_SET_B] and not obs["set_mask"][0, i][env.E[0, i]].any()
+    assert obs["own"][0, i, -4] == 1 and torch.isclose(obs["own"][0, i, -3], torch.tensor(0.5))
+    # post signal: only hidden targets of the explorer receive explorer-driven input
+    tg = set(env.nbr[0, i][env.E[0, i]].tolist())                         # (a self-loop feeds the explorer itself)
+    hid_live = [k for k in range(H, N) if env.alive[0, k]]
+    for k in hid_live:
+        assert (env.stim[0, k] > 0) == (k in tg), k
+    assert (env.stim[1, H:] == 0).all()                                    # env 1: no explorers, no hidden noise
+    assert env.game_stats()["ex_frac"] > 0
+
+
+def test_castes_explorer_pay_rule():
+    env, obs = _game_env("castes")
+    B, N = env.B, env.N
+    ex = torch.zeros(B, N, dtype=torch.bool); ex[0, 30] = ex[0, 31] = True
+    env.amp[0, 30], env.amp[0, 31] = 0.2, 0.4
+    env.ex_n[0, 31], env.ex_var[0, 31], env.ex_mu[0, 31] = 3, 2.0, 0.5
+    env.credit = torch.zeros(B, N)
+    e = torch.zeros(B, N); e[0, 30], e[0, 31] = 1.5, 3.0
+    env._caste_pay(e, ex)
+    assert env.credit[0, 30] == 0 and torch.isclose(env.ex_var[0, 30], torch.tensor(2.25))   # first: statistics only
+    assert torch.isclose(env.credit[0, 31], torch.tensor(0.16 * (9.0 - 2.0) / env.seg))
+    r = env.cfg.earn_rate
+    assert torch.isclose(env.ex_mu[0, 31], torch.tensor(0.5 + r * 2.5))
+    assert torch.isclose(env.ex_var[0, 31], torch.tensor((1 - r) * (2.0 + r * 6.25)))
+    assert env.credit[1].abs().sum() == 0 and env.ex_n[0, 30] == 1
+
+
+def test_colonies_divide_police_pool():
+    from evo_devo_net.scale.env import OP_DIVIDE, OP_NOOP, OP_POLICE
+    env, obs = _game_env("colonies", police_cost=0.01)
+    B, N, K, H = env.B, env.N, env.K, env.S + env.M
+    dm = obs["op_mask"][..., OP_DIVIDE]
+    assert dm.any() and not dm[:, :H].any() and not dm[~env.alive].any()
+    p = int((dm[0].float() * torch.arange(N)).argmax())
+    op = torch.full((B, N), OP_NOOP); op[0, p] = OP_DIVIDE
+    n0 = int(env.alive[0].sum())
+    env._game_ops(op, torch.zeros_like(op), torch.zeros(B, N, 1 + K))
+    assert int(env.alive[0].sum()) == n0 + 1 and env.n_divide == 1
+    c = int((env.alive[0] & (env.colony[0] == p)).nonzero().squeeze(1).max())
+    assert c != p and env.colony[0, c] == p and env.game_stats()["col_max"] == 1.5     # env 0: a pair; env 1: singletons
+    # POLICE: only incoming axons from other colonies; cut and blocked, cost charged
+    pm = env._police_mask()
+    bidx = torch.arange(B)[:, None, None]
+    assert (env.colony[bidx, env.nbr][pm] != env.colony[..., None].expand_as(pm)[pm]).all()
+    assert not (pm & ~env.incoming()).any()
+    i = int(pm[0].any(-1).float().argmax()); k = int(pm[0, i].float().argmax())
+    fl = int(env.in_flat.view(B, N, K)[0, i, k])
+    assert env.E.view(-1)[fl]
+    op = torch.full((B, N), OP_NOOP); op[0, i] = OP_POLICE
+    tg = torch.zeros_like(op); tg[0, i] = k
+    env._game_ops(op, tg, torch.zeros(B, N, 1 + K))
+    assert not env.E.view(-1)[fl] and env.blocked.view(-1)[fl] and env.n_police == 1
+    assert torch.isclose(env.game_cost[0, i], torch.tensor(0.01)) and env.game_cost.sum() == env.game_cost[0, i]
+    # pooling: mean over own and same-colony axon neighbours (one hop, per axon)
+    live = env.E.reshape(-1).nonzero().squeeze(1)
+    env.credit = torch.randn(B, N)
+    cr = env.credit.clone()
+    env._colony_pool(live)
+    s, d = env.src[live], env.dst[live]
+    for a in (p, c):
+        tot, cnt = cr[0, a].item(), 1
+        for x, y in zip(s.tolist(), d.tolist()):
+            if x // N or y // N or x == y or env.colony[0, x % N] != env.colony[0, y % N]:
+                continue
+            if x == a:
+                tot, cnt = tot + cr[0, y].item(), cnt + 1
+            if y == a:
+                tot, cnt = tot + cr[0, x].item(), cnt + 1
+        assert abs(env.credit[0, a].item() - tot / cnt) < 1e-5
+    lone = env.colony[1] == torch.arange(N)                                # env 1: singletons, credit unchanged
+    assert torch.allclose(env.credit[1][lone], cr[1][lone])
+
+
+def test_games_ppo_runs():
+    for game in ("castes", "colonies"):
+        cfg = _local_cheetah_cfg(game=game, init_alive=48, explorer_cost=0.01, police_cost=0.001)
+        cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+        algo = ScaleMAPPO(cfg, torch.device("cpu"))
+        assert algo.model.op_head.out_features == 14 and hasattr(algo.model, "role_head")
+        hist = algo.train(2)
+        h = hist[-1]
+        assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and h["or_games"] > 0
+        assert ("ex_frac" in h) if game == "castes" else ("colonies" in h and "police" in h)

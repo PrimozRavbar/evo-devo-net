@@ -886,3 +886,8 @@ Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
   s4 +292.1 / +481.2 (gait held, wm grows to 81). 1/4 holds a gait at the end. FAILED as a reliable learner.
 - Researcher: unbiased random edits diffuse weights (wm grows in every seed); shared-policy updates move all HNs at once.
 - Built and audited (PASS): --game twins (81a6cf7), --consolidate T and --policy-anchor/--target-kl (c3e1101).
+- Built (not yet audited): --game castes (op SET_ROLE: value > 0 explorer, amplitude a = caste_a_max*v/w_max, noise on its
+  output; every non-sensor's post = explorer-driven input w*xi (+ motors' own noise); explorer pay a^2 (e^2 - own running
+  var of e)/seg, e = sum dop x own eps trace; --explorer-cost x a^2; explorers: no EDIT/SET_B, SET_W new axons only) and
+  --game colonies (colony ids, op DIVIDE keeps the id, own credit pooled over same-colony axon neighbours one hop, op POLICE
+  cuts a foreign incoming axon at --police-cost; no queen sign vector). Old configs bit-identical (checked).
