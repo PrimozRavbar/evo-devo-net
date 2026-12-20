@@ -140,6 +140,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
+    ap.add_argument("--save-every", type=int, default=0, help="write a full resumable state to <out-dir>/ckpt.pt every K iterations")
+    ap.add_argument("--resume", action="store_true", help="continue from <out-dir>/ckpt.pt if it exists (appends to log.csv)")
     ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic"], default=e.game,
                     help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
                          "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
@@ -269,6 +271,7 @@ def parse() -> ScaleConfig:
     cfg.out_dir = a.out_dir or f"runs/scale_n{a.n_agents}_s{a.seed}"
     if a.threads:
         torch.set_num_threads(a.threads)
+    cfg._save_every, cfg._resume = a.save_every, a.resume                 # run control, not part of the config
     return cfg
 
 
@@ -290,6 +293,19 @@ def pad_inputs(old: dict, new: dict, own_dim: int, cand_dim: int) -> dict:
 
 def main():
     cfg = parse()
+    save_every, n_iter = cfg._save_every, cfg.ppo.iterations
+    ck_path = os.path.join(cfg.out_dir, "ckpt.pt")
+    if cfg._resume and os.path.exists(ck_path):                            # continue the run exactly where it was saved
+        from evo_devo_net.scale.ckpt import load_ckpt
+        algo, extra = load_ckpt(ck_path)
+        print(f"resumed from {ck_path} at it {algo.iteration}", flush=True)
+        log_path = os.path.join(cfg.out_dir, "log.csv")
+        fh = open(log_path, "r+", newline="")
+        fh.seek(extra["csv_pos"])
+        fh.truncate()                                                      # rows written after the checkpoint are redone
+        writer = csv.DictWriter(fh, fieldnames=extra["fields"]) if extra["fields"] else None
+        _run(cfg, algo, fh, writer, extra["recent"], extra["best"], save_every, ck_path, n_iter - algo.iteration)
+        return
     torch.manual_seed(cfg.seed)
     device = get_device(cfg.use_cuda)
     os.makedirs(cfg.out_dir, exist_ok=True)
@@ -304,9 +320,10 @@ def main():
             algo.alpha.load_state_dict(ck["alpha"])
         print("loaded", cfg.init_from)
     log_path = os.path.join(cfg.out_dir, "log.csv")
-    writer, fh = None, open(log_path, "w", newline="")
-    recent, best = [], -1e9
+    _run(cfg, algo, open(log_path, "w", newline=""), None, [], -1e9, save_every, ck_path, n_iter)
 
+
+def _run(cfg, algo, fh, writer, recent, best, save_every, ck_path, n_iter):
     def save(name, it):
         torch.save({"model": algo.model.state_dict(), "alpha": algo.alpha.state_dict(),
                     "config": cfg.to_dict(), "iter": it},
@@ -381,8 +398,13 @@ def main():
             if len(recent) == 20 and sum(recent) / 20 > best:
                 best = sum(recent) / 20
                 save("model_best.pt", it)
+        if save_every > 0 and it % save_every == 0:                        # full resumable state (atomic)
+            from evo_devo_net.scale.ckpt import save_ckpt
+            save_ckpt(ck_path, algo, {"csv_pos": fh.tell(), "fields": list(writer.fieldnames) if writer else None,
+                                      "recent": list(recent), "best": best})
 
-    algo.train(callback=cb)
+    if n_iter > 0:
+        algo.train(iterations=n_iter, callback=cb)
     save("model.pt", algo.iteration)
     fh.close()
 
