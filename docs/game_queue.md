@@ -32,3 +32,8 @@ Twins (antithetic division), explorer/consolidator castes, clonal colonies with 
 - NOT used: per-agent heritable random code (equivalent to the HN markers the user removed).
 - Audit b198857: colonies PASS, entropy-coef 0.02 PASS, castes FAIL (cost: explorer-noise scatter every step ~ f x forward).
   Fix queued: explorers hold noise samples for local_stride steps; recompute the explorer-driven input once per stride.
+
+## Protocol (declared before launch)
+- Screen: seeds 0 and 1, 150 iterations, N=4096, LAT base command + the design's flags; two designs at a time. All reported.
+- Full: designs that reach ret > +250 in a screen seed get seeds 0,1,2,4 x 600 iterations. All reported.
+- Screen order: entropy 0.02; colonies; twins; policy anchor; castes; junctions; osc (+ osc-frozen CONTROL); slow-obs; consolidate-choose.
