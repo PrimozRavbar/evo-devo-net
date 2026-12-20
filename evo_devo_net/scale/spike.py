@@ -222,6 +222,20 @@ if HAVE_NUMBA:
                         lq = st[j, 2] * ldp[max(t - int(st[j, 3]), 0)] - rbar[j] * c
                     zr[r, k] += f * lq
 
+    @njit(cache=True)
+    def _nb_out_price(p, order, crow, E, K):
+        """Each priced target's price added to the owners of its existing incoming axons (unpriced targets: skipped)."""
+        out = np.zeros(p.shape[0], np.float32)
+        for t in range(p.shape[0]):
+            pt = p[t]
+            if pt == 0.0:
+                continue
+            for q in range(crow[t], crow[t + 1]):
+                sl = order[q]
+                if E[sl]:
+                    out[sl // K] += pt
+        return out
+
 
 class SpikeNet:
     """State and kernels of the spiking HNs of one CheetahEnv (B envs x N places, flat B*N)."""
@@ -259,6 +273,7 @@ class SpikeNet:
         _nb_post(0, np.zeros(1, f32), Qp, ldp, np.zeros(1, f32), f32(1.0), np.zeros(1, f32), True, np.zeros((1, 2), f32),
                  i64, np.zeros(1, np.int8), np.zeros(2, np.int64), np.zeros(2, np.int8), st, np.ones(4, f32),
                  np.zeros(4, f32), 2)
+        _nb_out_price(np.zeros(2, f32), np.zeros(4, np.int64), np.zeros(3, np.int64), np.zeros(4, np.bool_), 2)
 
     # ------------------------------------------------------------------ state
     def init_state(self, gen):
@@ -598,16 +613,9 @@ class SpikeNet:
             crow[1:] = torch.cumsum(torch.bincount(env.dst, minlength=BN), 0)
             self._bt, self._bt_key = (order, crow), env.dst
         order, crow = self._bt
-        pf = p.reshape(-1).float()
-        t = pf.nonzero().squeeze(1)
-        out = torch.zeros(BN)
-        if t.numel():
-            lo, n = crow[t], crow[t + 1] - crow[t]
-            off = torch.arange(int(n.sum())) - torch.repeat_interleave(torch.cumsum(n, 0) - n, n)
-            sl = order[torch.repeat_interleave(lo, n) + off]               # the candidate slots into the priced targets
-            ok = env.E.reshape(-1)[sl]
-            out.index_add_(0, sl[ok] // K, torch.repeat_interleave(pf[t], n)[ok])
-        return out.view(self.B, self.N)
+        pf = p.reshape(-1).float().contiguous().numpy()
+        out = _nb_out_price(pf, order.numpy(), crow.numpy(), env.E.reshape(-1).numpy(), K)
+        return torch.from_numpy(out).view(self.B, self.N)
 
     # ------------------------------------------------------------------ spike-count wake
     def wake(self, env):
