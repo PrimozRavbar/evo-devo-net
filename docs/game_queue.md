@@ -53,3 +53,5 @@ Reward run: sgn*vx - 0.1 sum u^2; speed: -|sgn*vx - 1.5| - 0.1 sum u^2. Dopamine
 Plug: cheetah.py :90 N_OBS, :98 _ports (cue kind), :210 scale, :221 task draw, :244 _obs, :248 _act.
 Gate first (CONTROLs, 2 seeds, 1M steps): ARS linear (A), PPO-MLP 2x64 (A), PPO-MLP (B). Pass: MLP solves A,
 linear >= 30% worse on one direction. Else use B, then Ant 8 directions.
+- Clonal (b524519): built, smoke FAILED: untrained policy picks DIE ~15%, population extinct by it 4; no contests landed;
+  contest mask costs 6.48x fwd (O(N K) x3 per step). Parked: needs a researcher design for death (no forced rule) and cost fix.
