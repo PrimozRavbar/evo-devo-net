@@ -66,3 +66,11 @@ linear >= 30% worse on one direction. Else use B, then Ant 8 directions.
 - SC_TWIN killed by container restart at it 105/95 (best +462.2/+455.4, logs scratchpad a/killed2). Reached +250 -> full run FULL_TWIN s0,1,2,4 x 600 launched 13:22.
 - SC_COL killed at it 65/70 (best +435.1/-153.4). Reached +250 on s0 -> FULL_COL queued after FULL_TWIN.
 - CSC CONTROL gate at 1M steps: no learner solves switching (ret_f15/b15 -1000..-3000 for ARS-A, PPO-A, PPO-B, PPO-GRU-B s0). Inconclusive at this budget.
+
+## Researcher round (2026-12-20): designs, not built
+Diagnosis: pay is a slope (edit x z), not a level; editing is a public good with one-off private pay; NOOP is free, no stake, no death -> absorbing NOOP. Cure as a game: income = rent on currently useful held assets; survival depends on it.
+1. Game A `--game trophic` (extends clonal): each live non-sensor HN issues fixed T per step, split once per segment over inputs by s_ij=|w|*relu(sign(w)*zhat-theta); unclaimed -> capped demand stock S_j (50*T*seg). Upkeep 0.5T + 0.01T/axon + 0.01T*sum|w_out|; DIVIDE 20T (bank>200T, dormant neighbour place), twin split w+/-delta, bank 50/50; death by bankruptcy. Reward = delta bank. Obs: bank, income EMA/trend, age, target stock, share, zhat. n-max 16384. Cost ~0.5F. Predict live 2k->10k+, NOOP<85%, >=1 seed >+250.
+2. Game B `--value-port`: 7th output HN (noise-injected) adds V_port to critic; dopamine delta = r + gV' - V; second synapse stat z_v from -(delta^2 - EMA) * post; evidence z_r + beta z_v. Cost +0.05F. Runs on LAT. Predict EV>30% at it 50; falsified <10%.
+3. Policy: own features + private state h (R^8, starts 0, written only by agent WRITE action, inherited at DIVIDE). ~15k params for 16k-64k HNs. NEEDS user/auditor ruling (resembles removed heritable codes).
+4. Game C `--game stigmergy` (on A): colony territory on place grid, fission at 64, pooled Delta-bank with same-colony place neighbours (1 hop), MARK writes [z,1] to a pheromone field (decay 0.8, diffusion 0.1), border-only POLICE. Ablation + shuffle controls.
+Ranking: A, B, policy-h, C.
