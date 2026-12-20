@@ -78,3 +78,5 @@ Ranking: A, B, policy-h, C.
 - Value port (bd6ff54, branch value-port): audit PASS; +0.10F. SC_VP screen queued from its worktree.
 - FULL_TWIN at it ~130: s0 -577.5, s1 +267.1, s2 -473.9, s4 -223.4; b/d 0/0 (no divisions occur).
 - User rule (2026-12-20): total learning cost must be well below backprop for every game; games whose rules need backprop-like cost are not tested. FULL_COL dropped: measured cost ~1.9x fwd (hebb 0.70 + policy 1.03 from ~39k deciders/it, SC_COL log). Auditor instructions updated.
+- Cost re-check (auditor, new rule): queued designs PASS on measured/projected ops at 4096 (ANCH ~0.48, JUNC ~0.56, OSC ~0.43, OSCFROZEN ~0.41 CONTROL, SLOW ~0.46, CCH ~0.47, A05/A1 ~0.44, VP 0.58 measured); CAST needs a 4096 timing run. Kill any run whose first cost/fwd line exceeds ~1.0x ops.
+- Wall-clock caveat: base wall ~2.8x fwd at 4096 (hebb 1.48 policy 0.60 apply 0.58, fwd 0.71s) after the 10.9x forward speedup: implementation overhead of small bookkeeping kernels. Engineering task queued: fuse bookkeeping to bring wall well below 2x.
