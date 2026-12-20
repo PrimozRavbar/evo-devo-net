@@ -435,7 +435,9 @@ def test_latent_factors_match_candidates_and_ppo_runs():
     env = CheetahEnv(cfg.env, 2, torch.device("cpu"), seed=0)
     env.reset(layout_seed=0)
     bb, ii = torch.tensor([0, 1, 1]), torch.tensor([30, 5, 63])
-    assert torch.allclose(env.fac_obs(bb, ii), env.cand_obs(bb, ii)[..., env.fac_idx])
+    f, c = env.fac_obs(bb, ii), env.cand_obs(bb, ii)[..., env.fac_idx]
+    assert torch.allclose(f[..., :c.shape[-1]], c)                         # (+ the constant factor 1, if appended)
+    assert f.shape[-1] == c.shape[-1] or (f.shape[-1] == c.shape[-1] + 1 and bool((f[..., -1] == 1).all()))
     cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
     algo = ScaleMAPPO(cfg, torch.device("cpu"))
     hist = algo.train(2)
