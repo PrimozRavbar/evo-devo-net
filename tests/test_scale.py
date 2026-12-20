@@ -435,7 +435,9 @@ def test_latent_factors_match_candidates_and_ppo_runs():
     env = CheetahEnv(cfg.env, 2, torch.device("cpu"), seed=0)
     env.reset(layout_seed=0)
     bb, ii = torch.tensor([0, 1, 1]), torch.tensor([30, 5, 63])
-    assert torch.allclose(env.fac_obs(bb, ii), env.cand_obs(bb, ii)[..., env.fac_idx])
+    f, c = env.fac_obs(bb, ii), env.cand_obs(bb, ii)[..., env.fac_idx]
+    assert torch.allclose(f[..., :c.shape[-1]], c)                         # (+ the constant factor 1, if appended)
+    assert f.shape[-1] == c.shape[-1] or (f.shape[-1] == c.shape[-1] + 1 and bool((f[..., -1] == 1).all()))
     cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
     algo = ScaleMAPPO(cfg, torch.device("cpu"))
     hist = algo.train(2)
@@ -1531,3 +1533,28 @@ def test_trophic_ppo_runs():
                               tr_plus_edit=True)
     cfg2.model.edit_head = "latent"
     assert torch.isfinite(torch.tensor(ScaleMAPPO(cfg2, torch.device("cpu")).train(1)[-1]["G"]))
+
+
+def test_checkpoint_resume_is_exact(tmp_path):
+    """save_ckpt / load_ckpt: 2 iterations + save + load + 2 iterations == 4 straight iterations (same logged values)."""
+    from evo_devo_net.scale.ckpt import load_ckpt, save_ckpt
+    keys = ("G", "ret", "axons", "entropy", "n_dec")
+
+    def run(split):
+        torch.manual_seed(0)
+        cfg = _local_cheetah_cfg(game="twins", init_alive=48)
+        cfg.model.edit_head = "latent"
+        algo = ScaleMAPPO(cfg, torch.device("cpu"))
+        if not split:
+            return algo.train(4)
+        h = algo.train(2)
+        save_ckpt(str(tmp_path / "ckpt.pt"), algo, {"x": 1})
+        torch.rand(5); algo.env.gen.manual_seed(123)                       # disturb; the load restores everything
+        algo2, extra = load_ckpt(str(tmp_path / "ckpt.pt"))
+        assert extra == {"x": 1} and algo2.iteration == 2
+        return h + algo2.train(2)
+
+    a, b = run(False), run(True)
+    for x, y in zip(a, b):
+        for k in keys:
+            assert torch.equal(torch.as_tensor(x[k]), torch.as_tensor(y[k])), k

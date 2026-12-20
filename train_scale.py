@@ -53,6 +53,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--timing", action="store_true", help="log a per-iteration cost breakdown (wall time and op counts)")
     ap.add_argument("--local-trace-reset", action="store_true")
     ap.add_argument("--edit-cost", type=float, default=0.0)
+    ap.add_argument("--value-port", action="store_true", help="cheetah: game B, a value-port output HN in the critic")
+    ap.add_argument("--value-port-mix", type=float, default=1.0, help="V = mix * V_lin + V_port")
+    ap.add_argument("--value-port-scale", type=float, default=1.0, help="V_port = scale * port output")
+    ap.add_argument("--value-beta", type=float, default=1.0, help="evidence = z_r + beta * z_v")
+    ap.add_argument("--value-ema", type=float, default=0.01, help="EMA rate of delta^2 (value port)")
     ap.add_argument("--corr-samples", type=int, default=32, help="steps sampled per segment for candidate activity correlations")
     ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
     ap.add_argument("--bias-cost", type=float, default=0.0, help="neurons pay this x |bias| per step")
@@ -140,6 +145,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
+    ap.add_argument("--save-every", type=int, default=0, help="write a full resumable state to <out-dir>/ckpt.pt every K iterations")
+    ap.add_argument("--resume", action="store_true", help="continue from <out-dir>/ckpt.pt if it exists (appends to log.csv)")
     ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic"], default=e.game,
                     help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
                          "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
@@ -158,6 +165,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--trophic-release", type=float, default=e.tr_release, help="trophic: stock fraction paid out per claimed segment")
     ap.add_argument("--trophic-bank0", type=float, default=e.tr_bank0, help="trophic: initial bank (units of T)")
     ap.add_argument("--trophic-plus-edit", action="store_true", help="trophic: income + T x the edit x z pay")
+    ap.add_argument("--trophic-wake", choices=["full", "lean"], default=e.tr_wake, help="trophic: wake events (lean: no churn wakes)")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
     ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
@@ -205,6 +213,7 @@ def parse() -> ScaleConfig:
         cfg.model.latent_r = 7
     e.tr_T, e.tr_theta, e.tr_release, e.tr_bank0, e.tr_plus_edit = (a.trophic_T, a.trophic_theta, a.trophic_release,
                                                                     a.trophic_bank0, a.trophic_plus_edit)
+    e.tr_wake = a.trophic_wake
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
@@ -226,6 +235,8 @@ def parse() -> ScaleConfig:
     e.local_stride = a.local_stride
     e.corr_samples = a.corr_samples
     e.local_trace_reset, e.edit_cost = a.local_trace_reset, a.edit_cost
+    e.value_port, e.value_port_mix, e.value_port_scale = a.value_port, a.value_port_mix, a.value_port_scale
+    e.value_beta, e.value_ema = a.value_beta, a.value_ema
     e.local_post = a.local_post
     cfg.model.edit_head = a.edit_head
     p.ppo_sample = a.ppo_sample
@@ -274,6 +285,7 @@ def parse() -> ScaleConfig:
     cfg.out_dir = a.out_dir or f"runs/scale_n{a.n_agents}_s{a.seed}"
     if a.threads:
         torch.set_num_threads(a.threads)
+    cfg._save_every, cfg._resume = a.save_every, a.resume                 # run control, not part of the config
     return cfg
 
 
@@ -295,6 +307,19 @@ def pad_inputs(old: dict, new: dict, own_dim: int, cand_dim: int) -> dict:
 
 def main():
     cfg = parse()
+    save_every, n_iter = cfg._save_every, cfg.ppo.iterations
+    ck_path = os.path.join(cfg.out_dir, "ckpt.pt")
+    if cfg._resume and os.path.exists(ck_path):                            # continue the run exactly where it was saved
+        from evo_devo_net.scale.ckpt import load_ckpt
+        algo, extra = load_ckpt(ck_path)
+        print(f"resumed from {ck_path} at it {algo.iteration}", flush=True)
+        log_path = os.path.join(cfg.out_dir, "log.csv")
+        fh = open(log_path, "r+", newline="")
+        fh.seek(extra["csv_pos"])
+        fh.truncate()                                                      # rows written after the checkpoint are redone
+        writer = csv.DictWriter(fh, fieldnames=extra["fields"]) if extra["fields"] else None
+        _run(cfg, algo, fh, writer, extra["recent"], extra["best"], save_every, ck_path, n_iter - algo.iteration)
+        return
     torch.manual_seed(cfg.seed)
     device = get_device(cfg.use_cuda)
     os.makedirs(cfg.out_dir, exist_ok=True)
@@ -309,9 +334,10 @@ def main():
             algo.alpha.load_state_dict(ck["alpha"])
         print("loaded", cfg.init_from)
     log_path = os.path.join(cfg.out_dir, "log.csv")
-    writer, fh = None, open(log_path, "w", newline="")
-    recent, best = [], -1e9
+    _run(cfg, algo, open(log_path, "w", newline=""), None, [], -1e9, save_every, ck_path, n_iter)
 
+
+def _run(cfg, algo, fh, writer, recent, best, save_every, ck_path, n_iter):
     def save(name, it):
         torch.save({"model": algo.model.state_dict(), "alpha": algo.alpha.state_dict(),
                     "config": cfg.to_dict(), "iter": it},
@@ -338,7 +364,7 @@ def main():
                   f"bm {rec.get('b_motor', 0):.2f} bh {rec.get('b_hidden', 0):.2f} wm {rec.get('w_to_motor', 0):.2f} w {rec.get('w_mean', 0):.3f} zc {rec.get('zcorr', 0):+.3f}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
             if "t_fwd" in rec:
-                print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} apply {rec['tr_apply']:.3f} (fwd {rec['t_fwd']:.2f}s)"
+                print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} apply {rec['tr_apply']:.3f} other {rec.get('tr_other', 0):.3f} = learn {rec.get('tr_learn', 0):.3f} (fwd {rec['t_fwd']:.2f}s)"
                       f"  ops: hebb {rec['or_hebb']:.4f} (traces {rec['or_hebb_only']:.4f} credit {rec['or_credit']:.4f} corr {rec['or_corr']:.4f})"
                       f" policy {rec['or_policy']:.3f} (edit {rec['or_edit']:.4f} target {rec['or_target']:.4f}) ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb"
                       f"  flop/dec {rec['fl_policy_dec']:.0f} (net {rec['pf_dec']:.0f})"
@@ -349,6 +375,8 @@ def main():
                       + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else "")
                       + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else "")
                       + (f"  trophic ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "trophic" else ""), flush=True)
+            if cfg.env.value_port:
+                print(f"  value port: ev_v {rec['ev_v']:+.3f}  ev_lin {rec['ev_lin']:+.3f}  ev_port {rec['ev_port']:+.3f}  vp_std {rec['vp_std']:.3f}", flush=True)
             if cfg.env.task == "csc":
                 print(f"  csc {cfg.env.csc_variant}: ret fwd {rec['ret_fwd']:+7.1f}  bwd {rec['ret_bwd']:+7.1f}  f15 {rec['ret_f15']:+7.1f}"
                       f"  b15 {rec['ret_b15']:+7.1f}  switches {rec['csc_switches']}", flush=True)
@@ -392,8 +420,13 @@ def main():
             if len(recent) == 20 and sum(recent) / 20 > best:
                 best = sum(recent) / 20
                 save("model_best.pt", it)
+        if save_every > 0 and it % save_every == 0:                        # full resumable state (atomic)
+            from evo_devo_net.scale.ckpt import save_ckpt
+            save_ckpt(ck_path, algo, {"csv_pos": fh.tell(), "fields": list(writer.fieldnames) if writer else None,
+                                      "recent": list(recent), "best": best})
 
-    algo.train(callback=cb)
+    if n_iter > 0:
+        algo.train(iterations=n_iter, callback=cb)
     save("model.pt", algo.iteration)
     fh.close()
 

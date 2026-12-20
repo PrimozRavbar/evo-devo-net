@@ -170,6 +170,9 @@ class LocalActorCritic(nn.Module):
     @torch.no_grad()
     def act(self, obs, deterministic=False):
         if self.latent:
+            if getattr(self, "fast_act", False) and not deterministic and not self.junc and not getattr(self, "n_extra", 0) \
+                    and "contest_mask" not in obs and "police_mask" not in obs:
+                return self._act_latent_fast(obs)
             return self._act_latent(obs, deterministic)
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         op = op_d.probs.argmax(-1) if deterministic else op_d.sample()
@@ -203,6 +206,8 @@ class LocalActorCritic(nn.Module):
     def factors(self, obs):
         """f_k = [z_obs_k, w_k/w_max, target activity mean, corr(own, target), 1] per candidate slot (..., K, r)."""
         c = obs["cand"]
+        if c.shape[-1] == self.r:                                          # (the env already appended the constant 1)
+            return c
         if c.shape[-1] != self.r - 1:                                      # a full candidate vector: pick the factors
             assert self.fac_idx.numel() == self.r - 1, "latent head: this env gives no factor indices"
             c = c[..., self.fac_idx]
@@ -296,6 +301,39 @@ class LocalActorCritic(nn.Module):
             logp = logp + w * self._extra_logp(d, x, width)
             parts.append(x)
         return op, target, torch.cat(parts, -1), logp, self.values(obs, h)
+
+    def _act_latent_fast(self, obs):
+        """_act_latent with the same distributions, sampling the target slot only for the deciders whose op uses one
+        (SET_W / PRUNE / CUT); the others get target 0, which nothing reads (their logp term is weighted 0, as in
+        _act_latent). Fewer random draws: a different random stream, the same policy."""
+        h, op_d, z_d, b_mean = self._latent_heads(obs)
+        op = op_d.sample()
+        f = self.factors(obs)
+        ut, uv = self._uses(op)
+        rows = ut | (op == OP_SET_W)
+        tl = self._scores(h, f, rows)
+        n = op.shape[0]
+        target = torch.zeros(n, dtype=torch.long, device=op.device)
+        lpt = f.new_zeros(n)
+        idx = rows.nonzero().squeeze(1)
+        if idx.numel():
+            o = op[idx]
+            sub = {k: obs[k][idx] for k in ("set_mask", "prune_mask", "cut_mask")}
+            t_d = self._target_dist(o, tl[idx][..., :3], sub)
+            t = t_d.sample()
+            target[idx], lpt[idx] = t, t_d.log_prob(t)
+        mb = self.mean_bound
+        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
+        u0 = v_d.sample()
+        z = z_d.sample()
+        ue = self._z_ops(op)
+        a = f.new_zeros(f.shape[:-1])
+        e = (ue[..., None] & obs["prune_mask"]).nonzero(as_tuple=True)
+        if e[0].numel():
+            a[e] = (f[e] * z[e[:-1]]).sum(-1).clamp(-1, 1)
+            self.op_count["edit"] += e[0].numel() * (2 * self.r + 1)
+        logp = op_d.log_prob(op) + ut * lpt + uv * v_d.log_prob(u0) + ue * z_d.log_prob(z).sum(-1)
+        return op, target, torch.cat([u0[..., None], a, z], -1), logp, self.values(obs, h)
 
     def _evaluate_latent(self, obs, op, target, u):
         h, op_d, z_d, b_mean = self._latent_heads(obs)
