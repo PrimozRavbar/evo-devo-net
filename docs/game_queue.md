@@ -102,3 +102,4 @@ Ranking 1,2,3,4. Demurrage variant not recommended.
 - fast-wall round 2 merged (66fb37b; relaxed exactness, numba dep + fallback; awaiting audit). Learn-wall LAT: 1.10-1.41x fwd at 4096 (op floor ~0.45x), 0.72-0.78x at 16384 (falling with N). Trophic (Game A): learn-wall 13-19x at 4096 and 18-24x at 16384, ops 4-7x fwd -> fails "well below backprop" by design (policy over 320 candidates per decider + per-neuron work vs tiny forward). Not tested further in this form.
 - SC_ANCH s1: final -251.2 best -94.5 -> SC_ANCH FAILED screen.
 - Restart 2026-12-20 ~20:30 killed FULL_TWIN s0/s1 (it 325/335, no ckpt; logs a/killed4); rerun from scratch with ckpt. FULL_VP s0 resumed from ckpt at it 440; FULL_TWIN s2 resumes from ckpt.
+- fast-wall audit PASS (engineering only; same factors/obs/deciders/payments; logp=evaluate; numba fallback). Remaining screens (CAST..A1) run from /home/user/evo-fast2 at 66fb37b; FULL_TWIN stays on evo-clean 6c1aa16 for consistency across seeds.
