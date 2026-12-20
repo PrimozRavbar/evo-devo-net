@@ -14,13 +14,27 @@ NEG = -1e9
 
 
 class LocalActorCritic(nn.Module):
-    def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig):
+    def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None):
         super().__init__()
         E, C = cfg.enc_hidden, cfg.cand_hidden
         self.trunk = nn.Sequential(nn.Linear(own_dim, E), nn.ReLU(), nn.Linear(E, E), nn.ReLU())
         self.linear = cfg.edit_head == "linear"
+        self.latent = cfg.edit_head == "latent"
         self.cand_dim = cand_dim
-        if self.linear:                                                    # hypernetwork: the trunk writes P (cand_dim x 4);
+        self.op_count = {"edit": 0.0, "target": 0.0}                       # per-decision extras (analytic, multiply-add = 2)
+        if self.latent:                                                    # policy design A: a low-rank latent edit
+            r = self.r = cfg.latent_r
+            self.register_buffer("fac_idx", torch.as_tensor(fac_idx if fac_idx is not None else [], dtype=torch.long))
+            self.op_head = nn.Linear(E, N_OPS)
+            self.mu_head = nn.Linear(E, r)                                 # mean of z (tanh-bounded)
+            self.z_log_std = nn.Parameter(torch.full((r,), cfg.latent_init_log_std))   # state-independent
+            self.z_log_std_range = cfg.latent_log_std_range
+            self.q_head = nn.Linear(E, 4 * r)                              # candidate scores f_k . q: set, prune, cut, w
+            with torch.no_grad():
+                self.mu_head.weight.zero_(); self.mu_head.bias.zero_()     # mean edits start at 0
+                self.q_head.weight.mul_(0.1)
+                self.q_head.weight.view(r, 4, E)[:, 3].zero_(); self.q_head.bias.view(r, 4)[:, 3].zero_()
+        elif self.linear:                                                    # hypernetwork: the trunk writes P (cand_dim x 4);
             self.P_head = nn.Linear(E, cand_dim * 4)                       # per-candidate outputs = cand @ P + b
             self.P_bias = nn.Parameter(torch.zeros(4))
             self.op_head = nn.Sequential(nn.Linear(E, E), nn.ReLU(), nn.Linear(E, N_OPS))   # own features only
@@ -40,7 +54,7 @@ class LocalActorCritic(nn.Module):
         self.mean_bound, self.log_std_range = cfg.mean_bound, cfg.log_std_range
         # start with zero means for weights and biases (quiet networks)
         with torch.no_grad():
-            if not self.linear:
+            if not (self.linear or self.latent):
                 self.cand_out[-1].weight[3].zero_()
                 self.cand_out[-1].bias[3].zero_()
             self.bias_head.weight.zero_()
@@ -86,8 +100,9 @@ class LocalActorCritic(nn.Module):
     def _uses(op):
         return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT), (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST)   # target, value used
 
-    @staticmethod
-    def decode(u, w_max):
+    def decode(self, u, w_max):
+        if self.latent:                                                    # u = [u0, a_1..a_K, z]: a_k = clip(f_k . z) in [-1, 1]
+            return torch.cat([w_max * torch.tanh(u[..., :1]), w_max * u[..., 1:u.shape[-1] - self.r]], -1)
         return w_max * torch.tanh(u)
 
     def _edit_dist(self, w_mean):
@@ -97,6 +112,8 @@ class LocalActorCritic(nn.Module):
 
     @torch.no_grad()
     def act(self, obs, deterministic=False):
+        if self.latent:
+            return self._act_latent(obs, deterministic)
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         op = op_d.probs.argmax(-1) if deterministic else op_d.sample()
         t_d = self._target_dist(op, tl, obs)
@@ -112,6 +129,8 @@ class LocalActorCritic(nn.Module):
         return op, target, u, logp, self.values(obs, h)
 
     def evaluate(self, obs, op, target, u):
+        if self.latent:
+            return self._evaluate_latent(obs, op, target, u)
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         t_d = self._target_dist(op, tl, obs)
         v_d = self._value_dist(op, target, w_mean, b_mean)
@@ -121,4 +140,71 @@ class LocalActorCritic(nn.Module):
         logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) \
             + (ue * e_d.log_prob(u[..., 1:])).sum(-1)
         ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + (ue * e_d.entropy()).sum(-1)
+        return logp, ent, self.values(obs, h)
+
+    # ------------------------------------------------------------------ policy design A (edit_head = "latent")
+    def factors(self, obs):
+        """f_k = [z_obs_k, w_k/w_max, target activity mean, corr(own, target), 1] per candidate slot (..., K, r)."""
+        c = obs["cand"]
+        if c.shape[-1] != self.r - 1:                                      # a full candidate vector: pick the factors
+            assert self.fac_idx.numel() == self.r - 1, "latent head: this env gives no factor indices"
+            c = c[..., self.fac_idx]
+        return torch.cat([c, torch.ones_like(c[..., :1])], -1)
+
+    def _latent_heads(self, obs):
+        h = self.trunk(obs["own"])
+        op_d = Categorical(logits=self.op_head(h).masked_fill(~obs["op_mask"], NEG))
+        ls = self.z_log_std.clamp(*self.z_log_std_range)
+        z_d = Normal(torch.tanh(self.mu_head(h)), ls.exp().expand(*h.shape[:-1], self.r))
+        mb = self.mean_bound
+        b_mean = mb * torch.tanh(self.bias_head(h).squeeze(-1) / mb)
+        return h, op_d, z_d, b_mean
+
+    def _scores(self, h, f, rows):
+        """Candidate scores f_k . q(h), (..., K, 4), computed only for the given rows (SET_W / PRUNE / CUT chosen)."""
+        tl = f.new_zeros(*f.shape[:-1], 4)
+        idx = rows.nonzero(as_tuple=True)
+        if idx[0].numel():
+            q = self.q_head(h[idx]).view(-1, self.r, 4)
+            tl[idx] = torch.matmul(f[idx], q)
+            n, K = idx[0].numel(), f.shape[-2]
+            self.op_count["target"] += n * (2 * self.q_head.in_features * self.q_head.out_features + 2 * K * self.r * 4)
+        return tl
+
+    def _act_latent(self, obs, deterministic=False):
+        h, op_d, z_d, b_mean = self._latent_heads(obs)
+        op = op_d.probs.argmax(-1) if deterministic else op_d.sample()
+        f = self.factors(obs)
+        ut, uv = self._uses(op)
+        tl = self._scores(h, f, ut | (op == OP_SET_W))
+        t_d = self._target_dist(op, tl[..., :3], obs)
+        target = t_d.probs.argmax(-1) if deterministic else t_d.sample()
+        mb = self.mean_bound
+        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
+        u0 = v_d.mean if deterministic else v_d.sample()
+        z = z_d.mean if deterministic else z_d.sample()
+        ue = op == OP_EDIT
+        a = f.new_zeros(f.shape[:-1])                                      # per own axon: clip(f_k . z), edit deciders only
+        e = (ue[..., None] & obs["prune_mask"]).nonzero(as_tuple=True)
+        if e[0].numel():
+            a[e] = (f[e] * z[e[:-1]]).sum(-1).clamp(-1, 1)
+            self.op_count["edit"] += e[0].numel() * (2 * self.r + 1)
+        logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u0) + ue * z_d.log_prob(z).sum(-1)
+        return op, target, torch.cat([u0[..., None], a, z], -1), logp, self.values(obs, h)
+
+    def _evaluate_latent(self, obs, op, target, u):
+        h, op_d, z_d, b_mean = self._latent_heads(obs)
+        ut, uv = self._uses(op)
+        if (ut | (op == OP_SET_W)).any():
+            tl = self._scores(h, self.factors(obs), ut | (op == OP_SET_W))
+        else:
+            tl = h.new_zeros(*obs["set_mask"].shape, 4)
+        t_d = self._target_dist(op, tl[..., :3], obs)
+        mb = self.mean_bound
+        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
+        z = u[..., u.shape[-1] - self.r:]
+        ue = (op == OP_EDIT).float()
+        ut, uv = ut.float(), uv.float()
+        logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) + ue * z_d.log_prob(z).sum(-1)
+        ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + ue * z_d.entropy().sum(-1)
         return logp, ent, self.values(obs, h)

@@ -72,7 +72,8 @@ class ScaleMAPPO:
     def __init__(self, cfg: ScaleConfig, device: torch.device):
         self.cfg, self.device = cfg, device
         self.env = make_env(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
-        self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model).to(device)
+        self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model,
+                                      fac_idx=getattr(self.env, "fac_idx", None)).to(device)
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
         self.alpha = AlphaLearner(cfg.env.alpha, cfg.ppo.alpha_sigma).to(device)
         self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
@@ -163,7 +164,7 @@ class ScaleMAPPO:
             ao = self._agent_obs(obs, N)
             sub = {k: v[bi, keep].reshape(-1, *v.shape[2:]) for k, v in ao.items()}
             with torch.no_grad():
-                h = self.model._actor(sub)[0]
+                h = self.model.trunk(sub["own"])
                 batch["boot"] = self.model.values(sub, h).reshape(B, keep.shape[1], 2)
         if z is not None:                                                 # selfishness follows food:
             # a net that lives on is judged by its improvement while this alpha was in force,
@@ -239,7 +240,10 @@ class ScaleMAPPO:
                 bi, ai = awake.nonzero(as_tuple=True)
                 n = bi.shape[0]
                 sub = {k: obs[k][bi, ai] for k in ("own", "op_mask", "set_mask", "prune_mask", "cut_mask")}
-                sub["cand"] = env.cand_obs(bi, ai) if env.cfg.lazy_cand else obs["cand"][bi, ai]
+                if self.model.latent and env.cfg.lazy_cand:                # the latent head reads 4 factors per slot only
+                    sub["cand"] = env.fac_obs(bi, ai)
+                else:
+                    sub["cand"] = env.cand_obs(bi, ai) if env.cfg.lazy_cand else obs["cand"][bi, ai]
                 sub["pooled"], sub["glob"] = obs["pooled"][bi], obs["glob"][bi]
                 op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
                 t_pol += time.perf_counter() - t0
@@ -348,6 +352,8 @@ class ScaleMAPPO:
         m, K = self.model, self.env.K
         lin = lambda mod: sum(2 * l.in_features * l.out_features for l in mod.modules() if isinstance(l, nn.Linear))
         f = lin(m.trunk) + lin(m.op_head) + lin(m.bias_head) + lin(m.ctx) + lin(m.critic)
+        if m.latent:                                                       # z head; per-axon expansion and candidate scores
+            return float(f + lin(m.mu_head))                               # are counted per use (model.op_count)
         if m.linear:
             f += lin(m.P_head) + 2 * K * m.cand_dim * 4
         else:
@@ -407,8 +413,10 @@ class ScaleMAPPO:
         n_tr = self._n_train if sampled else 0
         wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
+        ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
         flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"],
-                 "policy": n_dec * pf + oc["cand_obs"], "ppo": p.epochs * n_tr * 3 * pf, "body": 0.0}
+                 "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
+                 "ppo": p.epochs * n_tr * 3 * pf + 3 * ex_ppo, "body": 0.0}
         out = {"t_fwd": wall["fwd"]}
         for k in ("hebb", "policy", "ppo", "body"):
             out[f"tr_{k}"] = wall[k] / max(wall["fwd"], 1e-9)
@@ -419,6 +427,10 @@ class ScaleMAPPO:
         out["or_corr"] = oc["corr"] / max(oc["fwd"], 1.0)
         out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr
+        out["or_edit"] = ex_act["edit"] / max(flops["fwd"], 1.0)           # latent: per-axon clip(f_k . z) of the deciders
+        out["or_target"] = ex_act["target"] / max(flops["fwd"], 1.0)
+        out["pf_dec"] = pf
+        out["fl_policy_dec"] = flops["policy"] / max(n_dec, 1)             # policy ops per decision (incl. factors, expansion)
         return out
 
     def train(self, iterations: int | None = None, callback=None):
@@ -429,11 +441,16 @@ class ScaleMAPPO:
             self.env.cfg.axon_fee = self.fee_now(self.iteration)
             self.env.reset_timing()
             sampled = self.cfg.ppo.ppo_sample > 0
+            mo = self.model.op_count
+            mo["edit"] = mo["target"] = 0.0
             t0 = time.time()
             batch, stats = self.rollout_sampled() if sampled else self.rollout()
             t1 = time.time()
+            self._ex_act = dict(mo)
+            mo["edit"] = mo["target"] = 0.0
             logs = self.update_flat(batch) if sampled else self.update(batch)
             t2 = time.time()
+            self._ex_ppo = mo["edit"] + mo["target"]
             rec = {"iter": self.iteration, **stats, **logs, "t_rollout": t1 - t0, "t_update": t2 - t1}
             if self.env.cfg.timing:
                 rec.update(self._cost_breakdown(t2 - t1, sampled))

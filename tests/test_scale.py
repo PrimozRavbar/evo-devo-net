@@ -1,4 +1,5 @@
 """Phase 2 (evo_devo_net.scale): sparse network, market credit, caps, hand-built forager, training."""
+import pytest
 import torch
 
 from evo_devo_net.scale import ScaleConfig, ScaleEnv, ScaleEnvConfig, ScaleMAPPO
@@ -298,19 +299,13 @@ def test_w_delta_edits_increment():
     assert abs(env.bias[0, 10].item() - b - 0.02) < 1e-6
 
 
-def test_cheetah_hebbian_payments_conserve_money():
+def test_cheetah_pass_on_market_cannot_be_enabled():
+    """The pass-on market (neurons paying suppliers hop by hop: backprop-like credit) was removed."""
     from evo_devo_net.scale.cheetah import CheetahEnv
-    cfg = ScaleEnvConfig(n_agents=48, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
-                         growth_steps=4, seg_steps=10, init_out=6, init_w=0.5, no_direct=True)
-    env = CheetahEnv(cfg, 2, torch.device("cpu"))
-    obs = env.reset(layout_seed=0)
-    assert obs["cand"].shape[-1] == env.cand_dim
-    n = torch.zeros(2, 48, dtype=torch.long)
-    for _ in range(env.T):
-        env.step(n + 3, n, torch.zeros(2, 48))
-    in_transit = env.inbox.view(2, 48).sum(-1) + env.ginbox.view(2, 48).sum(-1)
-    assert torch.allclose(env.kept_total + env.lost_total + in_transit, env.paid_in, atol=1e-4)   # money is only moved
-    assert env.paid_in.abs().sum() > 0 and env.axon_earn.abs().sum() > 0       # and it reaches the suppliers
+    for money in ("all", "growth", "paid", "dop"):
+        cfg = ScaleEnvConfig(n_agents=48, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False, money=money)
+        with pytest.raises(ValueError):
+            CheetahEnv(cfg, 2, torch.device("cpu"))
 
 
 def test_cheetah_continuous_life():
@@ -335,9 +330,10 @@ def test_cheetah_continuous_life():
 def test_cheetah_life_death_and_division():
     from evo_devo_net.scale.cheetah import CheetahEnv
     cfg = ScaleEnvConfig(n_agents=96, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
-                         growth_steps=6, seg_steps=10, init_out=4, no_direct=True,
-                         upkeep=1e-4, alive_frac=0.5, bank_init=0.0005, div_bank=0.001, growth_factor=0.05)
+                         growth_steps=8, seg_steps=10, init_out=4, no_direct=True, edit_all=True, w_delta=0.01,
+                         hidden_noise=0.1, local_stride=1, upkeep=1e-4, alive_frac=0.5, bank_init=0.002, div_bank=0.003)
     env = CheetahEnv(cfg, 2, torch.device("cpu"))
+    g = torch.Generator().manual_seed(0)
     obs = env.reset()
     hid = env.hidden
     assert 0 < env.alive[:, hid].float().mean() < 1
@@ -347,7 +343,8 @@ def test_cheetah_life_death_and_division():
         dead = ~env.alive
         assert not env.E[dead].any() and not (env.E & ~env.alive[bidx, env.nbr]).any()   # the dead have no axons
         assert not obs["set_mask"][dead].any()
-        obs, *_ = env.step(n + 3, n, torch.zeros(2, 96))
+        v = torch.randn(2, 96, 1 + env.K, generator=g)                     # random edits: local credit of either sign
+        obs, *_ = env.step(n + 7, n, v)
     assert env.deaths > 0 and env.births > 0
 
 
@@ -401,3 +398,45 @@ def test_sampled_awake_ppo_runs():
     assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist)
     assert hist[-1]["n_train"] <= 64 and hist[-1]["n_dec"] > 0 and hist[-1]["or_hebb"] > 0
     assert torch.allclose(algo.env.lq.view(2, -1)[:, :17], torch.zeros(2, 17))   # sensors: no own noise
+
+
+def test_latent_edit_head_logp_consistent():
+    """Policy design A: logp of act and evaluate agree; the edit's logp is over z (r dims), not per axon;
+    each own axon moves by w_delta * w_max * clip(f_k . z, -1, 1)."""
+    from evo_devo_net.scale.env import OP_EDIT
+    from evo_devo_net.scale.model import LocalActorCritic
+    cfg = ScaleConfig()
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    m = LocalActorCritic(10, 4, 5, cfg.model)
+    n, K, r = 8, 9, cfg.model.latent_r
+    obs = {"own": torch.randn(n, 10), "cand": torch.randn(n, K, 4).clamp(-1, 1), "pooled": torch.randn(n, 20),
+           "glob": torch.randn(n, 5), "op_mask": torch.ones(n, 8, dtype=torch.bool), "set_mask": torch.ones(n, K, dtype=torch.bool),
+           "prune_mask": torch.rand(n, K) < 0.5, "cut_mask": torch.ones(n, K, dtype=torch.bool)}
+    op, tg, u, logp, _ = m.act(obs)
+    assert u.shape == (n, 1 + K + r)
+    logp2, ent, _ = m.evaluate(obs, op, tg, u)
+    assert torch.allclose(logp, logp2, atol=1e-5) and torch.isfinite(ent).all()
+    obs["op_mask"][:] = False; obs["op_mask"][:, OP_EDIT] = True        # all edit: check the expansion
+    op, tg, u, logp, _ = m.act(obs)
+    f = m.factors(obs)
+    z = u[:, -r:]
+    a = (f * z[:, None]).sum(-1).clamp(-1, 1) * obs["prune_mask"]
+    assert torch.allclose(u[:, 1:1 + K], a, atol=1e-6)
+    v = m.decode(u, 10.0)
+    assert v.shape == (n, 1 + K) and v[:, 1:].abs().max() <= 10.0 + 1e-6
+    lp_z = torch.distributions.Normal(torch.tanh(m.mu_head(m.trunk(obs["own"]))),
+                                      m.z_log_std.clamp(*m.z_log_std_range).exp()).log_prob(z).sum(-1)
+    assert torch.allclose(logp, torch.log_softmax(m.op_head(m.trunk(obs["own"])).masked_fill(~obs["op_mask"], -1e9), -1)[:, OP_EDIT] + lp_z, atol=1e-5)
+
+
+def test_latent_factors_match_candidates_and_ppo_runs():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    cfg = _local_cheetah_cfg()
+    env = CheetahEnv(cfg.env, 2, torch.device("cpu"), seed=0)
+    env.reset(layout_seed=0)
+    bb, ii = torch.tensor([0, 1, 1]), torch.tensor([30, 5, 63])
+    assert torch.allclose(env.fac_obs(bb, ii), env.cand_obs(bb, ii)[..., env.fac_idx])
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    hist = algo.train(2)
+    assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist) and hist[-1]["or_edit"] >= 0

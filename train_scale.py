@@ -44,8 +44,8 @@ def parse() -> ScaleConfig:
     ap.add_argument("--local-trace-decay", type=float, default=0.0, help="money=local: decay of local traces (0 = --trace-decay)")
     ap.add_argument("--local-post", choices=["activity", "noise"], default="activity",
                     help="money=local: post signal = own activity deviation or own injected noise")
-    ap.add_argument("--edit-head", choices=["mlp", "linear"], default="mlp",
-                    help="linear: per-candidate outputs = cand @ P(trunk), no per-candidate MLP")
+    ap.add_argument("--edit-head", choices=["mlp", "linear", "latent"], default="mlp",
+                    help="linear: per-candidate outputs = cand @ P(trunk); latent: OP_EDIT samples a 5-dim z, axon k moves by clip(f_k . z)")
     ap.add_argument("--ppo-sample", type=int, default=0, help=">0: PPO on at most this many sampled awake decisions")
     ap.add_argument("--ppo-epochs", type=int, default=p.epochs)
     ap.add_argument("--minibatches", type=int, default=p.minibatches)
@@ -97,7 +97,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--pay-gamma", type=float, default=0.8, help="decay of each neuron's noise trace")
     ap.add_argument("--trace-decay", type=float, default=0.9, help="decay of each axon's contribution trace")
     ap.add_argument("--plast-mode", choices=["div", "sign", "elig"], default="div")
-    ap.add_argument("--money", choices=["all", "growth", "paid", "dop", "local"], default="all")
+    ap.add_argument("--money", choices=["local"], default="local", help="pass-on market modes removed (backprop-like)")
     ap.add_argument("--eta-init", type=float, default=0.0)
     ap.add_argument("--plast-fixed", action="store_true")
     ap.add_argument("--struct-only", action="store_true", help="cheetah: agents decide wiring only; plasticity sets weights")
@@ -265,7 +265,8 @@ def main():
             if "t_fwd" in rec:
                 print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} apply {rec['tr_apply']:.3f} (fwd {rec['t_fwd']:.2f}s)"
                       f"  ops: hebb {rec['or_hebb']:.4f} (traces {rec['or_hebb_only']:.4f} credit {rec['or_credit']:.4f} corr {rec['or_corr']:.4f})"
-                      f" policy {rec['or_policy']:.3f} ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb", flush=True)
+                      f" policy {rec['or_policy']:.3f} (edit {rec['or_edit']:.4f} target {rec['or_target']:.4f}) ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb"
+                      f"  flop/dec {rec['fl_policy_dec']:.0f} (net {rec['pf_dec']:.0f})", flush=True)
         if it % 50 == 0:
             save("model.pt", it)
             if len(recent) == 20 and sum(recent) / 20 > best:

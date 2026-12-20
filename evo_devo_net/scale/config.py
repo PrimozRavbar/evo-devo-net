@@ -20,7 +20,6 @@ class ScaleEnvConfig:
     trace_decay: float = 0.9     # cheetah: decay per control step of each axon's Hebbian trace
     growth_factor: float = 0.01  # cheetah: steady income per motor per control step (neurotrophin supply)
     earn_rate: float = 0.05      # cheetah: each synapse's running average of its earnings (per segment; observed)
-    hebb_pass: float = 0.8       # cheetah: share of its income a neuron passes to its suppliers
     pay_gamma: float = 0.8       # cheetah: decay per control step of a motor's torque-deviation trace
     continuous: bool = False     # cheetah: the net lives persist_episodes chunks of growth steps without stopping;
                                  # the body restarts every body_steps control steps; MAPPO bootstraps each chunk's end
@@ -54,9 +53,7 @@ class ScaleEnvConfig:
     plast_norm: str = "now"      # plasticity steps scaled by the signal's size now ("now") or a slow average ("slow")
     plast_norm_rate: float = 0.002
     plast_decay: float = 0.0     # weights shrink by this fraction per segment (plasticity on)
-    money: str = "all"           # cheetah: an agent's money (own reward): all kept income, only the growth factor, or
-                                 # "paid": what its axons are paid (growth + dopamine shares; not its own dopamine x noise)
-                                 # ("growth"; dopamine x noise then flows only as a learning signal for plasticity)
+    money: str = "local"         # cheetah: the strictly local game (the pass-on market to suppliers was removed)
     life_currency: str = "all"   # savings from: all income ("all") or only the dopamine channel ("dop")
     seg_steps: int = 20          # cheetah: control steps the body runs between two growth steps
     turn: bool = True            # the body turns toward each move (sensors and moves are body-relative); False:
@@ -180,6 +177,11 @@ class ScaleModelConfig:
     mean_bound: float = 2.5
     log_std_range: tuple = (-4.0, 0.5)
     edit_head: str = "mlp"         # "linear": per-candidate outputs = cand @ P(trunk) (hypernetwork, no per-candidate MLP)
+                                   # "latent": OP_EDIT samples z (latent_r dims); own axon k moves by w_delta*w_max*clip(f_k . z)
+                                   # with f_k = [z_obs, w/w_max, target act mean, corr, 1] (logp over z only, not per axon)
+    latent_r: int = 5
+    latent_init_log_std: float = -1.0
+    latent_log_std_range: tuple = (-3.0, 0.5)
 
 
 @dataclass
