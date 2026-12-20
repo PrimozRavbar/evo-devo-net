@@ -644,7 +644,7 @@ class ScaleEnv:
             room = (outdeg[bb, ii] < cfg.max_out)[..., None] & (indeg[bb[:, None], nb] < cfg.max_in)
             set_mask = self.target_ok[bb, ii] & (E_r | room) & ~self.blocked[bb, ii]
             prune_mask = E_r
-            cut_mask = self.incoming(rows) & cfg.allow_cut
+            cut_mask = self.incoming(rows) if cfg.allow_cut else torch.zeros_like(E_r)   # (no cuts: no gather)
             notin = ~self.is_input[ii]
             ones = torch.ones_like(ii, dtype=torch.bool)
         op_mask = torch.stack([set_mask.any(-1), notin,
@@ -704,10 +704,22 @@ class ScaleEnv:
         indeg = indeg0.reshape(-1).index_add(0, d_r.reshape(-1), (E_r.float() - E_r0.float()).reshape(-1))
         over = (indeg > cfg.max_in)[d_r]
         E_r = E_r & ~(over & ~E_r0)
-        E, W = E_old.clone(), W_old.clone()
-        E[bb, ii], W[bb, ii] = E_r, W_r
-        # cuts: receiver i drops the axon from its candidate k and blocks that sender's slot
         cut = (op_r == OP_CUT) & cut_r.gather(-1, tk).squeeze(-1)
+        fc = getattr(self, "_fcsr", None)                                  # (engineering) in place on the deciders' rows,
+        fast = fc is not None and self._fast_apply_ok() and not bool(cut.any())   # reported to the kept forward matrix
+        if fast:
+            outdeg0 = self.degrees()[0]                                    # (before the in-place writes)
+            E, W = E_old, W_old
+            v0 = (W._version, E._version)
+            W_rf = W_r * E_r
+            dW_r = W_rf - W_old[bb, ii]
+            gone_r = E_r0 & ~E_r
+            E[bb, ii], W[bb, ii] = E_r, W_rf
+            fc.mark(W, E, (bb * self.N + ii).numpy(), v0)
+        else:
+            E, W = E_old.clone(), W_old.clone()
+            E[bb, ii], W[bb, ii] = E_r, W_r
+        # cuts: receiver i drops the axon from its candidate k and blocks that sender's slot
         if cut.any():
             idx = self.in_flat.view(E_old.shape)[bb, ii].gather(-1, tk).squeeze(-1)[cut]   # flat sender slots
             E.view(-1)[idx] = False
@@ -718,12 +730,14 @@ class ScaleEnv:
             self.E_ver = getattr(self, "E_ver", 0) + 1
         deg_new = None
         if not cut.any():                                                  # degrees of the new wiring: the deciders' changes
-            outdeg0 = self.degrees()[0]
+            if not fast:
+                outdeg0 = self.degrees()[0]
             outdeg = outdeg0.clone()
             outdeg[bb, ii] = E_r.sum(-1)
             deg_new = (outdeg, indeg0.reshape(-1).index_add(0, d_r.reshape(-1), (E_r.float() - E_r0.float()).reshape(-1))
                        .view(indeg0.shape))
-        self.E, self.W = E, W * E
+        if not fast:
+            self.E, self.W = E, W * E
         if deg_new is not None:
             self._deg_cache = (self.wiring_key(), *deg_new)
         setb = (op == OP_SET_B) & ~self.is_input[None]
@@ -738,11 +752,18 @@ class ScaleEnv:
             setl = (op == OP_PLAST) & ~self.is_input[None]
             self.eta = torch.where(setl, (value / cfg.w_max).clamp(-1, 1), self.eta)
         if getattr(self, "z_obs", None) is not None:                     # a removed axon's statistic goes with it
-            gone = E_old & ~self.E
-            if gone.any():
-                self.z_obs.masked_fill_(gone, 0.0)
+            if fast:
+                if gone_r.any():
+                    self.z_obs[bb, ii] = self.z_obs[bb, ii].masked_fill(gone_r, 0.0)
+            else:
+                gone = E_old & ~self.E
+                if gone.any():
+                    self.z_obs.masked_fill_(gone, 0.0)
         if getattr(self, "_dW_acc", None) is not None:                   # the agents' own edits, scored by the local game
-            self._dW_acc = self._dW_acc + (self.W - W_before)
+            if fast:
+                self._dW_acc[bb, ii] = self._dW_acc[bb, ii] + dW_r
+            else:
+                self._dW_acc = self._dW_acc + (self.W - W_before)
             self._db_acc = self._db_acc + (self.bias - b_before)
         self._post_edit(op, W_before, E_old)                               # (cheetah consolidate: tags, capture, expiry)
         if cfg.timing:                                                     # applying the decisions (dense per slot)
@@ -770,6 +791,10 @@ class ScaleEnv:
     def _post_edit(self, op, W_before, E_old):
         """Hook after the decisions are applied, before the segment runs (no-op here)."""
         return
+
+    def _fast_apply_ok(self):
+        """The decisions may be written in place on the deciders' rows (no hook reads the old W / E)."""
+        return False
 
     # ----------------------------------------------------------- observation
     def cand_obs(self, bb: torch.Tensor, ii: torch.Tensor) -> torch.Tensor:

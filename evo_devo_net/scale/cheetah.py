@@ -82,6 +82,7 @@ import mujoco
 import numpy as np
 import torch
 
+from . import fastk
 from .config import ScaleEnvConfig
 from .csc import CueSchedule, TaskReturns, csc_reward
 from .env import (OP_APOPTOSE, OP_CAPTURE, OP_CONTEST, OP_CUT, OP_DIE, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_NOOP, OP_POLICE, OP_SET_B,
@@ -603,27 +604,30 @@ class CheetahEnv(ScaleEnv):
         cfg, B, N, S, M = self.cfg, self.B, self.N, self.S, self.M
         if self.t == 0 and self.age == 0:
             self._hebb_init()
-        W, bias = self.W * self.E, self.bias
-        wf, bf = W.reshape(-1), bias.reshape(-1)
-        src, dst = self.src, self.dst
-        x = self.x
-        xa_l, us, rs = [], [], []
         tm = self.tm if cfg.timing else None
         clk = time.perf_counter
+        ta0 = clk()
+        fast = self._fast_ok()                                         # (engineering: same numbers, fewer passes)
+        bias = self.bias
+        bf = bias.reshape(-1)
+        x = self.x
+        xa_l, us, rs = [], [], []
         self._local_init_check()
         if cfg.local_trace_reset:                                      # fresh, independent evidence each segment
             self.lq = torch.zeros_like(self.lq); self.lp = torch.zeros_like(self.lp)
         zb_acc = torch.zeros(B * N, device=self.device)
-        Mw = self._csr_forward(wf)                                     # the existing axons (W is fixed in a segment), CSR by
-        live = self.E.reshape(-1).nonzero().squeeze(1)                 # target: the forward pass runs over them only
-        src, dst, wf = src.index_select(0, live), dst.index_select(0, live), wf.index_select(0, live)
-        crow_s = torch.zeros(B * N + 1, dtype=torch.int64, device=self.device)
-        crow_s[1:] = self.E.reshape(B * N, -1).sum(-1).cumsum(0)       # the same axons by owner (flat order of live): the
-        Ms = torch.sparse_csr_tensor(crow_s.to(torch.int32), dst.to(torch.int32), wf, size=(B * N, B * N),
-                                     check_invariants=False)           # pattern of the sampled synapse statistic
+        if fast:                                                       # the forward matrix, kept in place: only the rows
+            Mw = self._fast_forward()                                  # the decisions changed are touched
+            live = src = dst = wf = crow_s = Ms = None
+            A = self._fcsr.A
+        else:
+            Mw, live, src, dst, wf, crow_s, Ms = self._slow_structs()
+            A = live.shape[0]
+        if tm is not None:
+            tm["apply"] += clk() - ta0                                 # (the decisions' changes reach the forward matrix)
         P_s, Q_s = [], []                                              # sampled pre / dopamine x post
         noise_post = cfg.local_post == "noise"
-        A, BN = live.shape[0], B * N
+        BN = B * N
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
             ops = self.op_count
             ops["fwd"] += self.seg * (2 * A + 3 * BN)                  # gather x w, scatter-add, bias, tanh
@@ -839,12 +843,17 @@ class CheetahEnv(ScaleEnv):
         self.score = r.mean(0)
         self.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)            # mean forward velocity
         self.u_rms = u.pow(2).mean((0, 2)).sqrt()
-        if P_s:                                                        # synapse stat: sum_s dop lq[dst] lp[src], O(axons) per sample
-            z_acc = torch.sparse.sampled_addmm(Ms, torch.stack(P_s, 1), torch.stack(Q_s, 0), beta=0.0).values()
-        else:
-            z_acc = torch.zeros(A, device=self.device)
         t4 = clk()
-        self._local_credit(z_acc, zb_acc, live, own=src, cnt=(crow_s[1:] - crow_s[:-1]).float())
+        if fast and 0 < len(P_s) <= 7:                                 # fused: synapse stat + own credit, one pass per row
+            self._local_credit_fast(torch.stack(P_s, 0), torch.stack(Q_s, 0), zb_acc)
+        else:
+            if fast:
+                _, live, src, dst, wf, crow_s, Ms = self._slow_structs(need_mw=False)
+            if P_s:                                                    # synapse stat: sum_s dop lq[dst] lp[src], O(axons) per sample
+                z_acc = torch.sparse.sampled_addmm(Ms, torch.stack(P_s, 1), torch.stack(Q_s, 0), beta=0.0).values()
+            else:
+                z_acc = torch.zeros(A, device=self.device)
+            self._local_credit(z_acc, zb_acc, live, own=src, cnt=(crow_s[1:] - crow_s[:-1]).float())
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
@@ -993,6 +1002,39 @@ class CheetahEnv(ScaleEnv):
             self.op_count["corr"] += 4 * B * N * self.seg + 6 * B * N * ks  # activity mean/std, normalized samples
         self.gW = self.gb = None
 
+    def _fast_ok(self):
+        """The kept forward matrix and the fused credit serve the plain game (the games below read the live-axon list)."""
+        return self.cfg.money == "local" and self.cfg.edit_cost == 0 and not (self.castes or self.colonies or self.clonal
+                                                                               or self.tgame)
+
+    def _fast_apply_ok(self):
+        return self._fast_ok() and not (self.cons or self.twins or self.junc or self.osc)
+
+    def _fast_forward(self):
+        """The forward matrix (CSR by target) of the existing axons, updated in place (fastk.FastCSR)."""
+        fc = getattr(self, "_fcsr", None)
+        Ef, Wf = self.E.reshape(-1), self.W.reshape(-1)
+        if fc is None or fc.dst_t is not self.dst or fc.Ec.shape[0] != Ef.shape[0]:
+            fc = self._fcsr = fastk.FastCSR(self.E, self.dst, self.W, self.K)
+            fc.known = (self.W, self.W._version, self.E, self.E._version, np.zeros(0, np.int64))
+        else:
+            fc.update(self.E, self.W)
+        return fc.matrix()
+
+    def _slow_structs(self, need_mw=True):
+        """The live-axon list (flat order), its sources / targets / weights, the owner CSR (sampled statistic) and the
+        forward matrix, built from E (the games that read them)."""
+        B, N = self.B, self.N
+        wf = (self.W * self.E).reshape(-1)
+        Mw = self._csr_forward(wf) if need_mw else None                # the existing axons (W is fixed in a segment), CSR by
+        live = self.E.reshape(-1).nonzero().squeeze(1)                 # target: the forward pass runs over them only
+        src, dst, wf = self.src.index_select(0, live), self.dst.index_select(0, live), wf.index_select(0, live)
+        crow_s = torch.zeros(B * N + 1, dtype=torch.int64, device=self.device)
+        crow_s[1:] = self.E.reshape(B * N, -1).sum(-1).cumsum(0)       # the same axons by owner (flat order of live): the
+        Ms = torch.sparse_csr_tensor(crow_s.to(torch.int32), dst.to(torch.int32), wf, size=(B * N, B * N),
+                                     check_invariants=False)           # pattern of the sampled synapse statistic
+        return Mw, live, src, dst, wf, crow_s, Ms
+
     def _csr_forward(self, wf_full):
         """The segment's weight matrix over the existing axons in CSR form (rows = targets, int32 indices).
         The structure (existing axons grouped by target) is kept and updated only where the wiring changed (removed
@@ -1040,6 +1082,9 @@ class CheetahEnv(ScaleEnv):
     def _out_price(self, p):
         """Sum of the targets' posted prices over each agent's existing axons: only the priced targets' incoming axons
         (from the CSR by target, when it matches the current wiring), else the dense pass."""
+        fc = getattr(self, "_fcsr", None)
+        if fc is not None and self._fast_ok() and fc.current(self.E):     # the kept matrix: same order as below
+            return fc.out_price(p.reshape(-1).contiguous()).view(self.B, self.N)
         c = getattr(self, "_csr_cache", None)
         if c is None or not self.same_wiring(c["wk"]):
             return super()._out_price(p)
@@ -1105,6 +1150,48 @@ class CheetahEnv(ScaleEnv):
         self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
         znf = torch.zeros(B * N * K, device=dev)
         znf.index_copy_(0, live, zn)
+        self.earn_avg, self.earn_avg_d = self.z_obs, znf.view(B, N, K)    # (observation slots; read for deciders only)
+        self.own_avg_d = self.zb_obs
+
+    def _local_credit_fast(self, P, Q, zb_acc):
+        """_local_credit with the synapse statistic fused in (fastk.credit_rows): the same numbers, one pass over each
+        neuron's own axons. P, Q: (S, BN) sampled pre / dopamine x post."""
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        BN, dev = B * N, self.device
+        dW = getattr(self, "_dW_acc", None)
+        db = getattr(self, "_db_acc", None)
+        if dW is not None and not dW.is_contiguous():
+            dW = dW.contiguous()
+        if not self.z_obs.is_contiguous():
+            self.z_obs = self.z_obs.contiguous()
+        ed = getattr(self, "earn_avg_d", None)                             # (overwritten in place: nothing keeps the old values)
+        ed = ed.reshape(-1) if ed is not None and ed.is_contiguous() and ed.numel() == B * N * K and ed.dtype == torch.float32 \
+            and ed.data_ptr() != self.z_obs.data_ptr() else None
+        cr_raw, znf, st = fastk.credit_rows(self.E, self._fcsr.dst, K, P.contiguous(), Q.contiguous(), dW,
+                                            self.z_obs, cfg.earn_rate, ed)  # (dW zeroed, z_obs updated in place)
+        zb = zb_acc.reshape(B, N)
+        self.zb_sq = self.zb_sq + cfg.earn_rate * (zb.pow(2) - self.zb_sq)
+        zbn = zb / (self.zb_sq.sqrt() + 1e-12)                            # scaled by its own running size
+        scale = cfg.w_delta * cfg.w_max if cfg.w_delta > 0 else 1.0
+        cr = cr_raw / scale if dW is not None else torch.zeros(BN, device=dev)
+        cr = cr.view(B, N)
+        if db is not None:
+            cr = cr + db * zbn / scale
+        if cfg.edit_cost > 0 and dW is not None:
+            raise NotImplementedError("edit_cost: slow path")              # (never reached: _fast_ok excludes it)
+        self.credit = cr / self.seg
+        self.credit_dop = self.credit
+        self._dW_acc = dW if dW is not None else torch.zeros_like(self.W)
+        self._db_acc = torch.zeros_like(self.bias)
+        n, sa, sz, saa, szz, saz = st                                      # diagnostic only (logged): is z consistent?
+        if n > 1:
+            ma, mz = sa / n, sz / n
+            sda = max((saa - n * ma * ma) / (n - 1), 0.0) ** 0.5
+            sdz = max((szz - n * mz * mz) / (n - 1), 0.0) ** 0.5
+            self.zcorr = (saz / n - ma * mz) / (sda * sdz + 1e-12)
+        else:
+            self.zcorr = float("nan")
+        self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
         self.earn_avg, self.earn_avg_d = self.z_obs, znf.view(B, N, K)    # (observation slots; read for deciders only)
         self.own_avg_d = self.zb_obs
 
@@ -2558,13 +2645,16 @@ class CheetahEnv(ScaleEnv):
         cand_obs(bb, ii)[..., fac_idx]. All local: own synapses, own and target activity."""
         cfg = self.cfg
         t0 = time.perf_counter()
-        j = self.nbr[bb, ii]
-        bj = bb[:, None]
         az = self.act_z
-        corr = (az[bb, ii][:, None, :] * az[bj, j]).mean(-1)
         e, _ = self._earn_obs
-        f = torch.stack([torch.tanh(e[bb, ii]), self.W[bb, ii] / (cfg.value_scale * cfg.w_max),
-                         self.act_mean[bj, j], corr], -1)
+        if az.shape[-1] <= 4 and not (self.clonal or self.tgame) and self.nbr.is_contiguous():   # (one pass, same numbers)
+            corr, amj = fastk.fac_rows(az, self.act_mean, self.nbr, bb, ii, self.N, self.K)
+        else:
+            j = self.nbr[bb, ii]
+            bj = bb[:, None]
+            corr = (az[bb, ii][:, None, :] * az[bj, j]).mean(-1)
+            amj = self.act_mean[bj, j]
+        f = torch.stack([torch.tanh(e[bb, ii]), self.W[bb, ii] / (cfg.value_scale * cfg.w_max), amj, corr], -1)
         if self.clonal:                                                    # + target full, own e of the slot
             f = torch.cat([f] + self._clonal_cand(bb, ii, j, self._obs_cache["indeg"]), -1)
         if self.tgame:                                                     # + target stock, own share
