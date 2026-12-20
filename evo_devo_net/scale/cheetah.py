@@ -1024,7 +1024,7 @@ class CheetahEnv(ScaleEnv):
         t5 = clk()
         ks = min(cfg.corr_samples, xa.shape[0])                            # few sampled steps: corr costs << forward
         ix = torch.linspace(0, xa.shape[0] - 1, ks, device=xa.device).long()
-        if ks <= 4:                                                        # (one pass, the same numbers)
+        if ks <= 4 and fastk.HAVE_NUMBA:                                   # (one pass, the same numbers)
             self.act_mean, self.act_std, self.act_z = fastk.act_stats(xa, ix)
         else:
             self.act_mean, self.act_std = xa.mean(0), xa.std(0)
@@ -1037,7 +1037,7 @@ class CheetahEnv(ScaleEnv):
 
     def _fast_ok(self):
         """The kept forward matrix and the fused credit serve the plain game (the games below read the live-axon list)."""
-        return self.cfg.money == "local" and self.cfg.edit_cost == 0 and not (self.castes or self.colonies or self.clonal
+        return fastk.HAVE_NUMBA and self.cfg.money == "local" and self.cfg.edit_cost == 0 and not (self.castes or self.colonies or self.clonal
                                                                                or self.tgame)
 
     def _fast_apply_ok(self):
@@ -2724,7 +2724,7 @@ class CheetahEnv(ScaleEnv):
         t0 = time.perf_counter()
         az = self.act_z
         e, _ = self._earn_obs
-        if az.shape[-1] <= 4 and not (self.clonal or self.tgame) and self.nbr.is_contiguous():   # (one pass, same numbers)
+        if fastk.HAVE_NUMBA and az.shape[-1] <= 4 and not (self.clonal or self.tgame) and self.nbr.is_contiguous():   # (one pass, same numbers)
             corr, amj = fastk.fac_rows(az, self.act_mean, self.nbr, bb, ii, self.N, self.K)
         else:
             j = self.nbr[bb, ii]

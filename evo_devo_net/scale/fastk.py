@@ -2,8 +2,18 @@
 what the torch code it replaces computed (same float32 operations, same summation order), with fewer passes over
 memory and no per-call index building. Learning rules are unchanged."""
 import numpy as np
-import numba as nb
 import torch
+
+try:
+    import numba as nb
+    HAVE_NUMBA = True
+except ImportError:                                                        # no numba: the callers keep the torch paths
+    HAVE_NUMBA = False
+
+    class nb:                                                              # (decorator stub so the module imports)
+        @staticmethod
+        def njit(*a, **k):
+            return (lambda f: f) if not (a and callable(a[0])) else a[0]
 
 F32 = np.float32
 
