@@ -135,9 +135,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
-    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions"], default=e.game,
+    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal"], default=e.game,
                     help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
-                         "junctions (JUNCTION, POLICE: gap-junction ensembles)")
+                         "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
+    ap.add_argument("--slot-pay", type=float, default=e.slot_pay, help="clonal: income per own out axon per step x tanh(L)")
+    ap.add_argument("--axon-cost", type=float, default=e.axon_cost, help="clonal: cost per own out axon per step")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
     ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
@@ -171,6 +173,9 @@ def parse() -> ScaleConfig:
     p.policy_anchor, p.anchor_tau, p.target_kl = a.policy_anchor, a.anchor_tau, a.target_kl
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
+    e.slot_pay, e.axon_cost = a.slot_pay, a.axon_cost
+    if a.game == "clonal":                                                 # latent factors + target full, own e
+        cfg.model.latent_r = 7
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
@@ -311,7 +316,8 @@ def main():
                       + (f"  cons ops {rec['or_cons']:.4f} wall {rec['tr_cons']:.3f}" if cfg.env.consolidate > 0 else "")
                       + (f"  anchor ops {rec['or_anchor']:.4f}" if cfg.ppo.policy_anchor > 0 else "")
                       + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else "")
-                      + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else ""), flush=True)
+                      + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else "")
+                      + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else ""), flush=True)
             if cfg.env.game == "twins":
                 print(f"  twins: pairs {rec['pairs']:.1f}  twin births {rec['tw_births']}  apoptoses {rec['apoptoses']}", flush=True)
             if cfg.env.game == "castes":
@@ -319,6 +325,9 @@ def main():
             if cfg.env.game == "colonies":
                 print(f"  colonies: n {rec.get('colonies', 0):.1f}  mean size {rec.get('col_size', 0):.2f}  max size {rec.get('col_max', 0):.1f}"
                       f"  police {rec.get('police', 0)}  divides {rec.get('divides', 0)}", flush=True)
+            if cfg.env.game == "clonal":
+                print(f"  clonal: live/env {rec.get('c_live', 0):.1f}  L {rec.get('c_L', 0):+.5f}  contests {rec.get('contests', 0)}"
+                      f"  won {rec.get('c_won', 0)}  lost {rec.get('c_lost', 0)}  divides {rec.get('c_div', 0)}  dies {rec.get('c_die', 0)}", flush=True)
             if cfg.env.game == "junctions":
                 print(f"  junctions: mean degree {rec.get('j_deg', 0):.3f}  coupled frac {rec.get('j_frac', 0):.3f}  junctions/env {rec.get('j_n', 0):.1f}"
                       f"  opens {rec.get('j_open', 0)}  closes {rec.get('j_close', 0)}  police {rec.get('police', 0)}", flush=True)

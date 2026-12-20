@@ -185,6 +185,9 @@ class ScaleEnvConfig:
     # axon neighbours
     police_cost: float = 0.0     # colonies: cost of one POLICE action (charged over the next segment, leaves the system)
     divide_cost: float = 0.0     # colonies: cost of one DIVIDE action (same)
+    # game "clonal" (clonal selection, frozen weights; cheetah.py _clonal_*): ops NOOP, DIVIDE, DIE, CONTEST only
+    slot_pay: float = 0.0        # clonal: income per own out axon per control step x tanh(L), L = EMA of own e = w zn
+    axon_cost: float = 0.0       # clonal: cost per own out axon per control step
     # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
     # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per
     # control step). Coupled HNs mix activity one hop per step (x += junction_g (mean partner x - x)), share noise (own

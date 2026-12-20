@@ -8,16 +8,17 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal, kl_divergence
 
 from .config import ScaleModelConfig
-from .env import (N_OPS, N_OPS_GAMES, OP_CUT, OP_EDIT, OP_JUNCTION, OP_PLAST, OP_POLICE, OP_PRICE, OP_PRUNE, OP_SET_ROLE,
-                  OP_SET_W, OP_TUNE, OP_TWIN)
+from .env import (N_OPS, N_OPS_GAMES, OP_CONTEST, OP_CUT, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_PLAST, OP_POLICE, OP_PRICE,
+                  OP_PRUNE, OP_SET_ROLE, OP_SET_W, OP_TUNE, OP_TWIN)
 
 NEG = -1e9
 
 
 class LocalActorCritic(nn.Module):
     def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None, n_ops: int = N_OPS,
-                 junc: bool = False, n_tune: int = 0, cons_choices: int = 0):
+                 junc: bool = False, n_tune: int = 0, cons_choices: int = 0, clonal: bool = False):
         super().__init__()
+        self.clonal = clonal                                               # game clonal: DIVIDE / CONTEST use the latent z
         self.n_ops = n_ops                                                 # 10 with the twins game (TWIN, APOPTOSE)
         E, C = cfg.enc_hidden, cfg.cand_hidden
         self.trunk = nn.Sequential(nn.Linear(own_dim, E), nn.ReLU(), nn.Linear(E, E), nn.ReLU())
@@ -120,6 +121,8 @@ class LocalActorCritic(nn.Module):
         logits = torch.where(is_p, tl[..., 1], torch.where(is_c, tl[..., 2], tl[..., 0]))
         mask = torch.where(is_p, obs["prune_mask"], torch.where(is_c, cut_m, torch.where(
             (op == OP_SET_W)[..., None], obs["set_mask"], torch.ones_like(obs["set_mask"]))))
+        if "contest_mask" in obs:                                          # game clonal: CONTEST scores like SET_W, own mask
+            mask = torch.where((op == OP_CONTEST)[..., None], obs["contest_mask"], mask)
         if jl is not None:
             is_j = (op == OP_JUNCTION)[..., None]
             logits = torch.where(is_j, jl, logits)
@@ -134,7 +137,7 @@ class LocalActorCritic(nn.Module):
 
     @staticmethod
     def _uses(op):
-        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE) | (op == OP_JUNCTION), \
+        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE) | (op == OP_JUNCTION) | (op == OP_CONTEST), \
             (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST) | (op == OP_SET_ROLE)   # target, value used
 
     def _vmean(self, h, op, b_mean):
@@ -246,6 +249,13 @@ class LocalActorCritic(nn.Module):
     def _extra_logp(d, x, width):
         return d.log_prob(x).sum(-1) if width > 1 or isinstance(d, Normal) else d.log_prob(x.squeeze(-1).long())
 
+    def _z_ops(self, op):
+        """Decisions that sample the latent z: EDIT, TWIN; game clonal also DIVIDE (mutation) and CONTEST (probation weight)."""
+        ue = (op == OP_EDIT) | (op == OP_TWIN)
+        if getattr(self, "clonal", False):
+            ue = ue | (op == OP_DIVIDE) | (op == OP_CONTEST)
+        return ue
+
     def _act_latent(self, obs, deterministic=False):
         h, op_d, z_d, b_mean = self._latent_heads(obs)
         op = op_d.probs.argmax(-1) if deterministic else op_d.sample()
@@ -259,9 +269,12 @@ class LocalActorCritic(nn.Module):
         v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
         u0 = v_d.mean if deterministic else v_d.sample()
         z = z_d.mean if deterministic else z_d.sample()
-        ue = (op == OP_EDIT) | (op == OP_TWIN)                             # TWIN: the same latent edit (+delta / -delta)
+        ue = self._z_ops(op)                                               # TWIN: the same latent edit (+delta / -delta)
         a = f.new_zeros(f.shape[:-1])                                      # per own axon: clip(f_k . z), edit deciders only
-        e = (ue[..., None] & obs["prune_mask"]).nonzero(as_tuple=True)
+        am = ue[..., None] & obs["prune_mask"]
+        if "contest_mask" in obs:                                          # CONTEST: the probation slot's value too
+            am = am | ((op == OP_CONTEST)[..., None] & obs["contest_mask"])
+        e = am.nonzero(as_tuple=True)
         if e[0].numel():
             a[e] = (f[e] * z[e[:-1]]).sum(-1).clamp(-1, 1)
             self.op_count["edit"] += e[0].numel() * (2 * self.r + 1)
@@ -292,7 +305,7 @@ class LocalActorCritic(nn.Module):
         ne = getattr(self, "n_extra", 0)
         L = u.shape[-1]
         z = u[..., L - ne - self.r:L - ne]
-        ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
+        ue = self._z_ops(op).float()
         ut, uv = ut.float(), uv.float()
         logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) + ue * z_d.log_prob(z).sum(-1)
         ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + ue * z_d.entropy().sum(-1)
@@ -320,7 +333,7 @@ class LocalActorCritic(nn.Module):
             t_d = self._target_dist(op, tl[..., :3], obs, jl)
             mb = self.mean_bound
             v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
-            ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
+            ue = self._z_ops(op).float()
             out = [(op_d, None), (t_d, ut.float()), (v_d, uv.float()), (z_d, ue[..., None])]
             for d, w, width in (self._extra_dists(h, op) if getattr(self, "n_extra", 0) else []):
                 out.append((d, w[..., None] if isinstance(d, Normal) else w))

@@ -43,6 +43,8 @@ def gae(rewards, values, gamma, lam, boot=None):
 
 
 def _norm(x):
+    if x.numel() < 2:                                                      # one sample: no spread (std would be nan)
+        return x - x.mean()
     return (x - x.mean()) / (x.std() + 1e-8)
 
 
@@ -72,11 +74,16 @@ class ScaleMAPPO:
     def __init__(self, cfg: ScaleConfig, device: torch.device):
         self.cfg, self.device = cfg, device
         self.env = make_env(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
+        clonal = getattr(self.env, "clonal", False)
+        if clonal:                                                        # factors + target full, own e: latent_r = 7
+            if cfg.model.edit_head != "latent":
+                raise ValueError("game clonal: needs --edit-head latent (DIVIDE / CONTEST values come from the latent z)")
+            cfg.model.latent_r = len(self.env.fac_idx) + 1
         self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model,
                                       fac_idx=getattr(self.env, "fac_idx", None),
                                       n_ops=getattr(self.env, "n_ops", N_OPS), junc=getattr(self.env, "junc", False),
                                       n_tune=3 if getattr(self.env, "osc", False) else 0,
-                                      cons_choices=len(getattr(self.env, "cons_lens", ()))).to(device)
+                                      cons_choices=len(getattr(self.env, "cons_lens", ())), clonal=clonal).to(device)
         if getattr(self.env, "twins", False) and not self.model.latent:
             raise ValueError("game twins: needs --edit-head latent (TWIN's +-delta is the latent edit)")
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
@@ -260,7 +267,13 @@ class ScaleMAPPO:
                 else:
                     sub["cand"] = env.cand_obs(bi, ai) if env.cfg.lazy_cand else obs["cand"][bi, ai]
                 sub["pooled"], sub["glob"] = obs["pooled"][bi], obs["glob"][bi]
-                op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
+                if n > 0:
+                    op_s, tg_s, u_s, lp_s, v_s = self.model.act(sub)
+                else:                                                      # nobody awake (small nets): all NOOP
+                    m_ = self.model
+                    uw = 1 + env.K + (m_.r + getattr(m_, "n_extra", 0) if m_.latent else 0)
+                    op_s, tg_s = (torch.zeros(0, dtype=torch.long, device=dev) for _ in range(2))
+                    u_s, lp_s, v_s = torch.zeros(0, uw, device=dev), torch.zeros(0, device=dev), torch.zeros(0, 2, device=dev)
                 t_pol += time.perf_counter() - t0
                 op = torch.full((B, N), OP_NOOP, dtype=op_s.dtype, device=dev)
                 target = torch.zeros((B, N), dtype=tg_s.dtype, device=dev)
@@ -312,6 +325,10 @@ class ScaleMAPPO:
             accR = torch.where(m, 0.0, accR)
             accD, accL = torch.where(m[..., 0], 1.0, accD), torch.where(m[..., 0], 1.0, accL)
         ns = min(seen, M)
+        if res is None:                                                    # no decision this iteration (small nets): no update
+            self._prev_G = info["G"].detach().clone()
+            self._t_policy, self._n_dec, self._n_train = t_pol, n_dec, 0
+            return None, self._stats(info, ops, T)
         batch = {k: v[:ns] for k, v in res.items()}
         tt, bb, ii = batch.pop("t"), batch.pop("b"), batch.pop("i")
         adv2 = Ad[tt, bb, ii]
@@ -334,7 +351,12 @@ class ScaleMAPPO:
 
     def update_flat(self, flat):
         """PPO on a flat batch of decisions (from rollout_sampled)."""
-        return self._ppo_epochs(flat)
+        if flat is None:                                                   # nothing to train on: same log keys, zeros
+            self._ppo_samples, self._ppo_epochs_run = 0, 0
+            return {k: 0.0 for k in getattr(self, "_log_keys", ())} | {"epochs_run": 0}
+        out = self._ppo_epochs(flat)
+        self._log_keys = tuple(out)
+        return out
 
     def policy_flops(self) -> float:
         """Analytic flops of one decision (multiply-adds count 2): trunk, heads, per-candidate part, critic."""
@@ -442,7 +464,7 @@ class ScaleMAPPO:
         pf = self.policy_flops()
         n_dec = self._n_dec if sampled else 0
         n_tr = self._n_train if sampled else 0
-        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"] + tm["ext"],
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"] + tm["ext"] + tm["clonal"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
         ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
         n_proc = getattr(self, "_ppo_samples", p.epochs * n_tr) if sampled else 0   # samples trained on (target-kl may stop early)
@@ -451,7 +473,7 @@ class ScaleMAPPO:
         if p.policy_anchor > 0:                                            # pi_slow forward (no backward) + KL terms; EMA of params
             n_par = sum(q.numel() for q in self.model.parameters())
             anc = n_proc * (pf + 10 * (self.model.n_ops + 2 * env.K)) + (4 * n_par if sampled else 0)
-        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"] + oc["ext"],
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"] + oc["ext"] + oc["clonal"],
                  "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
                  "ppo": ppo_fl + anc, "body": 0.0}
         out = {"t_fwd": wall["fwd"]}
@@ -470,6 +492,9 @@ class ScaleMAPPO:
         out["tr_games"] = tm["games"] / max(wall["fwd"], 1e-9)
         out["or_ext"] = oc["ext"] / max(oc["fwd"], 1.0)                    # junctions / osc / slow obs / tag choice (new rules)
         out["tr_ext"] = tm["ext"] / max(wall["fwd"], 1e-9)
+        if getattr(env, "clonal", False):                                  # clonal: contest masks, incumbent pick, resolution, L
+            out["or_clonal"] = oc["clonal"] / max(oc["fwd"], 1.0)
+            out["tr_clonal"] = tm["clonal"] / max(wall["fwd"], 1e-9)
         out["or_anchor"] = anc / max(flops["fwd"], 1.0)                    # policy anchor: pi_slow forward, KL, EMA (in ppo)
         out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr

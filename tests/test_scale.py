@@ -1060,3 +1060,144 @@ def test_castes_incremental_input_matches_full_recompute():
         out.append((env.stim.clone(), env.credit.clone(), env.ex_m.clone()))
     for a, b in zip(*out):
         assert torch.allclose(a, b, atol=1e-5)
+
+
+# ---------------------------------------------------------------- game "clonal" (clonal selection, frozen weights)
+def _clonal_env(**kw):
+    a = dict(max_in=4, max_out=8, slot_pay=0.01, bank_init=0.05, div_bank=0.02)
+    a.update(kw)
+    return _game_env("clonal", **a)
+
+
+def _noop_ops(env):
+    return torch.full((env.B, env.N), 3), torch.zeros(env.B, env.N, dtype=torch.long), torch.zeros(env.B, env.N, 1 + env.K)
+
+
+def test_clonal_masks_and_frozen_weights():
+    from evo_devo_net.scale.env import N_OPS_CLONAL, OP_CONTEST, OP_DIE, OP_DIVIDE, OP_EDIT, OP_NOOP, OP_SET_B, OP_SET_W
+    env, obs = _clonal_env()
+    B, N, K, H = env.B, env.N, env.K, env.S + env.M
+    m = obs["op_mask"]
+    assert m.shape[-1] == N_OPS_CLONAL and m[..., OP_NOOP].all()
+    allowed = [OP_NOOP, OP_DIE, OP_DIVIDE, OP_CONTEST]
+    others = [o for o in range(N_OPS_CLONAL) if o not in allowed]
+    assert not m[..., others].any() and m[..., OP_CONTEST].any() and m[..., OP_DIVIDE].any()
+    assert not m[:, :H, OP_DIE].any() and not m[~env.alive][:, OP_DIE].any()
+    cm = obs["contest_mask"]
+    _, indeg = env.degrees()
+    bidx = torch.arange(B)[:, None, None]
+    assert (indeg[bidx, env.nbr][cm] >= env.cfg.max_in).all() and not (cm & env.E).any()
+    # weights never change by any op (EDIT / SET_W / SET_B are NOOPs here): only DIE removes axons
+    g = torch.Generator().manual_seed(0)
+    for o in (OP_EDIT, OP_SET_W, OP_SET_B, OP_NOOP):
+        W0, b0, E0 = env.W.clone(), env.bias.clone(), env.E.clone()
+        op = torch.full((B, N), o)
+        env.step(op, torch.randint(0, K, (B, N), generator=g), torch.randn(B, N, 1 + K, generator=g))
+        keep = env.E & E0
+        assert torch.equal(env.W[keep], W0[keep]) and torch.equal(env.bias[env.alive], b0[env.alive])
+        assert not (env.E & ~E0).any()                                     # no new axons without DIVIDE / CONTEST
+
+
+def test_clonal_divide_mutation_and_bank_split():
+    from evo_devo_net.scale.env import OP_DIVIDE
+    env, obs = _clonal_env()
+    B, N, K = env.B, env.N, env.K
+    dm = obs["op_mask"][..., OP_DIVIDE]
+    assert (dm <= (env.bank > env.cfg.div_bank)).all()
+    p = int((dm[0].float() * (env.E[0].sum(-1) + 1)).argmax())
+    op, tg, value = _noop_ops(env)
+    op[0, p] = OP_DIVIDE
+    g = torch.Generator().manual_seed(1)
+    value[..., 1:] = env.cfg.w_max * torch.empty(B, N, K).uniform_(-1, 1, generator=g)
+    W0, E0, bank0, alive0 = env.W.clone(), env.E.clone(), env.bank.clone(), env.alive.clone()
+    env._clonal_ops(op, tg, value)
+    c = int((env.alive[0] & ~alive0[0]).nonzero().squeeze(1))
+    assert torch.equal(env.W[0, p], W0[0, p]) and torch.equal(env.E[0, p], E0[0, p])   # parent unchanged
+    assert torch.isclose(env.bank[0, p], bank0[0, p] / 2) and torch.isclose(env.bank[0, c], bank0[0, p] / 2)
+    lim = env.cfg.value_scale * env.cfg.w_max
+    n = 0
+    for k in env.E[0, c].nonzero().squeeze(1).tolist():
+        src = ((env.nbr[0, p] == env.nbr[0, c, k]) & E0[0, p]).nonzero().squeeze(1)[0]
+        want = (W0[0, p, src] + env.cfg.w_delta * value[0, p, 1 + src]).clamp(-lim, lim)
+        assert torch.isclose(env.W[0, c, k], want)
+        n += 1
+    assert n > 0 and env.n_cdiv == 1 and torch.equal(env.alive[1], alive0[1])
+    # no division without the op: a rich agent stays single through the segment's life rule
+    env.bank[env.alive & env.hidden] = 1.0
+    na = int(env.alive.sum())
+    env.step(*_noop_ops(env))
+    assert int(env.alive.sum()) == na
+
+
+def test_clonal_contest_resolution_is_local():
+    from evo_devo_net.scale.env import OP_CONTEST
+    env, obs = _clonal_env()
+    B, N, K = env.B, env.N, env.K
+    cm = obs["contest_mask"]
+    i = int(cm[0].any(-1).float().argmax()); k = int(cm[0, i].float().argmax())
+    j = int(env.nbr[0, i, k])
+    op, tg, value = _noop_ops(env)
+    op[0, i], tg[0, i] = OP_CONTEST, k
+    value[0, i, 1 + k] = 0.5 * env.cfg.w_max
+    E0, W0 = env.E.clone(), env.W.clone()
+    env._clonal_ops(op, tg, value)
+    fc = (0 * N + i) * K + k
+    assert env.pr_ch.tolist() == [fc] and env.E.view(-1)[fc]
+    assert torch.isclose(env.W.view(-1)[fc], torch.tensor(env.cfg.w_delta * 0.5 * env.cfg.w_max))
+    inc = int(env.pr_inc[0])
+    assert env.dst[inc] == j and env.src[inc] != i and E0.view(-1)[inc]   # a random incoming axon of the same target
+    diff = (env.E != E0).view(-1).nonzero().squeeze(1).tolist()
+    assert diff == [fc] and torch.equal(env.W.view(-1)[E0.view(-1)], W0.view(-1)[E0.view(-1)])
+    # resolution: the lower e = w zn loses its axon; nothing else changes
+    for win_ch in (True, False):
+        e2, _ = _clonal_env()
+        e2._clonal_ops(op, tg, value)
+        ch, ic = int(e2.pr_ch[0]), int(e2.pr_inc[0])
+        z = e2.earn_avg_d.reshape(-1)
+        z.zero_()
+        z[ch] = 1.0 if win_ch else -1.0                                    # w_ch > 0: e_ch = +-w_ch
+        z[ic] = 0.0                                                        # e_inc = 0
+        Eb = e2.E.clone()
+        assert e2._clonal_resolve() == 1
+        loser = ic if win_ch else ch
+        assert not e2.E.view(-1)[loser] and e2.E.view(-1)[ic if loser == ch else ch]
+        assert ((e2.E != Eb).view(-1).nonzero().squeeze(1).tolist()) == [loser]
+        assert e2.cl_pr.view(-1)[ch // K] >= 1 and e2.cl_pr.view(-1)[ic // K] >= 1 and e2.pr_ch.numel() == 0
+    # through a full step, the target is back at max_in
+    env.pr_ch = env.pr_inc = torch.zeros(0, dtype=torch.long)
+    env.E, env.W = E0, W0
+    env.step(op, tg, value)
+    _, indeg = env.degrees()
+    assert indeg[0, j] <= env.cfg.max_in and env.n_contest == 2 and env.n_won + env.n_lost == 1
+
+
+def test_clonal_bankruptcy_and_income():
+    from evo_devo_net.scale.env import OP_DIE
+    env, obs = _clonal_env(upkeep=0.001, axon_cost=0.0005, slot_pay=0.02, bank_init=0.05)
+    B, N = env.B, env.N
+    h = env.alive & env.hidden
+    a, d = [int(x) for x in h[0].nonzero().squeeze(1)[:2]]
+    env.bank[0, a] = 1e-4                                                  # broke after one segment
+    op, tg, value = _noop_ops(env)
+    op[0, d] = OP_DIE
+    bank0, L0 = env.bank.clone(), env.cl_L.clone()
+    env.step(op, tg, value)
+    assert not env.alive[0, a] and not env.alive[0, d] and env.n_die == 1
+    s = (env.alive & env.hidden)[0].nonzero().squeeze(1)[0]
+    n_out = env.E[0, s].sum()
+    want = bank0[0, s] + env.seg * (env.cfg.slot_pay * n_out * torch.tanh(env.cl_L[0, s])
+                                    - env.cfg.upkeep - env.cfg.axon_cost * n_out - env.own_cost()[0, s])
+    assert torch.isclose(env.bank[0, s], want, atol=1e-6)
+
+
+def test_clonal_ppo_runs():
+    cfg = _local_cheetah_cfg(game="clonal", init_alive=48, max_in=4, max_out=8, slot_pay=0.01, bank_init=0.05)
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    assert algo.model.op_head.out_features == 17 and algo.model.r == 7
+    hist = algo.train(2)
+    h = hist[-1]
+    assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and h["or_clonal"] > 0 and "contests" in h
+    cfg.model.edit_head = "linear"
+    with pytest.raises(ValueError):
+        ScaleMAPPO(cfg, torch.device("cpu"))

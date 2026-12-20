@@ -80,8 +80,9 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import (OP_APOPTOSE, OP_CAPTURE, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_NOOP, OP_POLICE, OP_SET_B, OP_SET_ROLE,
-                  OP_SET_W, OP_TUNE, OP_TWIN, N_OPS, N_OPS_CONS, N_OPS_EXT, N_OPS_GAMES, N_OPS_TWINS, ROLE_HID, ROLE_IN,
+from .env import (OP_APOPTOSE, OP_CAPTURE, OP_CONTEST, OP_DIE, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_NOOP, OP_POLICE, OP_SET_B,
+                  OP_SET_ROLE, OP_SET_W, OP_TUNE, OP_TWIN, N_OPS, N_OPS_CLONAL, N_OPS_CONS, N_OPS_EXT, N_OPS_GAMES, N_OPS_TWINS,
+                  ROLE_HID, ROLE_IN,
                   ROLE_OUT, GLOB_DIM, ScaleEnv)
 
 FRAME_SKIP = 5
@@ -140,7 +141,7 @@ class CheetahEnv(ScaleEnv):
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 3   # + what the axon earned (all, dopamine), target alive
-        if cfg.game not in ("none", "twins", "castes", "colonies", "junctions"):
+        if cfg.game not in ("none", "twins", "castes", "colonies", "junctions", "clonal"):
             raise ValueError(f"cheetah: unknown game {cfg.game}")
         self.castes, self.colonies = cfg.game == "castes", cfg.game == "colonies"
         self.games2 = self.castes or self.colonies                         # ops SET_ROLE, DIVIDE, POLICE (11..13)
@@ -191,6 +192,21 @@ class CheetahEnv(ScaleEnv):
         self._life_on = cfg.upkeep > 0 or self.twins or cfg.init_alive > 0   # alive / dormant places in use
         # latent edit factors in the candidate vector: [z_obs (tanh), own w / (value_scale w_max), target act mean, corr]
         self.fac_idx = [self.cand_dim - 3, 10, 16, 18]
+        # game "clonal": clonal selection with frozen weights (ops NOOP, DIVIDE, DIE, CONTEST; no weight edits)
+        self.clonal = cfg.game == "clonal"
+        if self.clonal:
+            if cfg.w_delta <= 0:
+                raise ValueError("game clonal: needs w_delta > 0 (mutation / probation weight = w_delta * w_max * clip(f_k . z))")
+            if self.cons or self.osc or cfg.consolidate_choose or cfg.plast_rate > 0:
+                raise ValueError("game clonal: not with consolidate, osc or plasticity (weights are frozen)")
+            if not (cfg.upkeep > 0 or cfg.init_alive > 0):
+                raise ValueError("game clonal: needs dormant places (upkeep > 0 or init_alive > 0)")
+            self._life_on = True
+            self.n_ops = N_OPS_CLONAL
+            self.own_dim += 2                                              # tanh(L / w_ref), contests last segment
+            self.cand_dim += 2                                             # target full, tanh(own e / w_ref)
+            self.fac_idx = [self.cand_dim - 5, 10, 16, 18, self.cand_dim - 2, self.cand_dim - 1]
+            self.extra_agent_keys = ("contest_mask",)
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
         self.glob_dim = GLOB_DIM
         # bodies
@@ -304,6 +320,13 @@ class CheetahEnv(ScaleEnv):
             self.bank = torch.where(self.alive & hid, cfg.bank_init, 0.0)
         if cfg.init_alive > 0:                                             # preallocated slots: the first init_alive live,
             self._kill(hid & (torch.arange(N, device=dev) >= cfg.init_alive)[None])   # the rest are places for births
+        if self.clonal:                                                    # clonal: L, contests in transit, counters
+            self.bank = torch.where(self.alive & hid, cfg.bank_init, 0.0)
+            self.cl_L = torch.zeros(B, N, device=dev)                      # own e (w zn over own axons), slow average
+            self.cl_pr = torch.zeros(B, N, device=dev)                     # contests I was in last segment (either side)
+            self.pr_ch = torch.zeros(0, dtype=torch.long, device=dev)      # flat slots: challenger axons on probation
+            self.pr_inc = torch.zeros(0, dtype=torch.long, device=dev)     # ... and their incumbents
+            self.n_contest = self.n_won = self.n_lost = self.n_cdiv = self.n_die = 0
         # twins game: per agent its sibling (-1: none), role (0 parent, 1 daughter: who is active first), control
         # steps since the pair formed, dopamine summed over its own active steps and their count, verdict reached
         self.tw_sib = torch.full((B, N), -1, dtype=torch.long, device=dev)
@@ -730,6 +753,13 @@ class CheetahEnv(ScaleEnv):
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
+        if self.clonal:                                                    # contests resolved; L and slot income (once per segment)
+            tc0 = clk()
+            n_pr = self._clonal_resolve()
+            self._clonal_income(live)
+            if tm is not None:
+                tm["clonal"] += clk() - tc0
+                self.op_count["clonal"] += 6 * n_pr + 2 * BN + 5 * A + 8 * BN   # compare, cut, count; e = w zn per axon, L, pay
         if osc_on:
             te0 = clk()
             self._osc_pay(z_osc.view(B, N, 3))
@@ -798,6 +828,8 @@ class CheetahEnv(ScaleEnv):
             self.cost = self.cost + cfg.upkeep * (self.alive & self.hidden)
         if self.castes and cfg.explorer_cost > 0:                          # explorers' energy: explorer_cost x a^2 per step
             self.cost = self.cost + cfg.explorer_cost * (self.amp * (self.explorer & self.alive)).pow(2)
+        if self.clonal and cfg.axon_cost > 0:                              # clonal: constant cost per own out axon
+            self.cost = self.cost + cfg.axon_cost * self.E.sum(-1) * (self.alive & self.hidden)
         if self.colonies:                                                  # POLICE / DIVIDE costs, spread over the segment
             self.cost = self.cost + self.game_cost / self.seg
             self.game_cost = torch.zeros_like(self.game_cost)
@@ -815,10 +847,10 @@ class CheetahEnv(ScaleEnv):
                 self.G_max = torch.maximum(self.G_slow, self.G_max - rs * (self.G_max - self.G_slow))
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
         self.phi_own = self.phi_own + self.credit - self.cost
-        if (cfg.upkeep > 0 or self.twins) and rewards:                    # savings (twins: they go to the sibling on apoptosis)
+        if (cfg.upkeep > 0 or self.twins or self.clonal) and rewards:     # savings (twins: they go to the sibling on apoptosis)
             inc = self.credit_dop if cfg.life_currency == "dop" else self.credit
             self.bank = torch.where(self.alive & self.hidden, self.bank + self.seg * (inc - self.cost), 0.0)
-            if cfg.upkeep > 0:
+            if cfg.upkeep > 0 or self.clonal:
                 self._life()
                 if self.junc:
                     self._jfresh()                                         # deaths / births change the junctions
@@ -933,6 +965,8 @@ class CheetahEnv(ScaleEnv):
         if dead.any():
             self.deaths += int(dead.sum())
             self._kill(dead)
+        if self.clonal:                                                    # clonal: division only by the agent's op DIVIDE
+            return
         rich = self.alive & self.hidden & (self.bank > cfg.div_bank)
         if not rich.any():
             return
@@ -1170,6 +1204,190 @@ class CheetahEnv(ScaleEnv):
         if cfg.timing:
             self.tm["apply"] += time.perf_counter() - t0
 
+    # ------------------------------------------------------------------ game "clonal"
+    def _w_ref(self):
+        return max(self.cfg.w_delta * self.cfg.w_max, 1e-12)
+
+    def _contest_mask(self):
+        """(B,N,K): a live hidden agent with room for an out axon may contest its empty, unblocked slot k when the target
+        j = nbr[k] is live, not a sensor, and has all max_in incoming slots full."""
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        if getattr(self, "cl_L", None) is None:
+            return torch.zeros(B, N, K, dtype=torch.bool, device=self.device)
+        outdeg, indeg = self.degrees()
+        bidx = torch.arange(B, device=self.device)[:, None, None]
+        full = (indeg >= cfg.max_in) & self.alive & ~self.is_input[None]
+        m = full[bidx, self.nbr] & ~self.E & self.target_ok & ~self.blocked & ~self.is_self
+        if cfg.timing:
+            self.op_count["clonal"] += 6 * B * N * K + 2 * B * N
+        return m & (self.alive & self.hidden & (outdeg < cfg.max_out))[..., None]
+
+    def _clonal_divide_mask(self):
+        if getattr(self, "cl_L", None) is None:
+            return torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
+        return self.alive & self.hidden & (self.bank > self.cfg.div_bank) & self._free_near().any(-1)
+
+    def _clonal_ops(self, op, target, value):
+        """DIE, DIVIDE, then CONTEST (before the base step, where every other op is masked). value (B,N,1+K):
+        [..., 1:] = w_max * clip(f_k . z), the latent head."""
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        t0 = time.perf_counter()
+        vk = value[..., 1:] if value.dim() == 3 else torch.zeros(B, N, K, device=dev)
+        n_ops = 0
+        # DIE: the agent's own choice; its savings are lost
+        die = (op == OP_DIE) & self.alive & self.hidden
+        if die.any():
+            nd = int(die.sum())
+            self.n_die += nd
+            self.deaths += nd
+            self._kill(die)
+        # DIVIDE: a clone in a free neighbour place, w + w_delta * w_max * clip(f_k . z); parent unchanged; savings split
+        dv = (op == OP_DIVIDE) & self._clonal_divide_mask()
+        cl = self._claim(dv) if dv.any() else None
+        if cl is not None:
+            b, p, c, _ = cl
+            self._clonal_clone(b, p, c, vk)
+            self.n_cdiv += len(c)
+            self.births += len(c)
+        # CONTEST: the challenger's axon enters target j on probation (weight set once from z) against a random incumbent
+        ct = (op == OP_CONTEST) & self._contest_mask().gather(-1, target[..., None]).squeeze(-1)
+        if ct.any():
+            b, i = ct.nonzero(as_tuple=True)
+            k = target[b, i]
+            key = b * N + self.nbr[b, i, k]
+            order = torch.randperm(len(key), generator=self.gen, device=dev)   # one probation slot per target: a random claim wins
+            b, i, k, key = b[order], i[order], k[order], key[order]
+            ar = torch.arange(len(key), device=dev)
+            first = torch.full((B * N,), len(key), device=dev).scatter_reduce(0, key, ar, "amin")
+            win = first[key] == ar
+            b, i, k, key = b[win], i[win], k[win], key[win]
+            n = len(key)
+            tmap = torch.full((B * N,), -1, dtype=torch.long, device=dev)
+            tmap[key] = torch.arange(n, device=dev)
+            live = self.E.reshape(-1).nonzero().squeeze(1)
+            d = self.dst[live]
+            sel = tmap[d] >= 0
+            lv, ci = live[sel], tmap[d[sel]]
+            ok = self.src[lv] != (b * N + i)[ci]                           # incumbents: the target's other incoming axons
+            lv, ci = lv[ok], ci[ok]
+            r = torch.randperm(len(lv), generator=self.gen, device=dev).float()   # uniform pick per target (unique keys)
+            best = torch.full((n,), -1.0, device=dev).scatter_reduce(0, ci, r, "amax")
+            pk = r == best[ci]
+            inc = torch.full((n,), -1, dtype=torch.long, device=dev)
+            inc[ci[pk]] = lv[pk]
+            has = inc >= 0
+            b, i, k, inc = b[has], i[has], k[has], inc[has]
+            fc = (b * N + i) * K + k
+            lim = cfg.value_scale * cfg.w_max
+            self.E_ver += 1
+            self.E, self.W = self.E.clone(), self.W.clone()
+            self.E.view(-1)[fc] = True
+            self.W.view(-1)[fc] = (cfg.w_delta * vk[b, i, k]).clamp(-lim, lim)
+            self.pr_ch, self.pr_inc = fc, inc
+            self.n_contest += len(fc)
+            n_ops += 2 * B * N * K + 4 * len(d) + 6 * len(lv) + 10 * len(order)   # live list; incumbent pick; claims
+        if cfg.timing:
+            self.tm["clonal"] += time.perf_counter() - t0
+            self.op_count["clonal"] += n_ops + 6 * B * N
+
+    def _clonal_clone(self, b, p, c, vk):
+        """Clones c of parents p (env b): out axons = the parent's (to targets the clone can reach) + w_delta * vk (the
+        latent mutation), its bias; in axons copied from senders that list the clone (same weight); caps drop new copies."""
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        lim = cfg.value_scale * cfg.w_max
+        E_before = self.E
+        self.E_ver += 1
+        self.E, self.W = self.E.clone(), self.W.clone()
+        self.alive, self.bank, self.bias = self.alive.clone(), self.bank.clone(), self.bias.clone()
+        Ep, Wp = E_before[b, p], self.W[b, p]
+        Wd = (Wp + cfg.w_delta * vk[b, p] * Ep).clamp(-lim, lim)           # the parent keeps Wp
+        Epo = Ep & ~self.is_self[b, p]
+        match = (self.nbr[b, c][:, :, None] == self.nbr[b, p][:, None, :]) & Epo[:, None, :]   # (n,K,K)
+        has_m = match.any(-1) & self.alive[b[:, None], self.nbr[b, c]] & self.target_ok[b, c] & ~self.is_self[b, c]
+        src_k = match.float().argmax(-1)
+        Ec = has_m & (torch.cumsum(has_m.long(), -1) <= cfg.max_out)
+        self.alive[b, c] = True
+        self.E[b, c], self.W[b, c] = Ec, Wd.gather(-1, src_k) * Ec
+        self.blocked[b, c] = False
+        self.bias[b, c] = self.bias[b, p]
+        self.eta[b, c], self.price[b, c] = self.eta[b, p], self.price[b, p]
+        half = self.bank[b, p] / 2
+        self.bank[b, p], self.bank[b, c] = half, half
+        self.z_obs[b, c] = self.z_obs[b, p].gather(-1, src_k) * Ec
+        self.lq.view(B, N)[b, c] = 0.0
+        self.lp.view(B, N)[b, c] = 0.0
+        self.x[b, c] = 0.0
+        self.cl_L[b, c] = self.cl_L[b, p]
+        self.cl_pr[b, c] = 0.0
+        pmap = torch.full((B * N,), -1, dtype=torch.long, device=dev)
+        pmap[b * N + p] = b * N + c
+        ax = (E_before.reshape(-1) & (pmap[self.dst] >= 0) & (self.src != self.dst)).nonzero().squeeze(1)
+        if ax.numel():
+            jg, cg = self.src[ax], pmap[self.dst[ax]]
+            jb, jl = jg // N, jg % N
+            hit = self.nbr[jb, jl] == (cg % N)[:, None]
+            kk = hit.float().argmax(-1)
+            ok = hit.any(-1) & ~self.blocked[jb, jl, kk] & self.alive[jb, jl]
+            jb, jl, kk, ax = jb[ok], jl[ok], kk[ok], ax[ok]
+            self.E[jb, jl, kk] = True
+            self.W[jb, jl, kk] = self.W.view(-1)[ax]
+        newE = self.E & ~E_before
+        outdeg, indeg = self.degrees()
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        over = (outdeg > cfg.max_out)[..., None] | (indeg > cfg.max_in)[bidx, self.nbr]
+        self.E = self.E & ~(newE & over)
+        self.W = self.W * self.E
+
+    def _clonal_resolve(self):
+        """End of the probation segment (fixed game rule): challenger and incumbent compare e = w zn of this segment
+        (zn: own normalized synapse evidence); the lower e loses its axon (a tie: the challenger). Returns the number of
+        contests. O(contests)."""
+        B, N, K = self.B, self.N, self.K
+        ch, inc = self.pr_ch, self.pr_inc
+        self.cl_pr = torch.zeros(B, N, device=self.device)
+        if ch.numel() == 0:
+            return 0
+        Ef, Wf, zf = self.E.reshape(-1), self.W.reshape(-1), self.earn_avg_d.reshape(-1)
+        e_ch, e_inc = Wf[ch] * zf[ch], Wf[inc] * zf[inc]
+        both = Ef[ch] & Ef[inc]                                            # (an axon may be gone: its owner died)
+        lose_ch, lose_inc = both & (e_ch <= e_inc), both & (e_ch > e_inc)
+        gone = torch.cat([ch[lose_ch], inc[lose_inc]])
+        if gone.numel():
+            self.E_ver += 1
+            self.E, self.W = self.E.clone(), self.W.clone()
+            self.E.view(-1)[gone] = False
+            self.W.view(-1)[gone] = 0.0
+            self.z_obs.view(-1)[gone] = 0.0
+            self.earn_avg_d.reshape(-1)[gone] = 0.0
+        self.cl_pr.view(-1).index_add_(0, torch.cat([ch // K, inc // K]), torch.ones(2 * ch.numel(), device=self.device))
+        self.n_won += int(lose_inc.sum())
+        self.n_lost += int(lose_ch.sum())
+        n = ch.numel()
+        self.pr_ch = self.pr_inc = torch.zeros(0, dtype=torch.long, device=self.device)
+        return n
+
+    def _clonal_income(self, live):
+        """Once per segment, O(axons): own e = mean over own axons of w zn; L = EMA of e (rate earn_rate); income per own
+        out axon per control step = slot_pay tanh(L) (live hidden agents)."""
+        cfg, B, N = self.cfg, self.B, self.N
+        BN, dev = B * N, self.device
+        lv = live[self.E.reshape(-1)[live]]                                # the axons left after the contests
+        own = self.src[lv]
+        es = torch.zeros(BN, device=dev).index_add_(0, own, self.W.reshape(-1)[lv] * self.earn_avg_d.reshape(-1)[lv])
+        cnt = torch.zeros(BN, device=dev).index_add_(0, own, torch.ones(lv.numel(), device=dev))
+        e = (es / cnt.clamp(min=1)).view(B, N)
+        self.cl_L = self.cl_L + cfg.earn_rate * (e - self.cl_L)
+        pay = cfg.slot_pay * cnt.view(B, N) * torch.tanh(self.cl_L) * (self.alive & self.hidden)
+        self.credit = self.credit + pay
+        self.credit_dop = self.credit
+
+    def _clonal_cand(self, bb, ii, j, indeg):
+        """Per candidate of deciders (bb, ii): target full (indeg >= max_in), tanh(own e of that slot / w_ref)."""
+        bj = bb[:, None]
+        full = (indeg[bj, j] >= self.cfg.max_in).float()
+        e = torch.tanh(self.W[bb, ii] * self.earn_avg_d[bb, ii] / self._w_ref())
+        return [full[..., None], e[..., None]]
+
     # ------------------------------------------------------------------ game "castes"
     def _caste_pay(self, e, ex):
         """Explorer pay (fixed game rule), once per segment, O(N). e (B,N): dopamine x own eps trace summed over the
@@ -1324,6 +1542,11 @@ class CheetahEnv(ScaleEnv):
             n_col = (size > 0).sum(1).float()
             return {"colonies": n_col.mean().item(), "col_size": (live.sum(1) / n_col.clamp(min=1)).mean().item(),
                     "col_max": size.amax(1).float().mean().item(), "police": self.n_police, "divides": self.n_divide}
+        if self.clonal and getattr(self, "cl_L", None) is not None:
+            h = self.alive & self.hidden
+            return {"contests": self.n_contest, "c_won": self.n_won, "c_lost": self.n_lost, "c_div": self.n_cdiv,
+                    "c_die": self.n_die, "c_L": (self.cl_L[h].mean().item() if h.any() else 0.0),
+                    "c_live": h.sum().item() / self.B}
         out = {}
         if self.junc and getattr(self, "jopen", None) is not None:
             self._jfresh()
@@ -1650,6 +1873,15 @@ class CheetahEnv(ScaleEnv):
                 op_mask[..., OP_SET_W] &= set_mask.any(-1)
                 op_mask[..., OP_EDIT] &= ~exr
                 op_mask[..., OP_SET_B] &= ~exr
+        if self.clonal:                                                    # frozen weights: NOOP, DIE, DIVIDE, CONTEST only
+            m = torch.zeros(*op_mask.shape[:-1], N_OPS_CLONAL, dtype=torch.bool, device=self.device)
+            m[..., OP_NOOP] = True
+            self._cmask = self._contest_mask()
+            if getattr(self, "cl_L", None) is not None:
+                m[..., OP_DIE] = self.alive & self.hidden
+                m[..., OP_DIVIDE] = self._clonal_divide_mask()
+                m[..., OP_CONTEST] = self._cmask.any(-1)
+            op_mask = m
         return op_mask, set_mask, prune_mask, cut_mask
 
     def _wake(self):
@@ -1663,7 +1895,7 @@ class CheetahEnv(ScaleEnv):
         obs = super().observe()
         bidx = torch.arange(self.B, device=self.device)[:, None, None]
         e = self.earn_avg                                                  # what each own axon earned (slow average), scaled per env
-        sav = torch.tanh(self.bank / self.cfg.div_bank) if self.cfg.upkeep > 0 else torch.zeros_like(self.bank)
+        sav = torch.tanh(self.bank / self.cfg.div_bank) if self.cfg.upkeep > 0 or self.clonal else torch.zeros_like(self.bank)
         obs["own"] = torch.cat([obs["own"], sav[..., None], self.eta[..., None]], -1)
         if self.twins:                                                     # own twin status and own pair pay trace
             in_pair = (self.tw_sib >= 0).float()
@@ -1676,6 +1908,11 @@ class CheetahEnv(ScaleEnv):
             obs["own"] = torch.cat([obs["own"], self._game_obs()], -1)
         if self.junc or self.osc or self.cfg.slow_obs:
             obs["own"] = torch.cat([obs["own"], self._ext_obs()], -1)
+        if self.clonal:                                                    # own L, contests last segment; CONTEST targets
+            L = self.cl_L if getattr(self, "cl_L", None) is not None else torch.zeros_like(self.bank)
+            pr = self.cl_pr if getattr(self, "cl_L", None) is not None else torch.zeros_like(self.bank)
+            obs["own"] = torch.cat([obs["own"], torch.tanh(L / self._w_ref())[..., None], pr[..., None]], -1)
+            obs["contest_mask"] = self._cmask
         if self.junc:                                                      # POLICE targets, JUNCTION targets, own channels
             if self.cfg.lazy_cand:                                         # built for the deciders only (decider_extra)
                 pass
@@ -1693,6 +1930,12 @@ class CheetahEnv(ScaleEnv):
             self._earn_obs = (e, ed)
         else:
             obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], torch.tanh(ed)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
+            if self.clonal:
+                B_, N_ = self.B, self.N
+                bb, ii = (t.reshape(-1) for t in torch.meshgrid(torch.arange(B_, device=self.device),
+                                                                 torch.arange(N_, device=self.device), indexing="ij"))
+                ex = self._clonal_cand(bb, ii, self.nbr[bb, ii], self._obs_cache["indeg"])
+                obs["cand"] = torch.cat([obs["cand"]] + [x.view(B_, N_, self.K, 1) for x in ex], -1)
         if "awake" in obs and self._life_on:
             obs["awake"] = obs["awake"] & self.alive
             self.awake = obs["awake"]
@@ -1710,6 +1953,8 @@ class CheetahEnv(ScaleEnv):
         e, _ = self._earn_obs
         f = torch.stack([torch.tanh(e[bb, ii]), self.W[bb, ii] / (cfg.value_scale * cfg.w_max),
                          self.act_mean[bj, j], corr], -1)
+        if self.clonal:                                                    # + target full, own e of the slot
+            f = torch.cat([f] + self._clonal_cand(bb, ii, j, self._obs_cache["indeg"]), -1)
         if cfg.timing:
             self.tm["cand_obs"] += time.perf_counter() - t0
             n, K, ks = len(bb), self.K, az.shape[-1]
@@ -1719,7 +1964,10 @@ class CheetahEnv(ScaleEnv):
 
     def _cand_extra(self, bb, ii, j):
         e, ed = self._earn_obs
-        return [torch.tanh(e[bb, ii])[..., None], torch.tanh(ed[bb, ii])[..., None], self.alive[bb[:, None], j].float()[..., None]]
+        out = [torch.tanh(e[bb, ii])[..., None], torch.tanh(ed[bb, ii])[..., None], self.alive[bb[:, None], j].float()[..., None]]
+        if self.clonal:
+            out += self._clonal_cand(bb, ii, j, self._obs_cache["indeg"])
+        return out
 
     def step(self, op, target, value):
         ne = self.n_extra
@@ -1733,6 +1981,10 @@ class CheetahEnv(ScaleEnv):
             self._cons_choice = None
         if self.twins:
             self._twin_ops(op, value)
+        if self.clonal:                                                    # frozen weights: any other op is a NOOP
+            ok = (op == OP_NOOP) | (op == OP_DIE) | (op == OP_DIVIDE) | (op == OP_CONTEST)
+            op = torch.where(ok, op, torch.full_like(op, OP_NOOP))
+            self._clonal_ops(op, target, value)
         if self.games2:
             self._game_ops(op, target, value)
         if self.junc and getattr(self, "jopen", None) is not None:
