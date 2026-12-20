@@ -877,3 +877,12 @@ Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
   B --edit-cost 0.01: flat -130..-234. C both: flat -165..-266. Edit cost blocks learning.
 - A config 600 it: s4 +408 at it 60; s0 pinned -595 (stopped at it 60); s2 launched.
 - T1 s0 (no reset) still +234..+418 at it 365.
+
+## Phase 9: researcher-designed policy and games (branch restarted from main 008f1ec)
+- Policy design A, --edit-head latent (5-dim z per decision, dW_k = w_delta*w_max*clip(f_k.z)); audited PASS 0a6a32c.
+  Cost/fwd at N=4096 (ops): hebb 0.25, policy 0.12, ppo 0.10, total ~0.47 (backprop ~2x). Pass-on market code deleted.
+- LAT (4096 HNs, 160 axons, trace reset, alpha 0), 600 it, final / best:
+  s0 -585.5 / +412.8 (gait lost, pinned); s1 -599.9 / +540.4 (gait lost, pinned); s2 -145.3 / -94.8 (never learned);
+  s4 +292.1 / +481.2 (gait held, wm grows to 81). 1/4 holds a gait at the end. FAILED as a reliable learner.
+- Researcher: unbiased random edits diffuse weights (wm grows in every seed); shared-policy updates move all HNs at once.
+- Built and audited (PASS): --game twins (81a6cf7), --consolidate T and --policy-anchor/--target-kl (c3e1101).
