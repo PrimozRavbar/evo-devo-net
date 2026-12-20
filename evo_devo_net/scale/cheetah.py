@@ -529,9 +529,14 @@ class CheetahEnv(ScaleEnv):
         if cfg.local_trace_reset:                                      # fresh, independent evidence each segment
             self.lq = torch.zeros_like(self.lq); self.lp = torch.zeros_like(self.lp)
         zb_acc = torch.zeros(B * N, device=self.device)
-        live = self.E.reshape(-1).nonzero().squeeze(1)                 # the existing axons (W is fixed in a segment):
-        src, dst, wf = src[live], dst[live], wf[live]                  # the forward pass runs over them only
-        z_acc = torch.zeros(live.shape[0], device=self.device)
+        Mw = self._csr_forward(wf)                                     # the existing axons (W is fixed in a segment), CSR by
+        live = self.E.reshape(-1).nonzero().squeeze(1)                 # target: the forward pass runs over them only
+        src, dst, wf = src.index_select(0, live), dst.index_select(0, live), wf.index_select(0, live)
+        crow_s = torch.zeros(B * N + 1, dtype=torch.int64, device=self.device)
+        crow_s[1:] = self.E.reshape(B * N, -1).sum(-1).cumsum(0)       # the same axons by owner (flat order of live): the
+        Ms = torch.sparse_csr_tensor(crow_s.to(torch.int32), dst.to(torch.int32), wf, size=(B * N, B * N),
+                                     check_invariants=False)           # pattern of the sampled synapse statistic
+        P_s, Q_s = [], []                                              # sampled pre / dopamine x post
         noise_post = cfg.local_post == "noise"
         A, BN = live.shape[0], B * N
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
@@ -614,16 +619,15 @@ class CheetahEnv(ScaleEnv):
             t0 = clk() if tm is not None else 0.0
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
             xh = torch.cat([s, x[:, S:]], -1)
-            xin = xh.reshape(-1)[src]
-            pre = torch.zeros(B * N, device=self.device).index_add(0, dst, xin * wf) + bf
-            drive = pre.reshape(B, N).clone()
+            pre = torch.mv(Mw, xh.reshape(-1)) + bf                    # sum over own existing incoming axons
+            drive = pre.view(B, N)                                     # (pre is fresh: no copy)
             if tm is not None:
                 t1 = clk(); tm["fwd"] += t1 - t0
             eps0 = torch.randn(B, N, generator=self.gen, device=self.device)
             if junc_on:                                                    # shared noise: mean of own and partners' raw eps
                 eps0 = self._junc_mix(eps0)
             noise = eps0 * self.noise_scale
-            clean = torch.tanh(drive)
+            clean = torch.tanh(drive) if cfg.motor_noise_out or cfg.eff_noise else None
             u_in = drive
             drive = drive + noise                                          # noisy neurons: motors make the body explore
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
@@ -736,10 +740,10 @@ class CheetahEnv(ScaleEnv):
                 self.x_slow = self.x_slow + cfg.slow_rate * (xf - self.x_slow)
             self.lq = ld * self.lq + post                              # own post signal trace, O(N)
             self.lp = ld * self.lp + xf                   # own output (pre side of own axons), O(N)
-            dflat = dop[:, None].expand(B, N).reshape(-1)
-            zb_acc = zb_acc + dflat * self.lq                          # bias: dopamine x own post trace, O(N)
+            dlq = (dop[:, None] * self.lq.view(B, N)).view(-1)         # dopamine x own post trace, O(N)
+            zb_acc = zb_acc + dlq                                      # (bias statistic)
             if step_i % cfg.local_stride == 0:                         # synapse: dopamine x pre x post, sampled
-                z_acc = z_acc + dflat[dst] * self.lp[src] * self.lq[dst]   # O(axons) once every local_stride steps
+                P_s.append(self.lp); Q_s.append(dlq)                   # (summed over axons once per segment)
             xa_l.append(x), us.append(u), rs.append(r)
             if tm is not None:
                 tm["hebb"] += clk() - t3
@@ -748,8 +752,12 @@ class CheetahEnv(ScaleEnv):
         self.score = r.mean(0)
         self.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)            # mean forward velocity
         self.u_rms = u.pow(2).mean((0, 2)).sqrt()
+        if P_s:                                                        # synapse stat: sum_s dop lq[dst] lp[src], O(axons) per sample
+            z_acc = torch.sparse.sampled_addmm(Ms, torch.stack(P_s, 1), torch.stack(Q_s, 0), beta=0.0).values()
+        else:
+            z_acc = torch.zeros(A, device=self.device)
         t4 = clk()
-        self._local_credit(z_acc, zb_acc, live)
+        self._local_credit(z_acc, zb_acc, live, own=src, cnt=(crow_s[1:] - crow_s[:-1]).float())
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
@@ -875,6 +883,68 @@ class CheetahEnv(ScaleEnv):
             self.op_count["corr"] += 4 * B * N * self.seg + 6 * B * N * ks  # activity mean/std, normalized samples
         self.gW = self.gb = None
 
+    def _csr_forward(self, wf_full):
+        """The segment's weight matrix over the existing axons in CSR form (rows = targets, int32 indices).
+        The structure (existing axons grouped by target) is kept and updated only where the wiring changed (removed
+        axons dropped, new ones appended to their target's row); the values are gathered once per segment (W is fixed
+        within a segment)."""
+        BN, dev = self.B * self.N, self.device
+        Ef = self.E.reshape(-1)
+        c = getattr(self, "_csr_cache", None)
+        if c is None or c["wk"][0] is not self.dst or c["wk"][3].shape != Ef.shape:
+            cf = Ef.nonzero().squeeze(1)                                   # full build: sort the existing axons by target
+            _, order = torch.sort(self.dst.index_select(0, cf), stable=True)
+            cf = cf.index_select(0, order)
+            cnt = torch.bincount(self.dst.index_select(0, cf), minlength=BN)
+            c = {"wk": self.wiring_key(), "cf": cf, "cnt": cnt}
+            self._csr_cache = c
+        elif not self.same_wiring(c["wk"]):                                # wiring changed: update in place
+            ch = (c["wk"][3] ^ Ef).nonzero().squeeze(1)
+            new = Ef.index_select(0, ch)
+            added, removed = ch[new], ch[~new]
+            cf, cnt = c["cf"], c["cnt"]
+            if removed.numel():
+                cf = cf[Ef.index_select(0, cf)]
+                cnt = cnt - torch.bincount(self.dst.index_select(0, removed), minlength=BN)
+            if added.numel():
+                ak, order = torch.sort(self.dst.index_select(0, added), stable=True)
+                added = added.index_select(0, order)
+                end = torch.cumsum(cnt, 0)                                 # end of each target's row (after removals)
+                pos = end.index_select(0, ak) + torch.arange(ak.numel(), device=dev)
+                is_new = torch.zeros(cf.numel() + ak.numel(), dtype=torch.bool, device=dev)
+                is_new[pos] = True
+                cf2 = torch.empty(is_new.numel(), dtype=cf.dtype, device=dev)
+                cf2[pos] = added
+                cf2[~is_new] = cf
+                cf = cf2
+                cnt = cnt + torch.bincount(ak, minlength=BN)
+            c.update(wk=self.wiring_key(), cf=cf, cnt=cnt)
+            c.pop("crow", None)
+        if "crow" not in c:
+            crow = torch.zeros(BN + 1, dtype=torch.int64, device=dev)
+            crow[1:] = torch.cumsum(c["cnt"], 0)
+            c["crow"], c["col"] = crow.to(torch.int32), (c["cf"] // self.K).to(torch.int32)   # source = flat index // K
+        return torch.sparse_csr_tensor(c["crow"], c["col"], wf_full.index_select(0, c["cf"]), size=(BN, BN),
+                                       check_invariants=False)
+
+    def _out_price(self, p):
+        """Sum of the targets' posted prices over each agent's existing axons: only the priced targets' incoming axons
+        (from the CSR by target, when it matches the current wiring), else the dense pass."""
+        c = getattr(self, "_csr_cache", None)
+        if c is None or not self.same_wiring(c["wk"]):
+            return super()._out_price(p)
+        BN, dev = self.B * self.N, self.device
+        pf = p.reshape(-1)
+        t = pf.nonzero().squeeze(1)
+        out = torch.zeros(BN, device=dev)
+        if t.numel():
+            crow = c["crow"].long()
+            lo, n = crow[t], crow[t + 1] - crow[t]
+            off = torch.arange(int(n.sum()), device=dev) - torch.repeat_interleave(torch.cumsum(n, 0) - n, n)
+            idx = torch.repeat_interleave(lo, n) + off
+            out.index_add_(0, c["cf"][idx] // self.K, torch.repeat_interleave(pf[t], n))
+        return out.view(self.B, self.N)
+
     def _local_init_check(self):
         """Per-neuron traces and the agents' edit accumulators for the strictly local game."""
         B, N, dev = self.B, self.N, self.device
@@ -885,7 +955,7 @@ class CheetahEnv(ScaleEnv):
             self.z_obs = torch.zeros(B, N, self.K, device=dev)
             self.zb_obs = torch.zeros(B, N, device=dev)
 
-    def _local_credit(self, z, zb_acc, live):
+    def _local_credit(self, z, zb_acc, live, own=None, cnt=None):
         """Strictly local game. Each neuron's statistics this segment: per own axon, dopamine x its own
         output (pre) x the target's post signal; for its bias, dopamine x its own post trace.
         Its own reward: the edits it made before this segment, scored by this fresh, independent evidence
@@ -893,11 +963,13 @@ class CheetahEnv(ScaleEnv):
         dopamine: nothing is passed between neurons. Works on the existing axons only (z, live: (A,))."""
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
         BN, dev = B * N, self.device
-        own = self.src[live]                                               # owner neuron of each existing axon
+        if own is None:
+            own = self.src.index_select(0, live)                           # owner neuron of each existing axon
         ss = torch.zeros(BN, device=dev).index_add(0, own, z * z)
-        cnt = torch.zeros(BN, device=dev).index_add(0, own, torch.ones_like(z))
+        if cnt is None:                                                    # (own axon counts)
+            cnt = torch.zeros(BN, device=dev).index_add(0, own, torch.ones_like(z))
         rms = (ss / cnt.clamp(min=1)).sqrt()
-        zn = z / (rms[own] + 1e-12)                                       # scaled by the neuron's own axons only
+        zn = z / (rms.index_select(0, own) + 1e-12)                        # scaled by the neuron's own axons only
         zb = zb_acc.reshape(B, N)
         self.zb_sq = self.zb_sq + cfg.earn_rate * (zb.pow(2) - self.zb_sq)
         zbn = zb / (self.zb_sq.sqrt() + 1e-12)                            # scaled by its own running size
@@ -906,7 +978,7 @@ class CheetahEnv(ScaleEnv):
         scale = cfg.w_delta * cfg.w_max if cfg.w_delta > 0 else 1.0
         cr = torch.zeros(BN, device=dev)
         if dW is not None:
-            cr = cr.index_add(0, own, dW.reshape(-1)[live] * zn) / scale
+            cr = cr.index_add(0, own, dW.reshape(-1).index_select(0, live) * zn) / scale
         cr = cr.view(B, N)
         if db is not None:
             cr = cr + db * zbn / scale
@@ -917,12 +989,12 @@ class CheetahEnv(ScaleEnv):
         self._dW_acc = torch.zeros_like(self.W)
         self._db_acc = torch.zeros_like(self.bias)
         zo = self.z_obs.view(-1)
-        a = zo[live]                                                       # diagnostic only (logged): is z consistent?
+        a = zo.index_select(0, live)                                       # diagnostic only (logged): is z consistent?
         self.zcorr = ((a - a.mean()) * (zn - zn.mean())).mean().item() / (a.std().item() * zn.std().item() + 1e-12)
-        zo[live] = a + cfg.earn_rate * (zn - a)                            # what each agent observes of its own synapses
+        zo.index_copy_(0, live, a + cfg.earn_rate * (zn - a))              # what each agent observes of its own synapses
         self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
         znf = torch.zeros(B * N * K, device=dev)
-        znf[live] = zn
+        znf.index_copy_(0, live, zn)
         self.earn_avg, self.earn_avg_d = self.z_obs, znf.view(B, N, K)    # (observation slots; read for deciders only)
         self.own_avg_d = self.zb_obs
 
@@ -1819,56 +1891,68 @@ class CheetahEnv(ScaleEnv):
                 out.append(torch.stack([dv, torch.tanh(self.G_slow - self.G_max)[:, None].expand(B, N)], -1))
         return torch.cat(out, -1)
 
-    def masks(self):
-        op_mask, set_mask, prune_mask, cut_mask = super().masks()
+    def masks(self, rows=None):
+        """Action masks; rows = (bb, ii): for those agents only (agent-level game masks are O(N), computed for all and
+        read at the rows; per-slot masks are built for the rows only)."""
+        op_mask, set_mask, prune_mask, cut_mask = super().masks(rows)
+        if rows is None:
+            R = lambda t: t                                                # noqa: E731
+            E_ = self.E
+        else:
+            bb, ii = rows
+            R = lambda t: t[bb, ii]                                        # noqa: E731
+            E_ = self.E[bb, ii]
         if self.cfg.struct_only:                                           # agents decide wiring; plasticity sets weights
-            set_mask = set_mask & ~self.E                                  # SET_W only makes new axons
+            set_mask = set_mask & ~E_                                      # SET_W only makes new axons
             op_mask = op_mask.clone()
             op_mask[..., OP_SET_W] &= set_mask.any(-1)
             op_mask[..., OP_SET_B] = False
         if getattr(self, "alive", None) is not None and self._life_on:
-            bidx = torch.arange(self.B, device=self.device)[:, None, None]
-            set_mask = set_mask & self.alive[bidx, self.nbr] & self.alive[..., None]
-            op_mask = op_mask & self.alive[..., None]
+            if rows is None:
+                bidx = torch.arange(self.B, device=self.device)[:, None, None]
+                set_mask = set_mask & self.alive[bidx, self.nbr] & self.alive[..., None]
+            else:
+                set_mask = set_mask & self.alive[bb[:, None], self.nbr[bb, ii]] & self.alive[bb, ii][..., None]
+            op_mask = op_mask & R(self.alive)[..., None]
             op_mask[..., OP_SET_W] &= set_mask.any(-1)
             op_mask[..., OP_NOOP] = True
         if self.twins:                                                     # TWIN, APOPTOSE (at the verdict only)
             ap = (self.tw_sib >= 0) & self.tw_verdict & self.alive if getattr(self, "tw_sib", None) is not None \
-                else torch.zeros_like(op_mask[..., 0])
-            op_mask = torch.cat([op_mask, self._twin_mask()[..., None], ap[..., None]], -1)
+                else torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
+            op_mask = torch.cat([op_mask, R(self._twin_mask())[..., None], R(ap)[..., None]], -1)
         if self.cons:                                                      # CAPTURE: only with own tagged axons
             if not self.twins:
                 op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :2])], -1)
             cap = self._cons_obs()[..., 0] > 0
             if self._life_on and getattr(self, "alive", None) is not None:
                 cap = cap & self.alive
-            op_mask = torch.cat([op_mask, cap[..., None]], -1)
+            op_mask = torch.cat([op_mask, R(cap)[..., None]], -1)
         if self.games2 or self.junc or self.osc:                           # SET_ROLE, DIVIDE, POLICE
             pad = OP_SET_ROLE - op_mask.shape[-1]
             if pad > 0:
-                op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :1]).expand(-1, -1, pad)], -1)
-            zero = torch.zeros_like(op_mask[..., 0])
+                op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :1]).expand(*op_mask.shape[:-1], pad)], -1)
+            zero = torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
             role = self._role_mask() if self.castes else zero
             div = self._divide_mask() if self.colonies else zero
             pol = self._police_mask().any(-1) if self.colonies and getattr(self, "colony", None) is not None else zero
             if self.junc and getattr(self, "jopen", None) is not None:      # junctions: POLICE closes a neighbour's channel
                 self._jfresh()
                 pol = (self._jheld_in.view(self.B, self.N) > 0) & self.alive
-            op_mask = torch.cat([op_mask, role[..., None], div[..., None], pol[..., None]], -1)
+            op_mask = torch.cat([op_mask, R(role)[..., None], R(div)[..., None], R(pol)[..., None]], -1)
             if self.junc or self.osc:                                      # JUNCTION, TUNE
                 jm = zero                                                  # JUNCTION: room for a partner or a channel to close
                 if self.junc and getattr(self, "jopen", None) is not None:   # (O(N); a decider's target mask may still be empty)
                     jm = self.alive & self.hidden & ((self._jdeg.view(self.B, self.N) < self.cfg.junction_max)
                                                      | (self._jheld_out.view(self.B, self.N) > 0))
-                op_mask = torch.cat([op_mask, jm[..., None], self._tune_mask()[..., None]], -1)
+                op_mask = torch.cat([op_mask, R(jm)[..., None], R(self._tune_mask())[..., None]], -1)
             if self.osc and self.cfg.osc_frozen:                           # CONTROL: frozen network, no weight / bias edits
                 op_mask = op_mask.clone()
                 op_mask[..., OP_SET_W] = False
                 op_mask[..., OP_SET_B] = False
                 op_mask[..., OP_EDIT] = False
             if self.castes and getattr(self, "explorer", None) is not None:   # explorers do not tune weights or bias:
-                exr = self.explorer                                        # SET_W only makes new axons
-                set_mask = set_mask & ~(exr[..., None] & self.E)
+                exr = R(self.explorer)                                     # SET_W only makes new axons
+                set_mask = set_mask & ~(exr[..., None] & E_)
                 op_mask = op_mask.clone()
                 op_mask[..., OP_SET_W] &= set_mask.any(-1)
                 op_mask[..., OP_EDIT] &= ~exr
@@ -1878,11 +1962,14 @@ class CheetahEnv(ScaleEnv):
             m[..., OP_NOOP] = True
             self._cmask = self._contest_mask()
             if getattr(self, "cl_L", None) is not None:
-                m[..., OP_DIE] = self.alive & self.hidden
-                m[..., OP_DIVIDE] = self._clonal_divide_mask()
-                m[..., OP_CONTEST] = self._cmask.any(-1)
+                m[..., OP_DIE] = R(self.alive & self.hidden)
+                m[..., OP_DIVIDE] = R(self._clonal_divide_mask())
+                m[..., OP_CONTEST] = R(self._cmask.any(-1))
             op_mask = m
         return op_mask, set_mask, prune_mask, cut_mask
+
+    def _deciders(self, awake):
+        return awake & self.alive if self._life_on else awake
 
     def _wake(self):
         """Event-driven decisions; a twin at its verdict is woken (a local event) so it can choose APOPTOSE."""
@@ -1919,11 +2006,11 @@ class CheetahEnv(ScaleEnv):
             elif getattr(self, "jopen", None) is not None:
                 obs["police_mask"], obs["junc_mask"], obs["junc_open"] = self._junc_police_mask(), self._junc_mask(), self.jopen
             else:
-                z = torch.zeros_like(obs["cut_mask"])
+                z = torch.zeros(self.B, self.N, self.K, dtype=torch.bool, device=self.device)
                 obs["police_mask"], obs["junc_mask"], obs["junc_open"] = z, z, z
         if self.colonies:
             obs["police_mask"] = self._police_mask() if getattr(self, "colony", None) is not None \
-                else torch.zeros_like(obs["cut_mask"])
+                else torch.zeros(self.B, self.N, self.K, dtype=torch.bool, device=self.device)
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
         ed = self.earn_avg_d
         if self.cfg.lazy_cand:                                             # cand_obs() adds these for the deciders

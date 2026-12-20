@@ -228,11 +228,23 @@ class ScaleEnv:
         self.cdist = self.cdxy.norm(dim=-1)
         self.is_self = nbr == torch.arange(N, device=dev)[None, :, None]
         self.target_ok = ~self.is_input[nbr]                               # sensors are clamped
-        # slot[b, j, i] = the slot of j's axon to i (-1: i is not a candidate of j)
-        slot = torch.full((B, N, N), -1, dtype=torch.int16, device=dev)
-        slot.scatter_(2, nbr, torch.arange(self.K, dtype=torch.int16, device=dev).expand(B, N, -1).contiguous())
-        # for receiver i and its candidate k (sender j = nbr[i,k]): j's slot that points to i
-        self.in_slot = slot[bidx, nbr, torch.arange(N, device=dev)[None, :, None]].long()   # (B,N,K)
+        # for receiver i and its candidate k (sender j = nbr[i,k]): j's slot that points to i (-1: i is not a candidate
+        # of j; i listed twice: the last such slot). Each sender's candidates sorted, then a binary search in sender j's
+        # row per (i, k): O(B N K log K) time, O(B N K) int32 memory (no (B, N, N) table).
+        K = self.K
+        sv, sk = torch.sort(nbr.to(torch.int32), dim=-1, stable=True)      # ties keep slot order: the last is the largest k
+        svf, skf = sv.reshape(-1), sk.reshape(-1)
+        base = ((torch.arange(B, dtype=torch.int32, device=dev)[:, None, None] * N + nbr.to(torch.int32)) * K).reshape(-1)
+        tgt = torch.arange(N, dtype=torch.int32, device=dev)[None, :, None].expand(B, N, K).reshape(-1)
+        lo, hi = torch.zeros_like(base), torch.full_like(base, K)
+        for _ in range(math.ceil(math.log2(K + 1))):                       # upper bound of i in sender j's sorted row
+            mid = (lo + hi) >> 1
+            right = (svf.index_select(0, base + mid.clamp(max=K - 1)) <= tgt) & (mid < hi)
+            lo, hi = torch.where(right, mid + 1, lo), torch.where(right, hi, mid)
+        p = base + (lo - 1).clamp(min=0)
+        hit = (lo > 0) & (svf.index_select(0, p) == tgt)
+        self.in_slot = torch.where(hit, skf.index_select(0, p).to(torch.int32), -1).view(B, N, K)   # (B,N,K) int32
+        del sv, sk, svf, skf, base, tgt, lo, hi, mid, right, p, hit
         self.in_valid = self.in_slot >= 0
         self.in_flat = ((bidx * N + nbr) * self.K + self.in_slot.clamp(min=0)).reshape(-1)  # index into E
 
@@ -447,14 +459,17 @@ class ScaleEnv:
     def own_cost(self):
         """(B,N) what each agent pays (+) or receives (-) for axons: length cost and axon fees."""
         cfg = self.cfg
-        cost = cfg.wire_cost * ((self.W * self.E).abs() * self.cdist).sum(-1)
+        if cfg.wire_cost != 0:
+            cost = cfg.wire_cost * ((self.W * self.E).abs() * self.cdist).sum(-1)
+        else:                                                              # (the same zeros, without the dense pass)
+            cost = torch.zeros(self.B, self.N, device=self.device)
         if cfg.bias_cost > 0:                                              # energy: a tonic drive costs too
             cost = cost + cfg.bias_cost * self.bias.abs() * ~self.is_input[None]
         if cfg.fee_mode == "price":
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             _, indeg = self.degrees()
             p = self.price * self.price_cap
-            cost = cost + (self.E * p[bidx, self.nbr]).sum(-1) - p * indeg
+            cost = cost + self._out_price(p) - p * indeg
         elif cfg.axon_fee:
             outdeg, indeg = self.degrees()
             cost = cost + cfg.axon_fee * outdeg
@@ -463,6 +478,11 @@ class ScaleEnv:
             elif cfg.fee_mode != "sink":
                 raise ValueError(cfg.fee_mode)
         return cost
+
+    def _out_price(self, p):
+        """(B,N): the sum of the posted prices p of each agent's targets over its existing axons."""
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
+        return (self.E * p[bidx, self.nbr]).sum(-1)
 
     def learn(self, W, bias):
         """Lifetime learning: Adam ascent on the food score, on existing axons and non-sensor biases only.
@@ -581,29 +601,65 @@ class ScaleEnv:
 
     # -------------------------------------------------------------- dynamics
     def degrees(self):
+        """(outdeg (B,N) long, indeg (B,N) float). Cached until the wiring changes (checked against a copy of E)."""
+        c = getattr(self, "_deg_cache", None)
+        if c is not None and self.same_wiring(c[0]):
+            return c[1], c[2]
         outdeg = self.E.sum(-1)
         indeg = torch.zeros(self.B * self.N, device=self.device).index_add(
             0, self.dst, self.E.reshape(-1).float()).reshape(self.B, self.N)
+        self._deg_cache = (self.wiring_key(), outdeg, indeg)
         return outdeg, indeg
 
-    def masks(self):
+    def wiring_key(self):
+        """A key for caches of the wiring: (candidates, the E tensor, its in-place version, a copy of E)."""
+        return (self.dst, self.E, self.E._version, self.E.reshape(-1).clone())
+
+    def same_wiring(self, key):
+        """True if E (and the candidates) are unchanged since key was taken: the same tensor at the same in-place version,
+        or equal contents."""
+        dst, E, ver, Ec = key
+        if dst is not self.dst:
+            return False
+        if E is self.E and E._version == ver:
+            return True
+        return Ec.shape == self.E.reshape(-1).shape and torch.equal(Ec, self.E.reshape(-1))
+
+    def masks(self, rows=None):
+        """Action masks. rows = (bb, ii): only for those agents ((n, ...) instead of (B, N, ...))."""
         cfg = self.cfg
         outdeg, indeg = self.degrees()
-        bidx = torch.arange(self.B, device=self.device)[:, None, None]
-        room = (outdeg < cfg.max_out)[..., None] & (indeg[bidx, self.nbr] < cfg.max_in)
-        set_mask = self.target_ok & (self.E | room) & ~self.blocked
-        prune_mask = self.E
-        cut_mask = self.incoming() & cfg.allow_cut
-        op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
-                               prune_mask.any(-1) & cfg.allow_prune, torch.ones_like(outdeg, dtype=torch.bool),
+        if rows is None:
+            bidx = torch.arange(self.B, device=self.device)[:, None, None]
+            room = (outdeg < cfg.max_out)[..., None] & (indeg[bidx, self.nbr] < cfg.max_in)
+            set_mask = self.target_ok & (self.E | room) & ~self.blocked
+            prune_mask = self.E
+            cut_mask = self.incoming() & cfg.allow_cut
+            notin = (~self.is_input)[None].expand(self.B, -1)
+            ones = torch.ones_like(outdeg, dtype=torch.bool)
+        else:
+            bb, ii = rows
+            nb = self.nbr[bb, ii]
+            E_r = self.E[bb, ii]
+            room = (outdeg[bb, ii] < cfg.max_out)[..., None] & (indeg[bb[:, None], nb] < cfg.max_in)
+            set_mask = self.target_ok[bb, ii] & (E_r | room) & ~self.blocked[bb, ii]
+            prune_mask = E_r
+            cut_mask = self.incoming(rows) & cfg.allow_cut
+            notin = ~self.is_input[ii]
+            ones = torch.ones_like(ii, dtype=torch.bool)
+        op_mask = torch.stack([set_mask.any(-1), notin,
+                               prune_mask.any(-1) & cfg.allow_prune, ones,
                                cut_mask.any(-1),
-                               (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price"),
-                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed),
+                               notin & (cfg.fee_mode == "price"),
+                               notin & (cfg.plast_rate > 0) & (not cfg.plast_fixed),
                                prune_mask.any(-1) & cfg.edit_all], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
-    def incoming(self):
-        """(B,N,K): candidate k of agent i has an axon to i."""
+    def incoming(self, rows=None):
+        """(B,N,K): candidate k of agent i has an axon to i (rows = (bb, ii): (n,K) for those agents only)."""
+        if rows is not None:
+            bb, ii = rows
+            return self.E.reshape(-1)[self.in_flat.view(self.B, self.N, self.K)[bb, ii]] & self.in_valid[bb, ii]
         return self.E.reshape(-1)[self.in_flat].reshape(self.E.shape) & self.in_valid
 
     def step(self, op, target, value):
@@ -615,42 +671,61 @@ class ScaleEnv:
         W_before, b_before = self.W, self.bias
         if value.dim() == 3:
             value, vk = value[..., 0], value[..., 1:]
-        _, set_mask, _, cut_mask = self.masks()
-        E_old = self.E
+        E_old, W_old = self.E, self.W
         self._cost_before, self._actors_before = self.cost, self.actor_idx
-        tk = target[..., None]
-        ok_set = (op == OP_SET_W) & set_mask.gather(-1, tk).squeeze(-1)
-        ok_pr = (op == OP_PRUNE) & self.E.gather(-1, tk).squeeze(-1)
-        hit = torch.zeros_like(self.E).scatter_(-1, tk, True)
+        # the decisions touch the deciders' own rows only (and, for cuts, the cut senders' slots)
+        edit_on = vk is not None and cfg.edit_all
+        act = (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT)
+        if edit_on:
+            act = act | (op == OP_EDIT)
+        bb, ii = act.nonzero(as_tuple=True)
+        _, set_r, _, cut_r = self.masks(rows=(bb, ii))
+        op_r, tk = op[bb, ii], target[bb, ii][:, None]
+        E_r0 = E_old[bb, ii]
+        ok_set = (op_r == OP_SET_W) & set_r.gather(-1, tk).squeeze(-1)
+        ok_pr = (op_r == OP_PRUNE) & E_r0.gather(-1, tk).squeeze(-1)
+        hit = torch.zeros_like(E_r0).scatter_(-1, tk, True)
         setw = hit & ok_set[..., None]
         prune = hit & ok_pr[..., None]
+        W_r = W_old[bb, ii]
         if cfg.w_delta > 0:                                                # edits nudge: w += w_delta * value
             lim = cfg.value_scale * cfg.w_max
-            W = torch.where(setw, (self.W + cfg.w_delta * value[..., None]).clamp(-lim, lim), self.W)
+            W_r = torch.where(setw, (W_r + cfg.w_delta * value[bb, ii][..., None]).clamp(-lim, lim), W_r)
         else:
-            W = torch.where(setw, cfg.value_scale * value[..., None], self.W)
-        if vk is not None and cfg.edit_all:                                # OP_EDIT: every own axon, its own value
-            ed = (op == OP_EDIT)[..., None] & self.E
+            W_r = torch.where(setw, cfg.value_scale * value[bb, ii][..., None], W_r)
+        if edit_on:                                                        # OP_EDIT: every own axon, its own value
+            ed = (op_r == OP_EDIT)[..., None] & E_r0
             lim = cfg.value_scale * cfg.w_max
-            W = torch.where(ed, (W + cfg.w_delta * vk).clamp(-lim, lim), W)
-        E = (self.E | setw) & ~prune
+            W_r = torch.where(ed, (W_r + cfg.w_delta * vk[bb, ii]).clamp(-lim, lim), W_r)
+        E_r = (E_r0 | setw) & ~prune
         # simultaneous new axons may exceed a target's max_in: drop the new ones to that target
-        indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())
-        over = (indeg > cfg.max_in)[self.dst].reshape(E.shape)
-        E = E & ~(over & ~E_old)
+        _, indeg0 = self.degrees()                                         # (of E_old) + the deciders' changes
+        d_r = self.dst.view(E_old.shape)[bb, ii]
+        indeg = indeg0.reshape(-1).index_add(0, d_r.reshape(-1), (E_r.float() - E_r0.float()).reshape(-1))
+        over = (indeg > cfg.max_in)[d_r]
+        E_r = E_r & ~(over & ~E_r0)
+        E, W = E_old.clone(), W_old.clone()
+        E[bb, ii], W[bb, ii] = E_r, W_r
         # cuts: receiver i drops the axon from its candidate k and blocks that sender's slot
-        cut = (op == OP_CUT) & cut_mask.gather(-1, tk).squeeze(-1)
+        cut = (op_r == OP_CUT) & cut_r.gather(-1, tk).squeeze(-1)
         if cut.any():
-            idx = self.in_flat.reshape(E.shape).gather(-1, tk).squeeze(-1)[cut]      # flat sender slots
-            E = E.reshape(-1).clone()
-            E[idx] = False
-            E = E.reshape(self.E.shape)
+            idx = self.in_flat.view(E_old.shape)[bb, ii].gather(-1, tk).squeeze(-1)[cut]   # flat sender slots
+            E.view(-1)[idx] = False
             bl = self.blocked.reshape(-1).clone()
             bl[idx] = True
             self.blocked = bl.reshape(self.E.shape)
-        if bool((ok_set & ~E_old.gather(-1, tk).squeeze(-1)).any() | ok_pr.any() | cut.any()):   # O(N): wiring changed
+        if bool((ok_set & ~E_r0.gather(-1, tk).squeeze(-1)).any() | ok_pr.any() | cut.any()):   # wiring changed
             self.E_ver = getattr(self, "E_ver", 0) + 1
+        deg_new = None
+        if not cut.any():                                                  # degrees of the new wiring: the deciders' changes
+            outdeg0 = self.degrees()[0]
+            outdeg = outdeg0.clone()
+            outdeg[bb, ii] = E_r.sum(-1)
+            deg_new = (outdeg, indeg0.reshape(-1).index_add(0, d_r.reshape(-1), (E_r.float() - E_r0.float()).reshape(-1))
+                       .view(indeg0.shape))
         self.E, self.W = E, W * E
+        if deg_new is not None:
+            self._deg_cache = (self.wiring_key(), *deg_new)
         setb = (op == OP_SET_B) & ~self.is_input[None]
         if cfg.w_delta > 0:
             lim = cfg.value_scale * cfg.w_max
@@ -764,19 +839,19 @@ class ScaleEnv:
     def _wake(self) -> torch.Tensor:
         """(B,N) which agents act now (event-driven decisions; local triggers, plus dopamine and chance)."""
         cfg, B, N, dev = self.cfg, self.B, self.N, self.device
-        _, indeg = self.degrees()
+        outdeg, indeg = self.degrees()
         st = getattr(self, "_ev", None)
         if st is None or self.t == 0 and self.age == 0:                    # a new net: everyone starts awake
             self._ev = {"c_mean": self.credit.clone(), "c_var": torch.full_like(self.credit, 1e-6),
                         "g_mean": self.G.clone(), "g_var": torch.full_like(self.G, 1e-6),
-                        "indeg": indeg.clone(), "blocked": self.blocked.sum(-1), "outdeg": self.E.sum(-1)}
+                        "indeg": indeg.clone(), "blocked": self.blocked.sum(-1), "outdeg": outdeg.clone()}
             return torch.ones(B, N, dtype=torch.bool, device=dev)
         r = cfg.wake_rate
         z = (self.credit - st["c_mean"]) / (st["c_var"].sqrt() + 1e-6)
         zg = (self.G - st["g_mean"]) / (st["g_var"].sqrt() + 1e-6)
         wake = z.abs() > cfg.wake_z                                        # income surprise
         wake |= indeg != st["indeg"]                                       # an incoming axon came or went
-        wake |= self.E.sum(-1) < st["outdeg"]                              # lost an own axon (cut by its target)
+        wake |= outdeg < st["outdeg"]                                      # lost an own axon (cut by its target)
         dop = (zg.abs() > cfg.wake_z)[:, None]
         rnd = torch.rand(B, N, generator=self.trial_gen, device=dev)
         wake |= dop & (rnd < cfg.wake_dop)                                 # dopamine surprise
@@ -784,15 +859,31 @@ class ScaleEnv:
         dc, dg = self.credit - st["c_mean"], self.G - st["g_mean"]
         st["c_mean"], st["c_var"] = st["c_mean"] + r * dc, (1 - r) * (st["c_var"] + r * dc * dc)
         st["g_mean"], st["g_var"] = st["g_mean"] + r * dg, (1 - r) * (st["g_var"] + r * dg * dg)
-        st["indeg"], st["outdeg"] = indeg.clone(), self.E.sum(-1)
+        st["indeg"], st["outdeg"] = indeg.clone(), outdeg.clone()
         return wake
+
+    def _deciders(self, awake):
+        """Hook: the agents that decide now among the awake (cheetah: the alive)."""
+        return awake
 
     def observe(self) -> dict:
         cfg, B, N, K = self.cfg, self.B, self.N, self.K
-        op_mask, set_mask, prune_mask, cut_mask = self.masks()
-        self._pick_actors()
-        awake = None
-        if self.actor_idx is not None:                                     # only the actors may edit
+        rows = None
+        if getattr(self, "rows_obs", False) and cfg.lazy_cand and cfg.wake_bg > 0 and cfg.actors_per_step <= 0:
+            # (set by the sampled rollout, which reads the deciders only): masks for the deciders' rows only
+            self._pick_actors()
+            awake = self._deciders(self._wake())
+            rows = awake.nonzero(as_tuple=True)
+            op_mask, set_mask, prune_mask, cut_mask = self.masks(rows=rows)
+            op_mask = op_mask.clone()
+            op_mask[..., OP_NOOP] = True
+        else:
+            op_mask, set_mask, prune_mask, cut_mask = self.masks()
+            self._pick_actors()
+            awake = None
+        if rows is not None:
+            pass
+        elif self.actor_idx is not None:                                   # only the actors may edit
             act = torch.zeros(B, N, dtype=torch.bool, device=self.device)
             act[torch.arange(B, device=self.device)[:, None], self.actor_idx] = True
             op_mask = op_mask & act[..., None]
@@ -824,6 +915,8 @@ class ScaleEnv:
                                 torch.full_like(self.G, 1000 * cfg.axon_fee + 1e4 * self.price_cap), self.alpha], -1)
             out = {"own": own, "glob": glob, "pooled": torch.cat([own.mean(1), own.amax(1)], -1),
                    "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}
+            if rows is not None:                                           # these four are (n, ...) for the deciders
+                out["dec_rows"], out["row_keys"] = rows, ("op_mask", "set_mask", "prune_mask", "cut_mask")
             if awake is not None:
                 out["awake"] = awake
                 self.awake = awake
