@@ -239,6 +239,13 @@ class ScaleMAPPO:
         discounted, until its next decision), so asleep agents (forced NOOP) cost no training compute."""
         env, dev, p = self.env, self.device, self.cfg.ppo
         B, N, T, M = env.B, env.N, env.T, p.ppo_sample
+        env.rows_obs = True                                                # observe() builds masks for the deciders only
+        try:
+            return self._rollout_sampled(env, dev, p, B, N, T, M)
+        finally:
+            env.rows_obs = False
+
+    def _rollout_sampled(self, env, dev, p, B, N, T, M):
         if self.cfg.ppo.learn_alpha:
             z, env.alpha = self.alpha.sample(B, dev)
         else:
@@ -259,7 +266,10 @@ class ScaleMAPPO:
                 t0 = time.perf_counter()
                 bi, ai = awake.nonzero(as_tuple=True)
                 n = bi.shape[0]
-                sub = {k: obs[k][bi, ai] for k in self.agent_keys if k != "cand" and k in obs}
+                rk = obs.get("row_keys", ())                               # (masks built for the deciders' rows only)
+                if rk:
+                    assert obs["dec_rows"][0].shape == bi.shape
+                sub = {k: (obs[k] if k in rk else obs[k][bi, ai]) for k in self.agent_keys if k != "cand" and k in obs}
                 if hasattr(env, "decider_extra"):                          # lazy per-candidate masks of the deciders (junctions)
                     sub.update(env.decider_extra(bi, ai))
                 if self.model.latent and env.cfg.lazy_cand:                # the latent head reads 4 factors per slot only
