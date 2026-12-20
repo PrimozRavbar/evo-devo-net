@@ -174,22 +174,33 @@ class CheetahEnv(ScaleEnv):
         self.extra_agent_keys = ("police_mask",) if self.colonies else ()  # colonies: founder, colony nbrs, foreign inputs
         # game "junctions", oscillator HNs, slow observations, agent-chosen tag length (all off by default)
         self.junc = cfg.game == "junctions"
-        if cfg.neuron not in ("tanh", "osc"):
+        if cfg.neuron not in ("tanh", "osc", "spike"):
             raise ValueError(f"cheetah: unknown neuron {cfg.neuron}")
         self.osc = cfg.neuron == "osc" and cfg.osc_frac > 0
         if self.osc and (cfg.local_post != "noise" or cfg.eff_noise or self.castes):
             raise ValueError("neuron osc: needs local_post noise (post = phase noise), no eff_noise, no castes")
+        self.spike = cfg.neuron == "spike"                                 # metabolic stochastic-spiking HNs (spike.py)
+        if self.spike and (cfg.local_post != "noise" or cfg.eff_noise or cfg.motor_noise_out or cfg.game != "none" or self.cons
+                           or cfg.plast_rate > 0 or cfg.slow_obs):
+            raise ValueError("neuron spike: needs local_post noise (post = s - p); not with eff_noise, motor_noise_out, games, "
+                             "consolidate, plasticity or slow_obs (yet)")
         if cfg.consolidate_choose and not self.cons:
             raise ValueError("consolidate_choose: needs consolidate > 0")
         self.cons_lens = (2, 8, 32) if cfg.consolidate_choose else ()
         self.n_extra = (3 if self.osc else 0) + (1 if self.cons_lens else 0)   # TUNE steps, tag choice (after the latent u)
-        if self.junc or self.osc:
+        self.tune_cats = ()
+        if self.spike:                                                     # TUNE: 3 Gaussian steps + burst, refractory choices
+            self.n_extra += 5
+            self.tune_cats = (3, 3)
+        if self.junc or self.osc or self.spike:
             self.n_ops = N_OPS_EXT                                         # ops JUNCTION (14), TUNE (15)
             if self.junc:
                 self.own_dim += 2                                          # junction degree, pay change from pooling
                 self.extra_agent_keys = ("police_mask", "junc_mask", "junc_open")
             if self.osc:
                 self.own_dim += 7                                          # is osc, nu, R, kappa, sin th, cos th, tune pay EMA
+            if self.spike:
+                self.own_dim += 9                                          # theta, log tau, log T, b, r, rate, s - p trace, burst in, tune pay
         if cfg.slow_obs:
             self.own_dim += 2                                              # own output - slow mean, tonic dopamine
         if self.osc:                                                       # which places are oscillators (fixed, hidden only)
@@ -259,7 +270,12 @@ class CheetahEnv(ScaleEnv):
         ns = torch.zeros(self.N, device=device)
         ns[self.out_slice] = cfg.motor_noise
         ns[S + M:] = 0.0 if self.castes else cfg.hidden_noise              # castes: hidden noise only from explorers
+        if self.spike:                                                     # spiking HNs: no injected hidden noise (eps = s - p)
+            ns[S + M:] = 0.0
         self.noise_scale = ns                                              # each neuron's own noise
+        if self.spike:
+            from .spike import SpikeNet
+            self._spk = SpikeNet(self)
         self.reset_timing()
 
     # ------------------------------------------------------------------ bodies
@@ -473,6 +489,8 @@ class CheetahEnv(ScaleEnv):
             self.z_sq = torch.full((B, N, 3), 1e-8, device=dev)            # running size of own evidence (z_nu, z_R, z_kappa)
             self.tune_acc = torch.zeros(B, N, 3, device=dev)               # own TUNE steps (in units of the step size) to score
             self.tune_ema = torch.zeros(B, N, device=dev)                  # own TUNE pay, slow average (observed)
+        if self.spike:                                                     # per-HN parameters and membrane state
+            self._spk.init_state(self.gen)
         if cfg.slow_obs:
             self.x_slow = torch.zeros(B * N, device=dev)                   # own output, slow mean
             self.G_slow = None                                             # per env: slow G and its decayed running max
@@ -624,9 +642,12 @@ class CheetahEnv(ScaleEnv):
         P_s, Q_s = [], []                                              # sampled pre / dopamine x post
         noise_post = cfg.local_post == "noise"
         A, BN = live.shape[0], B * N
+        spk_on = self.spike
+        if spk_on:                                                     # spiking HNs: event-driven forward over the out-rows
+            self._spk.begin_segment(self, crow_s, dst, wf, bf, self.alive, cfg.local_trace_reset)
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
             ops = self.op_count
-            ops["fwd"] += self.seg * (2 * A + 3 * BN)                  # gather x w, scatter-add, bias, tanh
+            ops["fwd_rate" if spk_on else "fwd"] += self.seg * (2 * A + 3 * BN)   # gather x w, scatter-add, bias, tanh
             ops["hebb"] += self.seg * ((6 if noise_post else 9) * BN + 2 * BN) \
                 + len(range(0, self.seg, cfg.local_stride)) * 4 * A    # noise, traces, bias stat; sampled synapse stat
         tw_on = self.twins and bool((self.tw_sib >= 0).any())             # twins: turn-taking and pair pay sums, O(N)/step
@@ -703,6 +724,25 @@ class CheetahEnv(ScaleEnv):
         for step_i in range(self.seg):
             t0 = clk() if tm is not None else 0.0
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
+            if spk_on:                                                     # spiking HNs (spike.py): fused kernels
+                x = self._spk.forward(s)
+                u = x[:, self.out_slice]
+                if tm is not None:
+                    t2 = clk(); tm["fwd"] += t2 - t0
+                r = self._act(u)
+                if self.r_base is None:
+                    self.r_base = r.clone()
+                self._s_next = self._obs()
+                dop = self._dopamine(s, r)
+                if tm is not None:
+                    t3 = clk(); tm["body_dop"] += t3 - t2
+                dlq = self._spk.traces(dop, cfg.local_trace_decay or cfg.trace_decay, self.lq, self.lp, zb_acc)
+                if step_i % cfg.local_stride == 0:
+                    P_s.append(self.lp.clone()); Q_s.append(dlq.clone())
+                xa_l.append(x), us.append(u), rs.append(r)
+                if tm is not None:
+                    tm["hebb"] += clk() - t3
+                continue
             xh = torch.cat([s, x[:, S:]], -1)
             pre = torch.mv(Mw, xh.reshape(-1)) + bf                    # sum over own existing incoming axons
             drive = pre.view(B, N)                                     # (pre is fresh: no copy)
@@ -776,18 +816,7 @@ class CheetahEnv(ScaleEnv):
             if self.r_base is None:
                 self.r_base = r.clone()
             self._s_next = self._obs()                                     # the body state after the action
-            if cfg.dop_baseline == "td":                                   # dopamine = TD error of a value predicted from the
-                one = torch.ones(B, 1, device=self.device)                 # body state (delta rule; part of the global signal)
-                phi, phi2 = torch.cat([s, one], -1), torch.cat([self._s_next, one], -1)
-                dop = r + cfg.td_gamma * (self.v_pred * phi2).sum(-1) - (self.v_pred * phi).sum(-1)
-                self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
-            elif cfg.dop_baseline == "lms":                                  # dopamine = reward prediction error: the reward
-                phi = torch.cat([s, torch.ones(B, 1, device=self.device)], -1)   # predicted from the body state before
-                dop = r - (self.v_pred * phi).sum(-1)                      # the action (delta rule; part of the global signal)
-                self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
-            else:
-                dop = r - self.r_base                                      # dopamine (global)
-                self.r_base = self.r_base + cfg.base_rate * dop
+            dop = self._dopamine(s, r)
             if self.clonal and cfg.trophic > 0:                            # clonal trophic budget: segment dopamine (O(B))
                 self._cl_dsum = self._cl_dsum + dop
             if tw_on:                                                      # each twin sums the dopamine of its own active steps
@@ -869,6 +898,16 @@ class CheetahEnv(ScaleEnv):
             tr_up = self._tr_pay(live)
             if tm is not None:
                 tm["clonal"] += clk() - tc0
+        if spk_on:                                                         # spiking HNs: rate, burst input, TUNE pay
+            te0 = clk()
+            pay = self._spk.end_segment(self, live, src, wf, self.earn_avg_d.reshape(-1).index_select(0, live), self.seg)
+            self.credit = self.credit + pay
+            self.credit_dop = self.credit
+            if tm is not None:
+                tm["ext"] += clk() - te0
+                ns_, na_ = self._spk.n_spk_seg, self._spk.n_add_seg
+                ops["fwd"] += 2 * na_ + self.seg * (12 * B * (N - S) + 6 * B * S)   # scatter w x, neuron update, sensors
+                ops["ext"] += self.seg * 22 * B * (N - S - M) + 8 * A + 40 * BN     # TUNE eligibility + traces; burst in, pay
         if osc_on:
             te0 = clk()
             self._osc_pay(z_osc.view(B, N, 3))
@@ -992,6 +1031,23 @@ class CheetahEnv(ScaleEnv):
             tm["corr"] += clk() - t5
             self.op_count["corr"] += 4 * B * N * self.seg + 6 * B * N * ks  # activity mean/std, normalized samples
         self.gW = self.gb = None
+
+    def _dopamine(self, s, r):
+        """The global dopamine of a control step (s: body state before the action, r: reward; self._s_next: after)."""
+        cfg, B = self.cfg, self.B
+        if cfg.dop_baseline == "td":                                       # dopamine = TD error of a value predicted from the
+            one = torch.ones(B, 1, device=self.device)                     # body state (delta rule; part of the global signal)
+            phi, phi2 = torch.cat([s, one], -1), torch.cat([self._s_next, one], -1)
+            dop = r + cfg.td_gamma * (self.v_pred * phi2).sum(-1) - (self.v_pred * phi).sum(-1)
+            self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
+        elif cfg.dop_baseline == "lms":                                      # dopamine = reward prediction error: the reward
+            phi = torch.cat([s, torch.ones(B, 1, device=self.device)], -1)   # predicted from the body state before
+            dop = r - (self.v_pred * phi).sum(-1)                          # the action (delta rule; part of the global signal)
+            self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
+        else:
+            dop = r - self.r_base                                          # dopamine (global)
+            self.r_base = self.r_base + cfg.base_rate * dop
+        return dop
 
     def _csr_forward(self, wf_full):
         """The segment's weight matrix over the existing axons in CSR form (rows = targets, int32 indices).
@@ -1137,6 +1193,8 @@ class CheetahEnv(ScaleEnv):
             self._jfilter()
         if self.osc and getattr(self, "tune_acc", None) is not None:
             self.tune_acc = torch.where(dead[..., None], 0.0, self.tune_acc)
+        if self.spike and getattr(self._spk, "tune_acc", None) is not None:
+            self._spk.kill(dead)
 
     def _life(self):
         """Death when broke; division when rich. A rich agent divides into a dormant place next to it:
@@ -1220,6 +1278,8 @@ class CheetahEnv(ScaleEnv):
             self.q_th.view(B, N)[b, c] = 0.0
             self.q_r.view(B, N)[b, c] = 0.0
             self.tune_acc[b, c] = 0.0
+        if self.spike and getattr(self._spk, "tune_acc", None) is not None:   # a newborn spiking HN starts fresh
+            self._spk.reset_places(b, c)
 
     def _free_near(self, rows=None):
         """(B,N,K): candidate k of agent i is a dormant hidden place among its neighbours (slot 0 is self).
@@ -2116,6 +2176,8 @@ class CheetahEnv(ScaleEnv):
             out.update({"osc_n": o.sum().item() / self.B, "osc_nu": self.nu[o].mean().item() if o.any() else 0.0,
                         "osc_R": self.R[o].mean().item() if o.any() else 0.0,
                         "osc_kappa": self.kappa[o].mean().item() if o.any() else 0.0, "tunes": getattr(self, "n_tune", 0)})
+        if self.spike and getattr(self._spk, "theta", None) is not None:
+            out.update(self._spk.stats(self.alive))
         if self.cfg.slow_obs and getattr(self, "G_slow", None) is not None:
             out["tonic"] = (self.G_slow - self.G_max).mean().item()
         if self.cons_lens and getattr(self, "n_len", None) is not None:
@@ -2331,6 +2393,9 @@ class CheetahEnv(ScaleEnv):
         self.credit_dop = self.credit
 
     def _tune_mask(self):
+        if self.spike:
+            return self._spk.tune_mask(self.alive) if getattr(self, "alive", None) is not None else \
+                self._spk.hid[None].expand(self.B, -1)
         if not self.osc or self.cfg.osc_frozen:
             return torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
         m = self.is_osc[None].expand(self.B, -1)
@@ -2368,6 +2433,11 @@ class CheetahEnv(ScaleEnv):
                 o = self.is_osc[None].float().expand(B, N)
                 out.append(torch.stack([o, o * (self.nu - 0.5) / 3.5, o * self.R, o * self.kappa / 2, o * torch.sin(self.th),
                                         o * torch.cos(self.th), torch.tanh(gs * N / 16 * self.tune_ema)], -1))
+        if self.spike:
+            if getattr(self._spk, "theta", None) is None:
+                out.append(torch.zeros(B, N, 9, device=dev))
+            else:
+                out.append(self._spk.obs(self.alive, gs, N))
         if cfg.slow_obs:
             if getattr(self, "x_slow", None) is None or self.G_slow is None:
                 out.append(torch.zeros(B, N, 2, device=dev))
@@ -2412,7 +2482,7 @@ class CheetahEnv(ScaleEnv):
             if self._life_on and getattr(self, "alive", None) is not None:
                 cap = cap & self.alive
             op_mask = torch.cat([op_mask, R(cap)[..., None]], -1)
-        if self.games2 or self.junc or self.osc:                           # SET_ROLE, DIVIDE, POLICE
+        if self.games2 or self.junc or self.osc or self.spike:             # SET_ROLE, DIVIDE, POLICE
             pad = OP_SET_ROLE - op_mask.shape[-1]
             if pad > 0:
                 op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :1]).expand(*op_mask.shape[:-1], pad)], -1)
@@ -2424,7 +2494,7 @@ class CheetahEnv(ScaleEnv):
                 self._jfresh()
                 pol = (self._jheld_in.view(self.B, self.N) > 0) & self.alive
             op_mask = torch.cat([op_mask, R(role)[..., None], R(div)[..., None], R(pol)[..., None]], -1)
-            if self.junc or self.osc:                                      # JUNCTION, TUNE
+            if self.junc or self.osc or self.spike:                        # JUNCTION, TUNE
                 jm = zero                                                  # JUNCTION: room for a partner or a channel to close
                 if self.junc and getattr(self, "jopen", None) is not None:   # (O(N); a decider's target mask may still be empty)
                     jm = self.alive & self.hidden & ((self._jdeg.view(self.B, self.N) < self.cfg.junction_max)
@@ -2506,7 +2576,7 @@ class CheetahEnv(ScaleEnv):
             obs["own"] = torch.cat([obs["own"], self._cons_obs()], -1)
         if self.games2:
             obs["own"] = torch.cat([obs["own"], self._game_obs()], -1)
-        if self.junc or self.osc or self.cfg.slow_obs:
+        if self.junc or self.osc or self.cfg.slow_obs or self.spike:
             obs["own"] = torch.cat([obs["own"], self._ext_obs()], -1)
         if self.tgame:                                                     # own bank, income, trend, age, target stock
             obs["own"] = torch.cat([obs["own"], self._tr_own()], -1)
@@ -2593,6 +2663,8 @@ class CheetahEnv(ScaleEnv):
             ext, value = value[..., -ne:], value[..., :-ne]
             if self.osc:
                 self._tune_ops(op, ext[..., :3])
+            if self.spike:                                                 # TUNE: steps, burst, refractory (own parameters)
+                self._spk.tune(op, ext[..., :5], (op == OP_TUNE) & self._tune_mask())
             if self.cons_lens:
                 self._cons_choice = ext[..., -1].round().long().clamp(0, len(self.cons_lens) - 1)
         elif self.cons_lens:

@@ -16,7 +16,7 @@ NEG = -1e9
 
 class LocalActorCritic(nn.Module):
     def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None, n_ops: int = N_OPS,
-                 junc: bool = False, n_tune: int = 0, cons_choices: int = 0, clonal: bool = False):
+                 junc: bool = False, n_tune: int = 0, cons_choices: int = 0, clonal: bool = False, tune_cats=()):
         super().__init__()
         self.clonal = clonal                                               # game clonal: DIVIDE / CONTEST use the latent z
         self.n_ops = n_ops                                                 # 10 with the twins game (TWIN, APOPTOSE)
@@ -69,10 +69,11 @@ class LocalActorCritic(nn.Module):
                 self.role_head.weight.zero_()
                 self.role_head.bias.zero_()
         # extra heads (created last, only when used: older designs are unchanged). Latent head only.
-        if (junc or n_tune or cons_choices) and not self.latent:
+        if (junc or n_tune or cons_choices or tune_cats) and not self.latent:
             raise ValueError("junctions / osc TUNE / consolidate-choose: need --edit-head latent")
         self.junc, self.n_tune, self.cons_choices = junc, n_tune, cons_choices
-        self.n_extra = n_tune + (1 if cons_choices else 0)                 # u = [u0, a_1..a_K, z, tune (n_tune), tag choice]
+        self.tune_cats = tuple(tune_cats)                                  # spiking HNs: TUNE's categorical parts (burst, refractory)
+        self.n_extra = n_tune + len(self.tune_cats) + (1 if cons_choices else 0)   # u = [u0, a_1..a_K, z, tune, tune cats, tag]
         if junc:                                                           # JUNCTION target scores [f_k, 1, open_k] . q_j
             self.junc_head = nn.Linear(E, self.r + 1)
             with torch.no_grad():
@@ -86,6 +87,11 @@ class LocalActorCritic(nn.Module):
             self.cons_head = nn.Linear(E, cons_choices)
             with torch.no_grad():
                 self.cons_head.weight.zero_(); self.cons_head.bias.zero_()
+        if self.tune_cats:                                                 # created last: other designs are unchanged
+            self.tune_cat_heads = nn.ModuleList([nn.Linear(E, n) for n in self.tune_cats])
+            with torch.no_grad():
+                for hd in self.tune_cat_heads:
+                    hd.weight.zero_(); hd.bias.zero_()
 
     def _actor(self, obs):
         h = self.trunk(obs["own"])                                         # (...,E)
@@ -240,6 +246,8 @@ class LocalActorCritic(nn.Module):
             ls = self.tune_log_std.clamp(*self.z_log_std_range)
             out.append((Normal(torch.tanh(self.tune_head(h)), ls.exp().expand(*h.shape[:-1], self.n_tune)),
                         (op == OP_TUNE).float(), self.n_tune))
+        for hd in getattr(self, "tune_cat_heads", ()):                     # spiking HNs: burst, refractory (with TUNE)
+            out.append((Categorical(logits=hd(h)), (op == OP_TUNE).float(), 1))
         if self.cons_choices:
             out.append((Categorical(logits=self.cons_head(h)),
                         ((op == OP_SET_W) | (op == OP_EDIT) | (op == OP_TWIN)).float(), 1))

@@ -161,7 +161,10 @@ def parse() -> ScaleConfig:
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
     ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
-    ap.add_argument("--neuron", choices=["tanh", "osc"], default=e.neuron, help="osc: a fraction --osc-frac of hidden places are oscillators")
+    ap.add_argument("--neuron", choices=["tanh", "osc", "spike"], default=e.neuron,
+                    help="osc: a fraction --osc-frac of hidden places are oscillators; spike: stochastic spiking HNs (spike.py)")
+    ap.add_argument("--spike-sensor-gain", type=float, default=e.spike_sensor_gain, help="spike: sensor p = sigmoid(gain obs)")
+    ap.add_argument("--spike-motor-tau", type=float, default=e.spike_motor_tau, help="spike: motor current filter (steps)")
     ap.add_argument("--osc-frac", type=float, default=e.osc_frac)
     ap.add_argument("--osc-raw-trace", action="store_true", help="osc: axon post signal = raw phase noise")
     ap.add_argument("--osc-frozen", action="store_true", help="CONTROL: frozen random oscillators (no TUNE / EDIT / SET_W / SET_B)")
@@ -187,6 +190,7 @@ def parse() -> ScaleConfig:
     e.junction_g, e.junction_cost, e.junction_max = a.junction_g, a.junction_cost, a.junction_max
     e.neuron, e.osc_frac, e.osc_raw_trace, e.osc_frozen = a.neuron, a.osc_frac, a.osc_raw_trace, a.osc_frozen
     e.osc_a, e.osc_r_noise = a.osc_a, a.osc_r_noise
+    e.spike_sensor_gain, e.spike_motor_tau = a.spike_sensor_gain, a.spike_motor_tau
     e.slow_obs, e.slow_rate, e.consolidate_choose = a.slow_obs, a.slow_rate, a.consolidate_choose
     p.policy_anchor, p.anchor_tau, p.target_kl = a.policy_anchor, a.anchor_tau, a.target_kl
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
@@ -310,7 +314,7 @@ def main():
                     "config": cfg.to_dict(), "iter": it},
                    os.path.join(cfg.out_dir, name))
 
-    ext_on = cfg.env.game == "junctions" or cfg.env.neuron == "osc" or cfg.env.slow_obs or cfg.env.consolidate_choose
+    ext_on = cfg.env.game == "junctions" or cfg.env.neuron in ("osc", "spike") or cfg.env.slow_obs or cfg.env.consolidate_choose
 
     def cb(rec):
         nonlocal writer, best
@@ -366,6 +370,12 @@ def main():
             if cfg.env.neuron == "osc":
                 print(f"  {'CONTROL frozen ' if cfg.env.osc_frozen else ''}osc: n/env {rec.get('osc_n', 0):.1f}  nu {rec.get('osc_nu', 0):.3f}"
                       f"  R {rec.get('osc_R', 0):.3f}  kappa {rec.get('osc_kappa', 0):.3f}  tunes {rec.get('tunes', 0)}", flush=True)
+            if cfg.env.neuron == "spike":
+                print(f"  spike: rho {rec.get('spk_rho', 0):.4f}  theta {rec.get('spk_theta', 0):.3f}  tau {rec.get('spk_tau', 0):.2f}"
+                      f"  T {rec.get('spk_T', 0):.3f}  b {rec.get('spk_b', 0):.2f}  r {rec.get('spk_r', 0):.2f}  tunes {rec.get('spk_tunes', 0)}"
+                      + (f"  ops fwd/rate_fwd {rec['or_fwd_rate']:.4f}  learn/rate_fwd {rec['or_learn_rate']:.4f}"
+                         f"  learn/spk_fwd {rec['or_learn_spk']:.4f}  (rate fwd {rec['fl_fwd_rate']:.2e} flop)" if "or_fwd_rate" in rec else ""),
+                      flush=True)
             if cfg.env.slow_obs:
                 print(f"  slow: tonic dopamine {rec.get('tonic', 0):+.4f}", flush=True)
             if cfg.env.consolidate_choose:
