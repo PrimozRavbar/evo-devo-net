@@ -59,3 +59,10 @@ linear >= 30% worse on one direction. Else use B, then Ant 8 directions.
   (bank shared to live neighbours), --trophic T (each live target hands out fixed T(1+dop) per step, split among its
   input axons by relu(w zn); auditor must rule: one-hop fixed budget, no chaining), --growth-cone 1 (one probation
   axon above max_out), O(deciders) contest mask. Test: 30 it smoke, then 150-it screen. Build after speedup merge.
+
+## Status 2026-12-20 (afternoon)
+- Audit: CSC world (7b3b803) PASS; csc_ars/csc_ppo PASS as CONTROL. Clonal redesign (2b45e70) mechanism PASS (trophic one-hop), cost FAIL at N=256 smoke (clonal 1.22x fwd, hebb 3.33x). Re-measuring at N=4096 / local-stride 25.
+- SC_ENT (entropy 0.02), 150 it, final/best: s0 -159.2/-77.5, s1 -224.9/-142.7. Did not reach +250: FAILED screen.
+- SC_TWIN killed by container restart at it 105/95 (best +462.2/+455.4, logs scratchpad a/killed2). Reached +250 -> full run FULL_TWIN s0,1,2,4 x 600 launched 13:22.
+- SC_COL killed at it 65/70 (best +435.1/-153.4). Reached +250 on s0 -> FULL_COL queued after FULL_TWIN.
+- CSC CONTROL gate at 1M steps: no learner solves switching (ret_f15/b15 -1000..-3000 for ARS-A, PPO-A, PPO-B, PPO-GRU-B s0). Inconclusive at this budget.
