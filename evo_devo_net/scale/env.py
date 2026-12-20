@@ -200,6 +200,7 @@ class ScaleEnv:
             Ef[order] = (e > 0) & ((rank - first[d]) <= cfg.max_in)
             self.E = Ef.reshape(E.shape)
             self.W = cfg.init_w * torch.randn(B, N, self.K, generator=g, device=dev) * self.E
+        self.E_ver = getattr(self, "E_ver", 0) + 1                         # wiring version (caches keyed on it)
         self.bias = torch.zeros(B, N, device=dev)
         self.blocked = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)  # cut by the target
         self.price = torch.zeros(B, N, device=dev)                         # posted price, as a fraction of the cap (starts free)
@@ -644,6 +645,8 @@ class ScaleEnv:
             bl = self.blocked.reshape(-1).clone()
             bl[idx] = True
             self.blocked = bl.reshape(self.E.shape)
+        if bool((ok_set & ~E_old.gather(-1, tk).squeeze(-1)).any() | ok_pr.any() | cut.any()):   # O(N): wiring changed
+            self.E_ver = getattr(self, "E_ver", 0) + 1
         self.E, self.W = E, W * E
         setb = (op == OP_SET_B) & ~self.is_input[None]
         if cfg.w_delta > 0:

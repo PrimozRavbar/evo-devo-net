@@ -252,7 +252,9 @@ class ScaleMAPPO:
                 t0 = time.perf_counter()
                 bi, ai = awake.nonzero(as_tuple=True)
                 n = bi.shape[0]
-                sub = {k: obs[k][bi, ai] for k in self.agent_keys if k != "cand"}
+                sub = {k: obs[k][bi, ai] for k in self.agent_keys if k != "cand" and k in obs}
+                if hasattr(env, "decider_extra"):                          # lazy per-candidate masks of the deciders (junctions)
+                    sub.update(env.decider_extra(bi, ai))
                 if self.model.latent and env.cfg.lazy_cand:                # the latent head reads 4 factors per slot only
                     sub["cand"] = env.fac_obs(bi, ai)
                 else:

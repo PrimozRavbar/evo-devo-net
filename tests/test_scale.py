@@ -790,7 +790,8 @@ def test_junctions_toggle_edges_mix_share_pool_police_upkeep():
     jm = obs["junc_mask"]
     assert jm.any() and not jm[:, :H].any() and not (jm & ~env.near_slots).any() and not (jm & env.is_self).any()
     assert not (jm & ~env.hidden[env.nbr]).any() and not (jm & ~env.in_valid).any()
-    assert (obs["op_mask"][..., OP_JUNCTION] == jm.any(-1)).all()
+    assert not (jm.any(-1) & ~obs["op_mask"][..., OP_JUNCTION]).any()       # op allowed wherever a target is
+    fl = lambda b, a, k: torch.tensor([(b * N + a) * K + k])
     # i opens a channel to j (one-sided): a junction i-j exists, i pays upkeep, j may POLICE it
     i = int((jm[0].any(-1).float() * torch.arange(N)).argmax()); k = int(jm[0, i].float().argmax()); j = int(env.nbr[0, i, k])
     op = torch.full((B, N), OP_NOOP); op[0, i] = OP_JUNCTION
@@ -802,7 +803,7 @@ def test_junctions_toggle_edges_mix_share_pool_police_upkeep():
     kj = int(env.in_slot[0, i, k])                                         # j's slot of i
     assert obs["police_mask"][0, j].sum() == 1 and obs["police_mask"][0, j, int((env.nbr[0, j] == i).float().argmax())]
     # j also opens toward i: still one junction (counted once)
-    env.jopen[0, j, kj] = True; env._junc_edges()
+    env._jset(fl(0, j, kj), True); env._junc_edges()
     assert env._jn == 1 and env._jdeg[i] == 1
     # one-hop rules: mixing, shared noise, pooled pay = mean over own and DIRECT partners only
     v = torch.randn(B, N)
@@ -813,11 +814,11 @@ def test_junctions_toggle_edges_mix_share_pool_police_upkeep():
     # chain i-j-l: l's value never reaches i in one mix
     l = next(int(x) for x in env.nbr[0, j] if int(x) not in (i, j) and env.hidden[int(x)] and env.alive[0, int(x)])
     sl = int((env.nbr[0, j] == l).float().argmax())
-    env.jopen[0, j, sl] = True; env._junc_edges()
+    env._jset(fl(0, j, sl), True); env._junc_edges()
     m = env._junc_mix(v)
     assert torch.isclose(m[0, i], (v[0, i] + v[0, j]) / 2) and torch.isclose(m[0, j], (v[0, i] + v[0, j] + v[0, l]) / 3)
     # the segment: credit is pooled once; activity is mixed in the forward pass
-    env.jopen[0, j, sl] = False; env._junc_edges()
+    env._jset(fl(0, j, sl), False); env._junc_edges()
     obs, *_ = env.step(*_noop(env))
     assert env._jn == 1 and torch.isclose(env.j_gain[0, i] + env.j_gain[0, j], torch.tensor(0.0), atol=1e-6)
     assert torch.isclose(env.credit[0, i], env.credit[0, j])
@@ -825,13 +826,13 @@ def test_junctions_toggle_edges_mix_share_pool_police_upkeep():
     pk = int((env.nbr[0, j] == i).float().argmax())
     op = torch.full((B, N), OP_NOOP); op[0, j] = OP_POLICE
     tg = torch.zeros_like(op); tg[0, j] = pk
-    env._junc_ops(op, tg)
+    env._junc_ops(op, tg); env._jfresh()
     assert not env.jopen[0, i, k] and env.jblock[0, i, k] and env.n_police == 1 and env._jn == 1
     assert torch.isclose(env.game_cost[0, j], torch.tensor(0.02)) and not env._junc_mask()[0, i, k]
     # JUNCTION toggles j's own channel closed: no junction
     op = torch.full((B, N), OP_NOOP); op[0, j] = OP_JUNCTION
     tg = torch.zeros_like(op); tg[0, j] = kj
-    env._junc_ops(op, tg)
+    env._junc_ops(op, tg); env._jfresh()
     assert env._jn == 0 and env.n_jclose == 1
 
 
@@ -841,7 +842,7 @@ def test_junctions_cap_and_forward_mixing():
     B, N, K = env.B, env.N, env.K
     op = torch.full((B, N), OP_JUNCTION)                                   # everyone tries to open: the cap holds
     tg = (obs["junc_mask"].float() * torch.rand(B, N, K)).argmax(-1)
-    env._junc_ops(op, tg)
+    env._junc_ops(op, tg); env._jfresh()
     assert env._jdeg.max() <= 1 and env._jn > 0
     # forward: with g = 0.5 two coupled hidden HNs move halfway toward each other's activity each step
     a, b_ = env._jA[0], env._jB[0]
@@ -984,3 +985,78 @@ def test_consolidate_choose_tag_lengths():
         assert (env.W[b, i] != w0)[e0].all()                                   # still provisional (T = 2 would have expired)
     env.step(*_noop(env))
     assert torch.allclose(env.W[b, i], w0)                                     # expired after 8 segments
+
+
+def test_junction_decider_rows_match_dense_masks():
+    from evo_devo_net.scale.env import OP_JUNCTION
+    env, obs = _game_env("junctions", junction_max=2)
+    B, N, K = env.B, env.N, env.K
+    op = torch.full((B, N), OP_JUNCTION)
+    env._junc_ops(op, (obs["junc_mask"].float() * torch.rand(B, N, K)).argmax(-1)); env._jfresh()
+    assert env.jlist.numel() == int(env.jopen.sum()) and env._jn > 0
+    bb, ii = torch.arange(B).repeat_interleave(N), torch.arange(N).repeat(B)
+    jm, pm, jo = env._junc_rows(bb, ii)
+    assert (jm == env._junc_mask()[bb, ii]).all() and (pm == env._junc_police_mask()[bb, ii]).all() and (jo == env.jopen[bb, ii]).all()
+    om = env.observe()["op_mask"]
+    from evo_devo_net.scale.env import OP_POLICE
+    assert (om[..., OP_POLICE] == env._junc_police_mask().any(-1)).all()
+    assert not (env._junc_mask().any(-1) & ~om[..., OP_JUNCTION]).any()
+    env.alive[0, int(env._jA[0]) % N] = False; env._kill(~env.alive)      # a death removes its channels from the list
+    assert env.jlist.numel() == int(env.jopen.sum())
+
+
+def test_castes_sample_and_hold():
+    env, obs = _game_env("castes", local_stride=5)
+    B, N, K, H = env.B, env.N, env.K, env.S + env.M
+    from evo_devo_net.scale.env import OP_NOOP, OP_SET_ROLE
+    i = H + int(env.E[0, H:64].sum(-1).argmax())
+    op = torch.full((B, N), OP_NOOP); op[0, i] = OP_SET_ROLE
+    value = torch.zeros(B, N, 1 + K); value[0, i, 0] = env.cfg.w_max
+    env.step(op, torch.zeros_like(op), value)
+    xs = []
+    orig = env._act
+    def rec(u):
+        xs.append(env.xi_last[i].item())
+        return orig(u)
+    env._act = rec
+    env.step(*_noop(env))
+    env._act = orig
+    xs = torch.tensor(xs)                                                   # held: new samples only at clock % 5 == 4
+    assert (xs[0:4] == xs[0]).all() and (xs[4:9] == xs[4]).all() and len({xs[0].item(), xs[4].item(), xs[9].item()}) == 3
+
+
+def test_castes_held_trace_flush_is_exact():
+    env, obs = _game_env("castes")
+    B, N = env.B, env.N
+    exi = torch.tensor([30, 31, N + 40]); dop_i = exi // N
+    env.ex_m[exi] = torch.tensor([0.5, -1.0, 2.0]); env.eps_h[exi] = torch.tensor([1.5, 0.3, -0.7])
+    ld, dops = 0.9, torch.randn(7, B)
+    m, e_ref = env.ex_m[exi].clone(), torch.zeros(3)
+    S1, S2 = torch.zeros(B), torch.zeros(B)
+    for j, d in enumerate(dops):                                            # brute force: m = ld m + eps; e += dop m
+        m = ld * m + env.eps_h[exi]
+        e_ref += d[dop_i] * m
+        S1 += d * ld ** (j + 1); S2 += d * (1 - ld ** (j + 1)) / (1 - ld)
+    e = env._ex_flush(torch.zeros(B * N), exi, dop_i, S1, S2, len(dops), ld)
+    assert torch.allclose(e[exi], e_ref, atol=1e-5) and torch.allclose(env.ex_m[exi], m, atol=1e-5)
+
+
+def test_castes_incremental_input_matches_full_recompute():
+    """Sample-and-hold with cached explorer axons, incremental role updates and the step-1 correction gives the same
+    post signal and pay as recomputing the explorer-driven input every step (_ex_full, test only)."""
+    from evo_devo_net.scale.env import OP_NOOP, OP_SET_ROLE
+    out = []
+    for full in (False, True):
+        env, obs = _game_env("castes", local_stride=3)
+        env._ex_full = full
+        B, N, K, H = env.B, env.N, env.K, env.S + env.M
+        g = torch.Generator().manual_seed(5)
+        for t in range(4):
+            op = torch.full((B, N), OP_NOOP)
+            who = H + torch.randperm(N - H, generator=g)[:6]
+            op[0, who] = OP_SET_ROLE
+            value = torch.zeros(B, N, 1 + K); value[0, who, 0] = env.cfg.w_max * (2 * torch.rand(6, generator=g) - 1)
+            env.step(op, torch.zeros_like(op), value)
+        out.append((env.stim.clone(), env.credit.clone(), env.ex_m.clone()))
+    for a, b in zip(*out):
+        assert torch.allclose(a, b, atol=1e-5)
