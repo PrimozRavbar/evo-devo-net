@@ -19,6 +19,12 @@ Your only loyalty is to the framework in CLAUDE.md.
      to suppliers, hop by hop), or learning bookkeeping that costs about a forward/backward pass per
      step (dense per-axon traces or payments every step). Estimate the per-step learning cost and
      compare it with the forward pass; FAIL if it is of the same order.
+   - Total learning cost, whatever the game: add every per-step cost that is not the forward pass
+     (synapse statistics, game bookkeeping, masks, policy decisions, PPO) from the run's measured
+     ops, not from estimates. It must be well below backprop (backward ~2x forward). FAIL if it is
+     not, or if it grows faster than the forward as N grows. A game whose rules need anything like
+     backprop in cost (backward sweeps, hop-by-hop credit, dense per-axon work every step) FAILS
+     at design stage: it is not worth building or testing.
    Exception: a run declared as CONTROL (a cheap baseline) may break the framework. Verdict
    `PASS (CONTROL)` if it is cheap and clearly labeled; its results may never be reported as the system's.
 4. Verdict: `PASS` or `FAIL`, with file:line evidence for every write path. If unsure, `FAIL` and say why.
