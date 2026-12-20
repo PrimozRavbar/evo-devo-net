@@ -642,6 +642,9 @@ class CheetahEnv(ScaleEnv):
             tm["apply"] += clk() - ta0                                 # (the decisions' changes reach the forward matrix)
         P_s, Q_s, Qv_s, vp_l = [], [], [], []                          # sampled pre / dopamine x post / value x post
         noise_post = cfg.local_post == "noise"
+        hfast = fast and noise_post and not self.osc and not self.castes and self.device.type == "cpu"
+        if hfast:                                                          # (in place below: own copies)
+            self.lq, self.lp, dlq_buf = self.lq.clone(), self.lp.clone(), torch.empty(B * N)
         BN = B * N
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
             ops = self.op_count
@@ -850,12 +853,16 @@ class CheetahEnv(ScaleEnv):
                     tm["ext"] += clk() - te0
             if slow_on:
                 self.x_slow = self.x_slow + cfg.slow_rate * (xf - self.x_slow)
-            self.lq = ld * self.lq + post                              # own post signal trace, O(N)
-            self.lp = ld * self.lp + xf                   # own output (pre side of own axons), O(N)
-            dlq = (dop[:, None] * self.lq.view(B, N)).view(-1)         # dopamine x own post trace, O(N)
-            zb_acc = zb_acc + dlq                                      # (bias statistic)
+            if hfast:                                                  # (the same four lines below, one fused pass)
+                dlq = torch.empty(B * N) if step_i % cfg.local_stride == 0 else dlq_buf
+                fastk.hebb_step(self.lq, self.lp, post, xf, dop, N, ld, zb_acc, dlq)
+            else:
+                self.lq = ld * self.lq + post                          # own post signal trace, O(N)
+                self.lp = ld * self.lp + xf               # own output (pre side of own axons), O(N)
+                dlq = (dop[:, None] * self.lq.view(B, N)).view(-1)     # dopamine x own post trace, O(N)
+                zb_acc = zb_acc + dlq                                  # (bias statistic)
             if step_i % cfg.local_stride == 0:                         # synapse: dopamine x pre x post, sampled
-                P_s.append(self.lp); Q_s.append(dlq)                   # (summed over axons once per segment)
+                P_s.append(self.lp.clone() if hfast else self.lp); Q_s.append(dlq)   # (summed over axons once per segment)
                 if self.vp:                                            # value stat: -(delta^2 - EMA) x own post trace
                     Qv_s.append((g_v[:, None] * self.lq.view(B, N)).view(-1))
             xa_l.append(x), us.append(u), rs.append(r)
@@ -2792,7 +2799,10 @@ class CheetahEnv(ScaleEnv):
             bj = bb[:, None]
             corr = (az[bb, ii][:, None, :] * az[bj, j]).mean(-1)
             amj = self.act_mean[bj, j]
-        f = torch.stack([torch.tanh(e[bb, ii]), self.W[bb, ii] / (cfg.value_scale * cfg.w_max), amj, corr], -1)
+        parts = [torch.tanh(e[bb, ii]), self.W[bb, ii] / (cfg.value_scale * cfg.w_max), amj, corr]
+        if not (self.clonal or self.tgame):                                # + the latent head's constant factor
+            parts.append(torch.ones_like(corr))
+        f = torch.stack(parts, -1)
         if self.clonal:                                                    # + target full, own e of the slot
             f = torch.cat([f] + self._clonal_cand(bb, ii, j, self._obs_cache["indeg"]), -1)
         if self.tgame:                                                     # + target stock, own share

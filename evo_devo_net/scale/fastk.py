@@ -19,80 +19,6 @@ F32 = np.float32
 
 
 @nb.njit(cache=True, nogil=True, boundscheck=False)
-def _credit_z(E, dst, K, P, Q, S, zbuf, ss_out, cnt_out):
-    """Per owner row i, its existing axons in slot order (the flat order of the live axons):
-    z = sum_s P[s,i] Q[s,dst] (sequential, as sampled_addmm for S <= 7) into zbuf (compact); ss = sum z^2
-    (sequential; the empty slots add exact zeros). Branch-free over the slots."""
-    BN = E.shape[0] // K
-    c = 0
-    for i in range(BN):
-        base = i * K
-        c0 = c
-        ss = F32(0.0)
-        for k in range(K):
-            j = base + k
-            e = E[j] != 0
-            d = dst[j]
-            z = P[0, i] * Q[0, d]
-            for s in range(1, S):
-                z = z + P[s, i] * Q[s, d]
-            z = z if e else F32(0.0)
-            ss = ss + z * z
-            zbuf[c] = z
-            c += 1 if e else 0
-        ss_out[i] = ss
-        cnt_out[i] = c - c0
-    return c
-
-
-@nb.njit(cache=True, nogil=True, boundscheck=False)
-def _credit_apply(E, K, zbuf, rp, dW, has_dw, zobs, znf, er, cr_out, st):
-    """zn = z / rp[owner]; cr = sum dW zn (sequential; empty slots add exact zeros); z_obs += er (zn - z_obs) on the
-    axons; znf = zn (0 off the axons); dW = 0. st (float64): n, sum a, sum zn, sum a^2, sum zn^2, sum a zn (the logged
-    consistency diagnostic). Branch-free over the slots."""
-    BN = E.shape[0] // K
-    n = 0
-    sa = 0.0
-    sz = 0.0
-    saa = 0.0
-    szz = 0.0
-    saz = 0.0
-    c = 0
-    zero = F32(0.0)
-    for i in range(BN):
-        base = i * K
-        r = rp[i]
-        cr = F32(0.0)
-        for k in range(K):
-            j = base + k
-            e = E[j] != 0
-            zn = zbuf[c] / r
-            zn = zn if e else zero
-            c += 1 if e else 0
-            if has_dw:
-                cr = cr + dW[j] * zn
-                dW[j] = zero
-            a = zobs[j]
-            zobs[j] = (a + er * (zn - a)) if e else a
-            znf[j] = zn
-            af = np.float64(a) if e else 0.0
-            zf = np.float64(zn)
-            sa += af
-            sz += zf
-            saa += af * af
-            szz += zf * zf
-            saz += af * zf
-            n += 1 if e else 0
-        cr_out[i] = cr
-    st[0] = n
-    st[1] = sa
-    st[2] = sz
-    st[3] = saa
-    st[4] = szz
-    st[5] = saz
-
-
-@nb.njit(cache=True, nogil=True, boundscheck=False)
 def _own_rows(E, dst, K, cap, rows, nrow, ok, od):
     """Each owner's existing slots (ascending: the flat order of the live axons) and their targets, rows given.
     Returns False if a row does not fit cap."""
@@ -112,64 +38,62 @@ def _own_rows(E, dst, K, cap, rows, nrow, ok, od):
     return True
 
 
-@nb.njit(cache=True, nogil=True, boundscheck=False)
-def _credit_z2(nrow, od, cap, P, Q, S, zbuf, ss_out):
-    """Per owner row i, its existing axons (the flat order of the live axons): z = sum_s P[s,i] Q[s,dst] (sequential,
-    as sampled_addmm for S <= 7) into zbuf (compact); ss = sum z^2 (sequential)."""
-    c = 0
-    for i in range(nrow.shape[0]):
-        o = i * cap
-        ss = F32(0.0)
-        for m in range(nrow[i]):
-            d = od[o + m]
-            z = P[0, i] * Q[0, d]
-            for s in range(1, S):
-                z = z + P[s, i] * Q[s, d]
-            zbuf[c] = z
-            ss = ss + z * z
-            c += 1
-        ss_out[i] = ss
-    return c
-
-
-@nb.njit(cache=True, nogil=True, boundscheck=False)
-def _credit_apply2(nrow, ok, cap, K, zbuf, rp, dW, dirty, zobs, znf, er, cr_out, st):
-    """zn = z / rp[owner]; cr = sum dW zn (sequential); z_obs += er (zn - z_obs); znf = zn; dW = 0, on the existing
-    axons (the callers zero znf / dW where axons went). dirty[i]: row i's dW may be nonzero (elsewhere it is all zero
-    and its sum is +0, as summing the zero products gives). st (float64): n, sum a, sum zn, sum a^2, sum zn^2,
-    sum a zn (the logged consistency diagnostic)."""
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+def _credit_fused(nrow, ok, od, cap, K, P, QT, S, dW, dirty, zobs, znf, er, cr_out, st):
+    """One pass per owner row i over its existing axons: z = sum_s P[s,i] Q[s,dst]; zn = z / (rms_i(z) + 1e-12);
+    cr = sum dW zn; z_obs += er (zn - z_obs); znf = zn; dW = 0 (the callers zero znf / dW where axons went).
+    dirty[i]: row i's dW may be nonzero. st (float64): n, sum a, sum zn, sum a^2, sum zn^2, sum a zn (the logged
+    diagnostic; per-row partial sums in float32, totals in float64)."""
     n = 0
     sa = 0.0
     sz = 0.0
     saa = 0.0
     szz = 0.0
     saz = 0.0
-    c = 0
+    pi = np.empty(S, np.float32)
+    zr = np.empty(cap, np.float32)
     for i in range(nrow.shape[0]):
         o = i * cap
         base = i * K
-        r = rp[i]
+        nr = nrow[i]
+        for s in range(S):
+            pi[s] = P[s, i]
+        ss = F32(0.0)
+        for m in range(nr):
+            d = od[o + m]
+            z = F32(0.0)
+            for s in range(S):
+                z += pi[s] * QT[d, s]
+            zr[m] = z
+            ss += z * z
+        ir = F32(1.0) / (np.sqrt(ss / F32(max(nr, 1))) + F32(1e-12))
         cr = F32(0.0)
-        if dirty[i]:
-            for m in range(nrow[i]):
-                j = base + ok[o + m]
-                cr = cr + dW[j] * (zbuf[c + m] / r)
-                dW[j] = F32(0.0)
-        for m in range(nrow[i]):
+        ra = F32(0.0)
+        rz = F32(0.0)
+        raa = F32(0.0)
+        rzz = F32(0.0)
+        raz = F32(0.0)
+        dt = dirty[i]
+        for m in range(nr):
             j = base + ok[o + m]
-            zn = zbuf[c] / r
-            c += 1
+            zn = zr[m] * ir
+            if dt:
+                cr += dW[j] * zn
+                dW[j] = F32(0.0)
             a = zobs[j]
             zobs[j] = a + er * (zn - a)
             znf[j] = zn
-            af = np.float64(a)
-            zf = np.float64(zn)
-            sa += af
-            sz += zf
-            saa += af * af
-            szz += zf * zf
-            saz += af * zf
-        n += nrow[i]
+            ra += a
+            rz += zn
+            raa += a * a
+            rzz += zn * zn
+            raz += a * zn
+        sa += ra
+        sz += rz
+        saa += raa
+        szz += rzz
+        saz += raz
+        n += nr
         cr_out[i] = cr
     st[0] = n
     st[1] = sa
@@ -179,9 +103,27 @@ def _credit_apply2(nrow, ok, cap, K, zbuf, rp, dW, dirty, zobs, znf, er, cr_out,
     st[5] = saz
 
 
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+def _hebb_step(lq, lp, post, xf, dop, N, ld, zb, dlq):
+    """Per neuron, one step (O(N)): lq = ld lq + post; lp = ld lp + x; dlq = dopamine lq; zb += dlq (in place)."""
+    for j in range(lq.shape[0]):
+        q = ld * lq[j] + post[j]
+        lq[j] = q
+        lp[j] = ld * lp[j] + xf[j]
+        d = dop[j // N] * q
+        dlq[j] = d
+        zb[j] += d
+
+
+def hebb_step(lq, lp, post, xf, dop, N, ld, zb, dlq):
+    _hebb_step(lq.numpy(), lp.numpy(), post.contiguous().numpy(), xf.contiguous().numpy(),
+               dop.float().contiguous().numpy(), N, F32(ld), zb.numpy(), dlq.numpy())
+
+
 @nb.njit(cache=True, nogil=True)
-def _csr_full(E, dst, W, K, BN, cnt, crow, rel, cf, col, val):
-    """Existing axons grouped by target (stable in flat index), the target's row offset of each axon."""
+def _csr_full(E, dst, W, K, BN, cnt, crow, rel, cf, col, val, slack):
+    """Existing axons grouped by target (flat order), each row followed by `slack` empty slots (value 0, column 0:
+    they add 0 to the product); rel = the axon's offset in its target's row."""
     for t in range(BN):
         cnt[t] = 0
     for a in range(E.shape[0]):
@@ -189,7 +131,7 @@ def _csr_full(E, dst, W, K, BN, cnt, crow, rel, cf, col, val):
             cnt[dst[a]] += 1
     crow[0] = 0
     for t in range(BN):
-        crow[t + 1] = crow[t] + cnt[t]
+        crow[t + 1] = crow[t] + cnt[t] + slack
     fill = np.zeros(BN, dtype=np.int32)
     for a in range(E.shape[0]):
         if E[a]:
@@ -202,6 +144,45 @@ def _csr_full(E, dst, W, K, BN, cnt, crow, rel, cf, col, val):
             val[p] = W[a]
         else:
             rel[a] = -1
+    for t in range(BN):
+        for p in range(crow[t] + cnt[t], crow[t + 1]):
+            cf[p] = -1
+            col[p] = 0
+            val[p] = F32(0.0)
+
+
+@nb.njit(cache=True, nogil=True)
+def _csr_edit(dst, K, cnt, crow, rel, cf, col, val, added, removed):
+    """O(changes): a removed axon's slot takes its row's last entry (that slot becomes empty); an added axon takes its
+    row's first empty slot. Returns False if a row has no empty slot left (the caller rebuilds)."""
+    for q in range(removed.shape[0]):
+        a = removed[q]
+        t = dst[a]
+        p = crow[t] + rel[a]
+        last = crow[t] + cnt[t] - 1
+        if p != last:
+            b = cf[last]
+            cf[p] = b
+            col[p] = col[last]
+            val[p] = val[last]
+            rel[b] = rel[a]
+        cf[last] = -1
+        col[last] = 0
+        val[last] = F32(0.0)
+        rel[a] = -1
+        cnt[t] -= 1
+    for q in range(added.shape[0]):
+        a = added[q]
+        t = dst[a]
+        p = crow[t] + cnt[t]
+        if p >= crow[t + 1]:
+            return False
+        cf[p] = a
+        col[p] = a // K
+        val[p] = F32(0.0)                                                  # (set by the value patch)
+        rel[a] = cnt[t]
+        cnt[t] += 1
+    return True
 
 
 @nb.njit(cache=True, nogil=True)
@@ -227,74 +208,6 @@ def _csr_diff(E, Ec, rows, K, added, removed, nadd_rem):
 
 
 @nb.njit(cache=True, nogil=True)
-def _csr_restructure(dst, K, BN, cnt, crow, rel, cf, col, val, added, removed, scf, scol, sval, A_old):
-    """Drop the removed axons from their target rows (the rest keep their order) and append the added ones at the end
-    of their target's row (added: sorted by target, ascending flat index within a target). In place: the rows from the
-    first changed target on are copied through scratch."""
-    t0 = BN
-    hit = np.zeros(BN, dtype=np.uint8)                                   # rows with removals: their offsets change
-    for q in range(removed.shape[0]):
-        a = removed[q]
-        t = dst[a]
-        cf[crow[t] + rel[a]] = -1
-        rel[a] = -1
-        hit[t] = 1
-        if t < t0:
-            t0 = t
-    for q in range(added.shape[0]):
-        t = dst[added[q]]
-        if t < t0:
-            t0 = t
-    if t0 >= BN:
-        return A_old
-    p0 = crow[t0]
-    m = A_old - p0
-    for p in range(m):
-        scf[p] = cf[p0 + p]
-        scol[p] = col[p0 + p]
-        sval[p] = val[p0 + p]
-    w = p0
-    q = 0
-    nadd = added.shape[0]
-    while q < nadd and dst[added[q]] < t0:
-        q += 1
-    for t in range(t0, BN):
-        lo = crow[t] - p0
-        hi = crow[t + 1] - p0
-        crow[t] = w
-        off = 0
-        if hit[t]:
-            for p in range(lo, hi):
-                a = scf[p]
-                if a >= 0:
-                    cf[w] = a
-                    col[w] = scol[p]
-                    val[w] = sval[p]
-                    rel[a] = off
-                    off += 1
-                    w += 1
-        else:
-            for p in range(lo, hi):
-                cf[w] = scf[p]
-                col[w] = scol[p]
-                val[w] = sval[p]
-                w += 1
-            off = hi - lo
-        while q < nadd and dst[added[q]] == t:
-            a = added[q]
-            cf[w] = a
-            col[w] = a // K
-            val[w] = F32(0.0)                                              # (set by the value patch)
-            rel[a] = off
-            off += 1
-            w += 1
-            q += 1
-        cnt[t] = off
-    crow[BN] = w
-    return w
-
-
-@nb.njit(cache=True, nogil=True)
 def _csr_patch(E, dst, W, rows, K, crow, rel, val):
     """Values of the existing axons of the given rows (W changed there)."""
     for r in range(rows.shape[0]):
@@ -306,12 +219,12 @@ def _csr_patch(E, dst, W, rows, K, crow, rel, val):
 
 
 @nb.njit(cache=True, nogil=True)
-def _out_price(pf, crow, col, out):
+def _out_price(pf, crow, cnt, col, out):
     """out[src] += p[t] over the incoming axons of each priced target t (t ascending, row order)."""
     for t in range(pf.shape[0]):
         p = pf[t]
         if p != 0:
-            for j in range(crow[t], crow[t + 1]):
+            for j in range(crow[t], crow[t] + cnt[t]):
                 out[col[j]] += p
 
 
@@ -464,8 +377,10 @@ def np_of(t):
 class FastCSR:
     """The forward matrix over the existing axons, by target (CSR, int32), kept up to date in place: only the rows
     whose wiring or weights changed are touched (rows reported by the decisions; a full compare when unknown).
-    Same layout and order as the torch build: rows = targets, existing axons stable in flat index, new axons appended
-    at the end of their target's row."""
+    Each row keeps SLACK empty slots (value 0) so that a new axon costs O(1); a row that runs out triggers a rebuild.
+    A = existing axons; the stored entries (crow[-1]) include the empty slots."""
+
+    SLACK = 4
 
     def __init__(self, E, dst, W, K):
         self.K = K
@@ -478,16 +393,21 @@ class FastCSR:
         self.cnt = np.zeros(self.BN, np.int32)
         self.crow = np.zeros(self.BN + 1, np.int32)
         self.rel = np.full(n, -1, np.int32)
-        cap = int(Ef.sum()) + 1024
-        self._alloc(cap)
-        _csr_full(Ef, self.dst, W.reshape(-1).numpy(), K, self.BN, self.cnt, self.crow, self.rel, self.cf, self.col, self.val)
-        self.A = int(self.crow[-1])
+        self._build(Ef, W.reshape(-1).numpy())
         self.all_rows = np.arange(self.BN, dtype=np.int64)
         self._own_build(Ef, int(np.bincount(np.arange(n) // K, weights=Ef).max()) + 8)
         self.removed = np.zeros(0, np.int64)                               # axons gone at the last update
         self.fresh = True                                                  # (built anew: the next credit zeroes all of dW)
         self.last_rows = self.all_rows                                     # rows compared at the last update
         self.known = None                                                  # (W, W version, E, E version, dirty rows)
+
+    def _build(self, Ef, Wf):
+        cap = int(Ef.sum()) + self.SLACK * self.BN
+        self.cf, self.col, self.val = np.empty(cap, np.int32), np.empty(cap, np.int32), np.empty(cap, np.float32)
+        _csr_full(Ef, self.dst, Wf, self.K, self.BN, self.cnt, self.crow, self.rel, self.cf, self.col, self.val,
+                  self.SLACK)
+        self.A = int(self.cnt.sum())
+        self.rebuilds = getattr(self, "rebuilds", -1) + 1
 
     def _own_build(self, Ef, cap):
         """Owner lists (padded to cap per row): existing slots and targets, the order of the live axons."""
@@ -496,14 +416,6 @@ class FastCSR:
         self.ok = np.zeros(self.BN * cap, np.int32)
         self.od = np.zeros(self.BN * cap, np.int32)
         assert _own_rows(Ef, self.dst, self.K, cap, self.all_rows, self.nrow, self.ok, self.od)
-
-    def _alloc(self, cap):
-        old = getattr(self, "cf", None)
-        cf, col, val = np.empty(cap, np.int32), np.empty(cap, np.int32), np.empty(cap, np.float32)
-        if old is not None:
-            cf[:self.A], col[:self.A], val[:self.A] = self.cf[:self.A], self.col[:self.A], self.val[:self.A]
-        self.cf, self.col, self.val = cf, col, val
-        self.scf, self.scol, self.sval = np.empty(cap, np.int32), np.empty(cap, np.int32), np.empty(cap, np.float32)
 
     def mark(self, W, E, rows, v0):
         """The decisions changed W / E in place on these rows only; v0: the (W, E) versions before those writes."""
@@ -539,14 +451,11 @@ class FastCSR:
         _csr_diff(Ef, self.Ec, rows, K, added, removed, nar)
         na, nr = int(nar[0]), int(nar[1])
         if na or nr:
-            added = added[:na]
-            if na:
-                added = added[np.argsort(self.dst[added], kind="stable")]
-            need = self.A + na
-            if need > self.cf.shape[0]:
-                self._alloc(int(need * 1.25) + 1024)
-            self.A = int(_csr_restructure(self.dst, K, self.BN, self.cnt, self.crow, self.rel, self.cf, self.col, self.val,
-                                          added, removed[:nr], self.scf, self.scol, self.sval, self.A))
+            if not _csr_edit(self.dst, K, self.cnt, self.crow, self.rel, self.cf, self.col, self.val, added[:na],
+                             removed[:nr]):
+                self._build(Ef, Wf)                                        # (a row ran out of empty slots)
+            else:
+                self.A += na - nr
         _csr_patch(Ef, self.dst, Wf, rows, K, self.crow, self.rel, self.val)
         self.removed = removed[:nr].copy()
         if na or nr:
@@ -560,13 +469,13 @@ class FastCSR:
         return k is not None and k[2] is E and k[3] == E._version and k[4].shape[0] == 0
 
     def matrix(self):
-        BN, A = self.BN, self.A
-        return torch.sparse_csr_tensor(torch.from_numpy(self.crow), torch.from_numpy(self.col[:A]),
-                                       torch.from_numpy(self.val[:A]), size=(BN, BN), check_invariants=False)
+        BN, n = self.BN, int(self.crow[-1])
+        return torch.sparse_csr_tensor(torch.from_numpy(self.crow), torch.from_numpy(self.col[:n]),
+                                       torch.from_numpy(self.val[:n]), size=(BN, BN), check_invariants=False)
 
     def out_price(self, pf):
         out = np.zeros(self.BN, np.float32)
-        _out_price(pf.numpy(), self.crow, self.col, out)
+        _out_price(pf.numpy(), self.crow, self.cnt, self.col, out)
         return torch.from_numpy(out)
 
 
@@ -581,16 +490,10 @@ def _buf(name, n, dtype):
 
 
 def credit_rows(fc, P, Q, dW, zobs, er, znf):
-    """Fused synapse statistic + own credit + observation update over the owner lists of fc (_credit_z2,
-    _credit_apply2). The rms per neuron is computed by torch on the (BN,) vector exactly as before (torch's vector
-    sqrt is not the correctly rounded one). dW (or None) is zeroed and z_obs, znf ((BN*K,), zero off the axons)
+    """Fused synapse statistic + own credit + observation update over the owner lists of fc (_credit_fused). dW (or None) is zeroed and z_obs, znf ((BN*K,), zero off the axons)
     updated in place; the axons gone at fc's last update are zeroed in znf and dW. Returns cr_raw (BN,), stats (6,)."""
     BN, K = fc.BN, fc.K
     S = P.shape[0]
-    zbuf = _buf("zbuf", fc.A + 1, np.float32)
-    ss = torch.empty(BN, dtype=torch.float32)
-    _credit_z2(fc.nrow, fc.od, fc.cap, P.numpy(), Q.numpy(), S, zbuf, ss.numpy())
-    rp = ((ss / torch.from_numpy(fc.nrow).float().clamp(min=1)).sqrt() + 1e-12).contiguous()
     cr = np.empty(BN, np.float32)
     st = np.zeros(6, np.float64)
     has = dW is not None
@@ -607,7 +510,8 @@ def credit_rows(fc, P, Q, dW, zobs, er, znf):
             dirty[:] = 1
         else:
             dirty[fc.last_rows] = 1
-    _credit_apply2(fc.nrow, fc.ok, fc.cap, K, zbuf, rp.numpy(), dWn, dirty, zobs.reshape(-1).numpy(), zn, F32(er), cr, st)
+    _credit_fused(fc.nrow, fc.ok, fc.od, fc.cap, K, P.numpy(), np.ascontiguousarray(Q.numpy().T), S, dWn, dirty,
+                  zobs.reshape(-1).numpy(), zn, F32(er), cr, st)
     if fc.fresh:
         if has:
             dWn[:] = 0.0

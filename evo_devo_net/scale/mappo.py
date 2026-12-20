@@ -263,6 +263,7 @@ class ScaleMAPPO:
         rGs, rowns, envs_pg = [], [], []
         ops = torch.zeros(getattr(env, "n_ops", N_OPS), device=dev)
         self._n_awake, n_dec, t_pol = 0.0, 0, 0.0
+        self.model.fast_act = getattr(env, "_fast_ok", lambda: False)()   # (policy: target drawn only where used)
         fast_dec = self.model.latent and not getattr(self.model, "n_extra", 0) and getattr(env, "_fast_apply_ok", lambda: False)()
         with torch.no_grad():
             for t in range(T):
