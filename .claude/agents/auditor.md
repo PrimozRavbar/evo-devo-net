@@ -15,6 +15,10 @@ Your only loyalty is to the framework in CLAUDE.md.
    - hard-coded/scripted weight or structure rules (e.g. plast_rate > 0, fixed eta, sel.py-style runners),
    - backprop or gradients through the hypernet, global markets, external learners,
    - ramped prices/fees, forced structure.
+   - anything like backprop in mechanism OR cost: credit passed backward through the net (payments
+     to suppliers, hop by hop), or learning bookkeeping that costs about a forward/backward pass per
+     step (dense per-axon traces or payments every step). Estimate the per-step learning cost and
+     compare it with the forward pass; FAIL if it is of the same order.
    Exception: a run declared as CONTROL (a cheap baseline) may break the framework. Verdict
    `PASS (CONTROL)` if it is cheap and clearly labeled; its results may never be reported as the system's.
 4. Verdict: `PASS` or `FAIL`, with file:line evidence for every write path. If unsure, `FAIL` and say why.

@@ -349,3 +349,55 @@ def test_cheetah_life_death_and_division():
         assert not obs["set_mask"][dead].any()
         obs, *_ = env.step(n + 3, n, torch.zeros(2, 96))
     assert env.deaths > 0 and env.births > 0
+
+
+def _local_cheetah_cfg(**kw):
+    cfg = ScaleConfig()
+    e = cfg.env
+    e.n_agents, e.n_sensors, e.world, e.grad_features, e.learn_steps, e.eval_every = 64, 17, "cheetah", False, 0, 1
+    e.growth_steps, e.seg_steps, e.init_out, e.no_direct, e.continuous, e.persist_episodes = 4, 10, 6, True, True, 100
+    e.money, e.edit_all, e.w_delta, e.local_stride, e.corr_samples = "local", True, 0.01, 5, 4
+    e.allow_cut = e.allow_prune = False
+    e.local_post, e.hidden_noise, e.wake_bg, e.timing = "noise", 0.1, 0.05, True
+    cfg.model.edit_head = "linear"
+    cfg.ppo.n_envs, cfg.ppo.epochs, cfg.ppo.ppo_sample, cfg.ppo.learn_alpha = 2, 1, 64, False
+    e.lazy_cand = True
+    for k, v in kw.items():
+        setattr(e, k, v)
+    return cfg
+
+
+def test_lazy_cand_matches_full_observation():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    envs, obs = [], []
+    for lazy in (False, True):
+        cfg = _local_cheetah_cfg(lazy_cand=lazy).env
+        env = CheetahEnv(cfg, 2, torch.device("cpu"), seed=0)
+        obs.append(env.reset(layout_seed=0)), envs.append(env)
+    bb, ii = torch.tensor([0, 1, 1]), torch.tensor([30, 5, 63])
+    assert torch.allclose(obs[0]["cand"][bb, ii], envs[1].cand_obs(bb, ii))
+    assert torch.allclose(obs[0]["own"], obs[1]["own"])
+
+
+def test_linear_edit_head_logp_consistent():
+    from evo_devo_net.scale.model import LocalActorCritic
+    cfg = ScaleConfig()
+    cfg.model.edit_head = "linear"
+    m = LocalActorCritic(10, 7, 5, cfg.model)
+    assert not any(isinstance(x, torch.nn.Linear) and x.in_features == 7 for x in m.modules())   # no per-candidate MLP
+    n, K = 6, 9
+    obs = {"own": torch.randn(n, 10), "cand": torch.randn(n, K, 7), "pooled": torch.randn(n, 20), "glob": torch.randn(n, 5),
+           "op_mask": torch.ones(n, 8, dtype=torch.bool), "set_mask": torch.ones(n, K, dtype=torch.bool),
+           "prune_mask": torch.rand(n, K) < 0.5, "cut_mask": torch.ones(n, K, dtype=torch.bool)}
+    op, tg, u, logp, _ = m.act(obs)
+    logp2, ent, _ = m.evaluate(obs, op, tg, u)
+    assert torch.allclose(logp, logp2, atol=1e-5) and torch.isfinite(ent).all()
+
+
+def test_sampled_awake_ppo_runs():
+    cfg = _local_cheetah_cfg()
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    hist = algo.train(2)
+    assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist)
+    assert hist[-1]["n_train"] <= 64 and hist[-1]["n_dec"] > 0 and hist[-1]["or_hebb"] > 0
+    assert torch.allclose(algo.env.lq.view(2, -1)[:, :17], torch.zeros(2, 17))   # sensors: no own noise

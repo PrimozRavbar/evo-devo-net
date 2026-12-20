@@ -38,6 +38,25 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-w", type=float, default=e.init_w)
     ap.add_argument("--w-max", type=float, default=e.w_max)
     ap.add_argument("--wire-cost", type=float, default=e.wire_cost)
+    ap.add_argument("--motor-own-dop", action="store_true", help="money=dop: motors keep their own dopamine x noise share")
+    ap.add_argument("--motor-noise-out", action="store_true", help="cheetah: motor noise on the torque (clipped), not the drive")
+    ap.add_argument("--local-stride", type=int, default=5, help="money=local: sample synapse statistics every N steps")
+    ap.add_argument("--local-trace-decay", type=float, default=0.0, help="money=local: decay of local traces (0 = --trace-decay)")
+    ap.add_argument("--local-post", choices=["activity", "noise"], default="activity",
+                    help="money=local: post signal = own activity deviation or own injected noise")
+    ap.add_argument("--edit-head", choices=["mlp", "linear"], default="mlp",
+                    help="linear: per-candidate outputs = cand @ P(trunk), no per-candidate MLP")
+    ap.add_argument("--ppo-sample", type=int, default=0, help=">0: PPO on at most this many sampled awake decisions")
+    ap.add_argument("--ppo-epochs", type=int, default=p.epochs)
+    ap.add_argument("--minibatches", type=int, default=p.minibatches)
+    ap.add_argument("--wake-dop", type=float, default=e.wake_dop)
+    ap.add_argument("--timing", action="store_true", help="log a per-iteration cost breakdown (wall time and op counts)")
+    ap.add_argument("--local-trace-reset", action="store_true")
+    ap.add_argument("--edit-cost", type=float, default=0.0)
+    ap.add_argument("--corr-samples", type=int, default=32, help="steps sampled per segment for candidate activity correlations")
+    ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
+    ap.add_argument("--bias-cost", type=float, default=0.0, help="neurons pay this x |bias| per step")
+    ap.add_argument("--act-cost", type=float, default=0.0, help="cheetah: neurons pay this x mean squared activity")
     ap.add_argument("--credit", default=e.credit, help="market | taylor | exact (reference only)")
     ap.add_argument("--market-pass", type=float, default=e.market_pass)
     ap.add_argument("--fee-mode", default=e.fee_mode, help="price | transfer | sink")
@@ -78,10 +97,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--pay-gamma", type=float, default=0.8, help="decay of each neuron's noise trace")
     ap.add_argument("--trace-decay", type=float, default=0.9, help="decay of each axon's contribution trace")
     ap.add_argument("--plast-mode", choices=["div", "sign", "elig"], default="div")
-    ap.add_argument("--money", choices=["all", "growth", "paid"], default="all")
+    ap.add_argument("--money", choices=["all", "growth", "paid", "dop", "local"], default="all")
     ap.add_argument("--eta-init", type=float, default=0.0)
     ap.add_argument("--plast-fixed", action="store_true")
     ap.add_argument("--struct-only", action="store_true", help="cheetah: agents decide wiring only; plasticity sets weights")
+    ap.add_argument("--edit-all", action="store_true", help="OP_EDIT: one decision nudges every own axon by its own sampled value")
     ap.add_argument("--earn-rate", type=float, default=e.earn_rate, help="cheetah: per-synapse earnings average rate")
     ap.add_argument("--seg-steps", type=int, default=e.seg_steps, help="cheetah: control steps between growth steps")
     ap.add_argument("--no-turn", action="store_true", help="fixed heading: the body does not turn")
@@ -98,6 +118,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--fixed-alpha", action="store_true", help="use --alpha for every env (no learned alpha)")
     ap.add_argument("--alpha-lr", type=float, default=p.alpha_lr)
     ap.add_argument("--no-cut", action="store_true", help="receivers may not cut incoming axons")
+    ap.add_argument("--no-prune", action="store_true", help="agents may not prune their own axons (weights reach 0 only by edits)")
     ap.add_argument("--eval-every", type=int, default=e.eval_every)
     ap.add_argument("--no-grad-features", action="store_true")
     ap.add_argument("--grad-features", action="store_true", help="observe dG/dw (backprop through the net: not part of the framework)")
@@ -126,6 +147,24 @@ def parse() -> ScaleConfig:
     e.actors_per_step = a.actors_per_step
     e.persist_episodes = a.persist_episodes
     e.learn_steps, e.learn_lr, e.learn_trials, e.allow_cut = a.learn_steps, a.learn_lr, a.learn_trials, not a.no_cut
+    e.allow_prune = not a.no_prune
+    e.act_cost = a.act_cost
+    e.bias_cost = a.bias_cost
+    e.eff_noise = a.eff_noise
+    e.local_stride = a.local_stride
+    e.corr_samples = a.corr_samples
+    e.local_trace_reset, e.edit_cost = a.local_trace_reset, a.edit_cost
+    e.local_post = a.local_post
+    cfg.model.edit_head = a.edit_head
+    p.ppo_sample = a.ppo_sample
+    p.epochs, p.minibatches = a.ppo_epochs, a.minibatches
+    p.learn_alpha, p.alpha_lr = not a.fixed_alpha, a.alpha_lr                 # (--fixed-alpha was parsed but not applied before)
+    e.lazy_cand = a.ppo_sample > 0                                         # candidate features for the deciders only
+    e.wake_dop = a.wake_dop
+    e.timing = a.timing
+    e.local_trace_decay = a.local_trace_decay
+    e.motor_noise_out = a.motor_noise_out
+    e.motor_own_dop = a.motor_own_dop
     e.learn_cut_body = not a.learn_full_gradient
     e.learn_bias = a.learn_bias
     e.learn_norm = a.learn_norm
@@ -140,6 +179,7 @@ def parse() -> ScaleConfig:
     e.plast_rate = a.plast_rate
     e.money = a.money
     e.eta_init, e.plast_fixed, e.struct_only = a.eta_init, a.plast_fixed, a.struct_only
+    e.edit_all = a.edit_all
     e.hidden_noise, e.dop_baseline, e.td_gamma = a.hidden_noise, a.dop_baseline, a.td_gamma
     e.n_markers = a.n_markers
     e.pay_gamma, e.trace_decay, e.plast_mode = a.pay_gamma, a.trace_decay, a.plast_mode
@@ -220,7 +260,12 @@ def main():
             print(f"it {it:4d}  G {rec['G']:+.3f}  ret {rec['ret']:+7.1f}  u {rec['u_rms']:.2f}  found {rec['found']:.3f}  axons {rec['axons']:5.2f}  "
                   f"active {rec['active']:.2f}  alpha {rec['alpha']:.2f}±{rec['alpha_sigma']:.2f}  cuts {rec['cuts']:.1f}  awake {rec['awake']:.2f}  alive {rec['alive']:.2f} eta {rec['eta']:+.2f} b/d {rec['births']}/{rec['deaths']}  credit m/s/h {rec['credit_motor']:+.3f}/{rec['credit_sensor']:+.3f}/"
                   f"{rec['credit_hidden']:+.3f}  fee {rec['fee']:.1e}  ent {rec['entropy']:.2f}  ops {row['ops']}  "
+                  f"bm {rec.get('b_motor', 0):.2f} bh {rec.get('b_hidden', 0):.2f} wm {rec.get('w_to_motor', 0):.2f} w {rec.get('w_mean', 0):.3f} zc {rec.get('zcorr', 0):+.3f}  "
                   f"t {rec['t_rollout']:.1f}+{rec['t_update']:.1f}s", flush=True)
+            if "t_fwd" in rec:
+                print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} apply {rec['tr_apply']:.3f} (fwd {rec['t_fwd']:.2f}s)"
+                      f"  ops: hebb {rec['or_hebb']:.4f} (traces {rec['or_hebb_only']:.4f} credit {rec['or_credit']:.4f} corr {rec['or_corr']:.4f})"
+                      f" policy {rec['or_policy']:.3f} ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb", flush=True)
         if it % 50 == 0:
             save("model.pt", it)
             if len(recent) == 20 and sum(recent) / 20 > best:

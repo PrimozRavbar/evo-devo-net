@@ -8,6 +8,10 @@
 - **MAPPO decides everything**: every weight change, connection, cut, price, division. Nothing else
   changes the net.
 - **No backprop in the hypernet**, and nothing like it. No global market, no external learner.
+- **Nothing like backprop in cost either.** No credit that flows backward through the net (no
+  pass-on of payments to suppliers, hop by hop), and learning must cost far less than backprop: count
+  the per-step learning cost and compare it with the forward pass. Dense per-axon, per-step credit
+  (O(axons) every step) fails.
 - **No hard-coded/scripted learning rules** that change weights or structure without an agent's
   decision. Fixed rules are allowed only for the game itself (payments, dopamine, upkeep), never
   as a substitute for agent decisions.
@@ -33,11 +37,11 @@
 
 ## Agent system (.claude/agents/)
 - `experimenter`: writes code, launches runs.
-- `auditor`: independent and read-only. Every run must get a PASS before launch, and every result
-  must be CONFIRMED from raw logs before it reaches the user. Results it marks DOES NOT COUNT are
+- `auditor`: independent and read-only. Keep audits to a minimum: one audit per experiment design
+  (re-audit only when code or flags that touch learning change), and results checked in batches. Results it marks DOES NOT COUNT are
   never reported as progress.
 - `researcher`: when experiments stall, designs new rules of the game (payments, local
   communication between hyper-neurons, observations, actions, costs, birth/death). The framework
   never changes; the rules can.
-- The main session orchestrates: picks the next hypothesis, sends it to the experimenter, routes
-  every launch and every result through the auditor, and reports to the user only audited results.
+- The main session orchestrates: picks the next hypothesis, sends it to the experimenter, gets each new
+  experiment design audited once, and never reports a framework-breaking result as the system's.

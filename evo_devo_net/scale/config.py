@@ -29,6 +29,17 @@ class ScaleEnvConfig:
     alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
     bank_init: float = 0.01
     div_bank: float = 0.02
+    motor_own_dop: bool = False  # money=dop: motors also keep their share of their own dopamine x noise income
+    motor_noise_out: bool = False  # cheetah: motor noise is added to the torque (clipped), not inside the tanh
+    local_trace_decay: float = 0.0  # money=local: decay of the local traces (0 = trace_decay)
+    local_trace_reset: bool = False  # money=local: zero the local traces at each segment start
+    edit_cost: float = 0.0       # money=local: cost per unit |edit| (scaled by w_delta*w_max), charged on own credit
+    local_stride: int = 5        # money=local: synapse statistics sampled once every local_stride steps
+    local_post: str = "activity" # money=local: post signal = own activity deviation ("activity") or own injected noise ("noise")
+    eff_noise: bool = False      # cheetah: dopamine x noise pay uses the output's actual wobble, not the injected noise
+    act_cost: float = 0.0        # cheetah: each non-sensor neuron pays act_cost x its mean squared activity (energy)
+    allow_prune: bool = True     # False: no PRUNE action (a weight reaches 0 only by edits)
+    edit_all: bool = False       # OP_EDIT: one decision nudges every own axon, each by its own sampled value
     plast_rate: float = 0.0      # >0: OP_PLAST: an agent sets its plasticity eta in [-1,1]; each segment its axons move
                                  # w += plast_rate * eta * sign(w) * (the axon's slow earnings average, scaled per env)
     hidden_noise: float = 0.0    # cheetah: hidden neurons' own noise; each earns dopamine x its noise trace too
@@ -101,6 +112,7 @@ class ScaleEnvConfig:
                                  # edits: learning); 0: they set it to value_scale * value
     init_out: int = 0            # start overgrown: each agent begins with this many random outgoing axons
     init_w: float = 0.5          # ... with weights init_w * N(0, 1)
+    bias_cost: float = 0.0       # owner pays bias_cost * |bias| per step (energy of a tonic drive)
     wire_cost: float = 0.0       # owner pays wire_cost * |w| * length per axon (leaves the system)
     axon_fee: float = 0.0        # owner pays this per outgoing axon (the value in use; the trainer ramps it)
     fee_mode: str = "price"      # price: each receiver posts its own price per incoming axon (op "price",
@@ -154,6 +166,8 @@ class ScaleEnvConfig:
     grad_features: bool = False   # observe dG/dw for candidate axons and dG/db (from the same backward pass)
     grad_scale: float = 5.0
     corr_samples: int = 32       # activity samples used for candidate correlations
+    lazy_cand: bool = False      # observe() leaves out per-candidate features; cand_obs(b, i) builds them for the deciders only
+    timing: bool = False         # record per-part wall time and op counts (cost breakdown)
 
 
 @dataclass
@@ -165,6 +179,7 @@ class ScaleModelConfig:
                                    # biases fix the vote and no axon can steer)
     mean_bound: float = 2.5
     log_std_range: tuple = (-4.0, 0.5)
+    edit_head: str = "mlp"         # "linear": per-candidate outputs = cand @ P(trunk) (hypernetwork, no per-candidate MLP)
 
 
 @dataclass
@@ -181,6 +196,7 @@ class ScalePPOConfig:
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
     store_agents: int = 64       # agents per env stored for the update (random each episode)
+    ppo_sample: int = 0          # >0: train on at most this many sampled awake decisions (asleep agents cost nothing)
     joint_norm: bool = True      # normalize the alpha-mixed advantage once (False: each part separately, then mix)
     store_body: bool = True      # always store the body agents (sensors, motors); hidden agents fill the rest
     learn_alpha: bool = True     # each env draws its alpha = sigmoid(z), z ~ N(mu, sigma); the policy sees

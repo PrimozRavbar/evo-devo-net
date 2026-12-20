@@ -34,14 +34,15 @@ roughly linear in N:
 from __future__ import annotations
 
 import math
+import time
 
 import torch
 
 from .config import ScaleEnvConfig
 from .world import MultiPatchWorld
 
-OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST = 0, 1, 2, 3, 4, 5, 6
-N_OPS = 7
+OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST, OP_EDIT = 0, 1, 2, 3, 4, 5, 6, 7
+N_OPS = 8
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
@@ -119,6 +120,12 @@ class ScaleEnv:
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + M + gf + pf
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)      # per-env alpha (the trainer may set it)
         self.glob_dim = GLOB_DIM
+        self.reset_timing()
+
+    def reset_timing(self):
+        """Cost breakdown (cfg.timing): wall seconds and analytic op counts per part, since the last call."""
+        from collections import defaultdict
+        self.tm, self.op_count = defaultdict(float), defaultdict(float)
 
     # ------------------------------------------------------------------ layout
     def _gen(self, layout_seed, offset=0):
@@ -427,6 +434,8 @@ class ScaleEnv:
         """(B,N) what each agent pays (+) or receives (-) for axons: length cost and axon fees."""
         cfg = self.cfg
         cost = cfg.wire_cost * ((self.W * self.E).abs() * self.cdist).sum(-1)
+        if cfg.bias_cost > 0:                                              # energy: a tonic drive costs too
+            cost = cost + cfg.bias_cost * self.bias.abs() * ~self.is_input[None]
         if cfg.fee_mode == "price":
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             _, indeg = self.degrees()
@@ -572,10 +581,11 @@ class ScaleEnv:
         prune_mask = self.E
         cut_mask = self.incoming() & cfg.allow_cut
         op_mask = torch.stack([set_mask.any(-1), (~self.is_input)[None].expand(self.B, -1),
-                               prune_mask.any(-1), torch.ones_like(outdeg, dtype=torch.bool),
+                               prune_mask.any(-1) & cfg.allow_prune, torch.ones_like(outdeg, dtype=torch.bool),
                                cut_mask.any(-1),
                                (~self.is_input)[None].expand(self.B, -1) & (cfg.fee_mode == "price"),
-                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed)], -1)
+                               (~self.is_input)[None].expand(self.B, -1) & (cfg.plast_rate > 0) & (not cfg.plast_fixed),
+                               prune_mask.any(-1) & cfg.edit_all], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def incoming(self):
@@ -583,8 +593,14 @@ class ScaleEnv:
         return self.E.reshape(-1)[self.in_flat].reshape(self.E.shape) & self.in_valid
 
     def step(self, op, target, value):
-        """op, target (slot index), value (weight or bias): (B,N)."""
+        """op, target (slot index): (B,N). value: (B,N) weight/bias/price, or (B,N,1+K) with the per-axon
+        values of OP_EDIT in [..., 1:] (the agent nudges every own axon k by w_delta * value_k)."""
         cfg = self.cfg
+        vk = None
+        t_step = time.perf_counter()
+        W_before, b_before = self.W, self.bias
+        if value.dim() == 3:
+            value, vk = value[..., 0], value[..., 1:]
         _, set_mask, _, cut_mask = self.masks()
         E_old = self.E
         self._cost_before, self._actors_before = self.cost, self.actor_idx
@@ -599,6 +615,10 @@ class ScaleEnv:
             W = torch.where(setw, (self.W + cfg.w_delta * value[..., None]).clamp(-lim, lim), self.W)
         else:
             W = torch.where(setw, cfg.value_scale * value[..., None], self.W)
+        if vk is not None and cfg.edit_all:                                # OP_EDIT: every own axon, its own value
+            ed = (op == OP_EDIT)[..., None] & self.E
+            lim = cfg.value_scale * cfg.w_max
+            W = torch.where(ed, (W + cfg.w_delta * vk).clamp(-lim, lim), W)
         E = (self.E | setw) & ~prune
         # simultaneous new axons may exceed a target's max_in: drop the new ones to that target
         indeg = torch.zeros(self.B * self.N, device=self.device).index_add(0, self.dst, E.reshape(-1).float())
@@ -626,6 +646,15 @@ class ScaleEnv:
         if cfg.plast_rate > 0:                                             # the agent sets its own plasticity
             setl = (op == OP_PLAST) & ~self.is_input[None]
             self.eta = torch.where(setl, (value / cfg.w_max).clamp(-1, 1), self.eta)
+        if getattr(self, "z_obs", None) is not None:                     # a removed axon's statistic goes with it
+            gone = E_old & ~self.E
+            if gone.any():
+                self.z_obs.masked_fill_(gone, 0.0)
+        if getattr(self, "_dW_acc", None) is not None:                   # the agents' own edits, scored by the local game
+            self._dW_acc = self._dW_acc + (self.W - W_before)
+            self._db_acc = self._db_acc + (self.bias - b_before)
+        if cfg.timing:                                                     # applying the decisions (dense per slot)
+            self.tm["apply"] += time.perf_counter() - t_step
         self.t += 1
         done = self.t >= self.T
         oldG, oldown = self.phi_G, self.phi_own
@@ -640,9 +669,54 @@ class ScaleEnv:
             rown[torch.arange(self.B, device=self.device)[:, None], self._actors_before] += \
                 (rG / cfg.actors_per_step)[:, None]
         info = {"G": self.G, "score": self.score, "found": self.found, "cost": self.cost.sum(-1)}
-        return self.observe(), rG, rown, done, info
+        t0 = time.perf_counter()
+        obs = self.observe()
+        if cfg.timing:
+            self.tm["obs"] += time.perf_counter() - t0
+        return obs, rG, rown, done, info
 
     # ----------------------------------------------------------- observation
+    def cand_obs(self, bb: torch.Tensor, ii: torch.Tensor) -> torch.Tensor:
+        """Per-candidate features of agents (bb[n], ii[n]) only: (n, K, cand_dim). Same features as observe()."""
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        t0 = time.perf_counter()
+        c = self._obs_cache
+        outdeg, indeg = c["outdeg"], c["indeg"]
+        bj = bb[:, None]
+        j = self.nbr[bb, ii]                                               # (n,K)
+        fl = self.in_flat.view(B, N, K)[bb, ii]
+        e_ji = self.E.reshape(-1)[fl] & self.in_valid[bb, ii]
+        vs = cfg.value_scale * cfg.w_max
+        w_ji = self.W.reshape(-1)[fl] * e_ji / vs
+        gs = cfg.grad_scale
+        t1 = time.perf_counter()
+        az = self.act_z
+        corr = (az[bb, ii][:, None, :] * az[bj, j]).mean(-1)               # (n,K)
+        t2 = time.perf_counter()
+        cand = [self.cdxy[bb, ii], self.cdist[bb, ii][..., None], self.role_oh[j], self.port[j],
+                self.E[bb, ii].float()[..., None], (self.W[bb, ii] / vs)[..., None], e_ji.float()[..., None],
+                w_ji[..., None], self.blocked[bb, ii].float()[..., None],
+                (indeg[bj, j] / cfg.max_in)[..., None], (outdeg[bj, j].float() / cfg.max_out)[..., None],
+                self.act_mean[bj, j][..., None], torch.tanh(gs * N / 16 * self.credit[bj, j])[..., None],
+                corr[..., None], self.is_self[bb, ii].float()[..., None], self.price[bj, j][..., None],
+                self.markers[bj, j]]
+        if cfg.grad_features:
+            cand.append(torch.tanh(gs * self.gW[bb, ii])[..., None])
+        if cfg.path_features:
+            cand.append(c["depth"][bj, j])
+        cand = torch.cat(cand + self._cand_extra(bb, ii, j), -1)
+        if cfg.timing:
+            t3 = time.perf_counter()
+            self.tm["corr"] += t2 - t1
+            self.tm["cand_obs"] += (t1 - t0) + (t3 - t2)
+            n, ks = len(bb), az.shape[-1]
+            self.op_count["corr"] += 2 * n * K * ks
+            self.op_count["cand_obs"] += n * K * self.cand_dim
+        return cand
+
+    def _cand_extra(self, bb, ii, j):
+        return []
+
     def _pick_actors(self):
         k = self.cfg.actors_per_step
         if k <= 0:
@@ -723,6 +797,16 @@ class ScaleEnv:
             depth = self.path_depth()                                      # (B, N, 2)
             own.append(depth)
         own = torch.cat(own, -1)
+        self._obs_cache = {"outdeg": outdeg, "indeg": indeg, "depth": depth if cfg.path_features else None}
+        if cfg.lazy_cand:                                                  # per-candidate features: built for deciders only
+            glob = torch.stack([self.G, self.score, torch.full_like(self.G, self.t / self.T),
+                                torch.full_like(self.G, 1000 * cfg.axon_fee + 1e4 * self.price_cap), self.alpha], -1)
+            out = {"own": own, "glob": glob, "pooled": torch.cat([own.mean(1), own.amax(1)], -1),
+                   "op_mask": op_mask, "set_mask": set_mask, "prune_mask": prune_mask, "cut_mask": cut_mask}
+            if awake is not None:
+                out["awake"] = awake
+                self.awake = awake
+            return out
         # candidates
         j = self.nbr
         e_ji = self.incoming()                                             # j -> i exists

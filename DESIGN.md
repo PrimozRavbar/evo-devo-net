@@ -804,3 +804,76 @@ per step cost O(axons).
 Seed check (4096, no life): seed 1 -178 at chunk 120 vs seed 0 +147; weight decay 0.003/segment (seed 0) -213 at 120: decay hurts. Results are strongly seed-dependent. 8192 + life: rate 0.0015 strips reached 0.22 m/s at chunk 299; centre body at rate 0.003 0.15-0.18 m/s by chunk 90-120 (strips at 0.003: ~0).
 
 **Correction.** Every sel.py result above (the scripted runs, including +584 at 4096 and the 8192 runs) used a hard-coded weight rule applied to all axons, with no agent decisions. It is not the system and does not count. From here on only MAPPO agents change weights and structure: no plast_rate, no eta, no fixed rule. Runs m17/m18: 512 agents, money=all, w_delta 0.01/0.03.
+
+## Phase 6: MAPPO only (agent system)
+- a1/a2 (audited PASS; MAPPO only, cuts allowed, w_delta 0.01/0.03): collapsed by mass cutting. Axons per agent went 16 -> 0.12 (a1, it 55) and 1.0 (a2, it 50); ret -223 / -305. Stopped.
+- Researcher's diagnosis: one 0.01 nudge on 1 of 32 axons per decision is ~32x too little edit throughput, and total money is too noisy a reward. New action OP_EDIT (--edit-all, audited PASS): one decision samples a value for every own axon from the shared per-axon head. Runs e1 (no cut), e2 (cuts), e3 (no cut, w_delta 0.03).
+- e1-e3 (edit-all): collapsed again, now by PRUNE (no cuts needed): axons 13 -> 0.2 by it 25, then ~90% NOOP. Cause: a silent net beats a random one on the global reward (no backwards running, no control cost), and alpha ~0.5 makes that half of every agent's reward.
+- e4 (alpha fixed 0: own money only) and e6 (alpha 0 + init_w 0.02): no collapse, axons ~15, but ret flat ~-220 at it 75; EDIT chosen ~2%. e5 (init_w 0.02, learned alpha): collapsed. So the global term drives the collapse.
+- e7: alpha 0, money=paid (own reward = what its axons are paid downstream, without the zero-mean own-noise income).
+- e4 (alpha 0, money=all) degraded to -323 by it 285. e6 -650. e7 (money=paid): weights inflate for the unsigned growth share, u 0.99, ret -590.
+- e8 (alpha 0, money=dop: only signed dopamine shares paid downstream): best so far, -112..-125 at it 45-75, but axons drain (4 -> 1.4) by PRUNE: pruning is a free exit from negative pay. e9 (same, w_delta 0.03): -137 at it 105.
+- e10/e11: money=dop, alpha 0, no PRUNE action (w_delta 0.01/0.03).
+- **e10 (MAPPO only; auditor CONFIRMED):** money=dop, alpha 0, edit-all, no prune, no cut, w_delta 0.01. ret -439 (it 175) -> +571 (it 235), first climb with agents deciding everything. Caveats (auditor): training return with exploration noise on, no noise-free eval; peak, then +493 at it 250; 0.88 m/s is the last segment's velocity (0.69 at it 240). e11 (w_delta 0.03): +274 at it 240. e8/e9 (prune allowed) drained their axons and failed. Seeds 1/2 (e12/e13) running.
+- 600 iterations: e10 ends +230..+344 (peak +571 at it 235), e11 ~+320, seed 2 (e13) +285..+333 at it 335, seed 1 (e12) -426 at it 335. 2/3 seeds learn. All learners saturate torques (u ~1.0, ctrl cost ~-600/episode), which caps the return. Next: f1 value_scale 0.3 (weights capped at 3), f2 motor_noise 0.25, f3 seed 3.
+- Seed 1 (e12) learned late: -128 (it 520) -> +355 (it 595). 3/4 seeds learn; seed 3 (f3) stuck saturated at -597 (u 0.98, velocity 0). f1 (weights capped at 3): ~+350, no change. f2 (motor noise 0.25): peak +650 at it 195, then ~+300. All learners plateau ~+300..+370 with saturated torques.
+- g1/g2: wire_cost 1e-4 / 1e-3 (owner pays |w| x length: a fixed local energy cost, enters the agent's own reward). g3: wire_cost 1e-4 on the stuck seed 3.
+- wire_cost 1e-4 (g1): +515..+567 at it 295-345 with torques coming off saturation (u 0.97 -> 0.87), then +107 at it 370 (volatile). 1e-3 (g2): too strong, ~-250, stopped. Seed 3 + 1e-4 (g3): ~-300 at it 370. f2 ended ~+330. Next: g4 wire_cost 3e-4.
+- g1 (wire 1e-4) crashed from +567 (it 320) to -600 by it 595: every motor pinned at +-1, velocity 0. g5 (wire 1e-4, policy lr 3e-4) and g3 (seed 3) sit in the same -600 trap; g4 (wire 3e-4) ~+300, saturated. Saturation absorbs: a pinned motor's noise moves nothing, so dopamine pay carries no signal and nothing pushes weights back.
+- New game cost act_cost: each non-sensor neuron pays act_cost x its mean squared activity (energy; local; fixed). h1/h2: wire 1e-4 + act 1e-4 / 3e-4; h3: act 3e-4 on seed 3.
+- act_cost did not stop the trap: h2 (3e-4) fell to -593, h3 (seed 3) stuck at -582; h1 (1e-4) ~+330 saturated. g4 crashed to -471 at it 595.
+- Suspect: edit-all sums the entropy bonus over ~15 axons, so edit noise is pushed up ~15x harder; e10's entropy rose over training (-0.15 -> +0.26). Noisy edits make |w| random-walk into saturation, which absorbs. i1/i2: entropy_coef 0.001 / 0 (wire 1e-4); i3: 0.001 on seed 3.
+- Entropy: lower bonus stops saturation (u 0.4-0.7) but slows learning. At it 345: i2 (0) ~0 (-20..+49), i1 (0.001) -143, i3 (0.001, seed 3) -219. h1 (0.01) decayed to +158 at it 595. i4: entropy 0.003.
+- At it 595: i1 (entropy 0.001) learned late, +404 at it 545, +273 at 595, saturating again (u 0.98); i2 (0) +56; i3 (seed 3) -204. i4 (0.003): +207..+277 at it 270-345, u 0.85.
+- Summary of 512-agent MAPPO-only: learners plateau around +300..+400 (peak +650), seed 3 never learns, saturation keeps returning. PPO-with-backprop CONTROL: +1081.
+- Scale (priority): j1/j2 = 2048 agents, entropy 0.003 / 0.01, wire 1e-4.
+- Entropy 0.003 is the best setting so far: i4 (seed 0) stable +290..+350 to it 595 (u 0.92); i6 (seed 3, never learned before) +406 at it 395; i5 (seed 1) -358 at it 395 (seed 1 learned late before too).
+- 2048 agents: j1 (entropy 0.003) +337 at it 175, earlier than any 512 run; j2 (0.01) -341 at it 175.
+- j1 (2048, entropy 0.003) holds ~+330 at it 275: same plateau as 512. j2 (2048, 0.01) and i5 (512 seed 1, 0.003) fell into the -600 pinned trap; i6 (seed 3) ended +331.
+- Root cause guess: a neuron is paid dopamine x its injected noise even when saturated, where that noise changes nothing; its pay (and what it passes to suppliers) becomes pure noise, so suppliers' weights drift. eff_noise: pay on the actual output wobble tanh(drive+noise) - tanh(drive), which is 0 when pinned, so the wire cost can shrink the weights back. k1/k2/k3: eff_noise, seeds 1/0/2 (512, entropy 0.003, wire 1e-4).
+- eff_noise: worse. k1 (seed 1) -456, k2 (seed 0) fell into the trap (-595), k3 (seed 2) ~-130, all at it ~400. Hypothesis rejected; off by default. j1 (2048) holds ~+330 at it 375.
+- Success-rate check of the best setting (entropy 0.003, wire 1e-4): seeds 2, 4, 5 (s2/s4/s5).
+- j1 (2048) stopped at it ~380, ~+330 plateau.
+- Researcher: likely trap cause: under money=dop motors earn ~nothing (no downstream), so their free bias edits get no signal; only the entropy bonus moves them, biases random-walk into saturation, which absorbs. Fits "more entropy -> more traps". Fix: motor_own_dop (motors keep their share of their own dopamine x noise, the node-perturbation signal for their bias). m1: seed 1 (trapped as i5) with it.
+- motor_own_dop did not stop the trap (m1, seed 1: -596 at it 395). Best setting over seeds (entropy 0.003, wire 1e-4): seeds 0, 2, 3, 5 learn (+280..+350); seeds 1, 4 trap. s2 dipped to +165 at it 415.
+- Added diagnostics to the log (bm/bh: mean |bias| motor/hidden; wm: summed |w| into each motor; w: mean |w|). d4 (trap seed) and d0 (learner) rerun with them to see what diverges.
+- **Trap diagnosed** (d4 trap seed vs d0 learner): in the trap, biases blow up (motor |b| 0.04 -> 1.22, hidden 0.04 -> 0.95 by it 200) while weights look alike (w 0.25 vs 0.15, |w| into motors 2.5 vs 2.3). In the learner biases stay ~0.09. Bias edits were free. s2/s5 (learners) ended at +399/+385 (it 600).
+- Fix: bias_cost (each neuron pays bias_cost x |bias|; fixed, local energy). b4a/b4b: seed 4 with 1e-4 / 1e-3; b1b: seed 1 with 1e-3.
+- bias_cost: 1e-4 rescued seed 4 (b4a: +280..+380 at it 265-385, though |w| into motors grew to 8.7); 1e-3 held biases (0.27) but seed 4 still drifted to -542 (b4b) and seed 1 trapped (b1b, -598, |b| 0.45, |w| into motors 3.5). The trap is saturation in general (biases or weights). d0 (learner, no bias cost) +334 at it 595.
+- motor_noise_out (auditor PASS): motor noise is added to the torque, clipped to +-1, so a pinned motor's noise still moves it inward and its dopamine x noise pay carries a signed restoring signal. n1/n4/n0: seeds 1, 4, 0.
+- motor_noise_out: worse, rejected. At it 415: n1 (seed 1) -173, n4 (seed 4) -317 with hidden |b| -> 1.65, n0 (seed 0, a learner before) -442 with |w| into motors exploding to 19.7.
+- b4a (seed 4, bias_cost 1e-4) held +285..+340 to it 595 (weights into motors kept growing to 12.6). Seed sweep with bias_cost 1e-4: c1/c0/c2/c3.
+- bias_cost 1e-4 sweep at it 445: c0 +332, c2 +201, c3 +392 (but |w| into motors 34, u 1.00), c1 (seed 1, always trapped before) -6 and rising. With seed 4 (b4a), no seed trapped so far.
+- bias_cost 1e-4, it 595: seed 0 +321, seed 2 +386, seed 3 +350 (|w| into motors 46, u 1.00), seed 4 +285 (b4a); seed 1 reached +74 at it 535 then fell to -431 as motor |b| rose to 2.09. 4/5 learn. Next: seed 1 with bias 1e-4 + motor_own_dop (c1m) and bias 3e-4 (c1b); seeds 5, 6 with bias 1e-4.
+- it 445: c6 (seed 6, bias 1e-4) +508; c5 (seed 5) trapped -596; c1b (seed 1, bias 3e-4) sliding (-135); c1m (seed 1, bias 1e-4 + motor_own_dop) learned, +324 (|w| into motors 32). Bias 1e-4 alone: 5/7 seeds learn. Next: bias 1e-4 + motor_own_dop on seed 5 (c5m) and seed 0 (c0m).
+- it 595: c6 (seed 6, bias 1e-4) +537 (best stable plateau); c1m (seed 1, bias + motor_own_dop) +264..+355 (|w| into motors 37).
+- bias 1e-4 + motor_own_dop is not a clean win: seed 0 (c0m, a learner otherwise) trapped (-596, |b| ~0.9); seed 5 (c5m) was trapped (-532 at it 385) but escaped (u 0.90 -> 0.43, weights into motors shrinking 2.35 -> 1.61; -229 at it 445). Trap outcome looks largely stochastic per run; ~1/4-1/3 of runs trap with any setting tried.
+
+**Correction (cost).** The Hebbian pass-on market (every neuron passes hebb_pass of its income to its suppliers, per axon, every step) moves credit backward hop by hop and costs O(axons) per step, the same order as backprop. It breaks the framework. Every phase-6 result (e10 onward, money=dop) relies on it and DOES NOT COUNT as a result of the system. What carries over: free biases drive the pinned-torque trap (bias cost helps); alpha 0 stops collapse by pruning; OP_EDIT's summed entropy needs a smaller coefficient. CLAUDE.md and the auditor now FAIL backward credit flow and backprop-order learning cost.
+
+## Phase 7: strictly local game (money=local), 2026-12-17
+No pass-on. Per-neuron traces O(N)/step; synapse stat dop x pre x post sampled every 25 steps; corr from 4 sampled steps.
+Audited cost about 16% of forward pass. All runs 512 agents, edit-all, no-cut, no-prune.
+- L1 (alpha 0, wire/bias cost 1e-4, stride 25), seeds 0/1/4: FAILED. NOOP 0.95-1.00, ret -187..-214 at it 65.
+- L2 (alpha 0, local-trace-decay 0.96, no costs): FAILED, ret -239.5 at it 95. zc (z consistency) noise, -0.14..+0.25.
+- L2ref (same, default decay): FAILED, ret -248.0 at it 95.
+- G1 (alpha 1, global reward only): FAILED at 100 it, ret -205.6. G05 (alpha 0.5): FAILED, ret -227.0.
+Diagnosis (researcher): pre x post x dop without variability measures body-state/reward correlation,
+not the effect of a weight change; per-segment signal is noise, so selfish agents pick NOOP.
+Noise-based node perturbation was proposed but not used (user rejected injected noise).
+- G1long (alpha 1, 600 it planned): FAILED, flat ret -175..-213 at it 120-190; stopped at it 190.
+- CORRECTION: --fixed-alpha was parsed but never applied (fixed in a282d00). In L1/L2/L2ref/G1/G05/G1long
+  alpha was learned per env (log shows alpha mean ±~1.0), not fixed at the stated value. Those runs test
+  the local game with a learned, random alpha, not alpha 0/0.5/1.
+
+## Phase 8: 4096 HNs, 160 axons, noise post-signal, linear edit head (audited PASS at 6240846)
+Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
+- N4k s0/1/4 (w-delta 0.01, init-w 0.1, no costs): FAILED, pinned torque, ret -600 by it 30.
+- T1 (w-delta 0.003, init-w 0.03): s0 ret +200..+404 from it 50 (u 0.98, w ~0.26); s1/s4 flat to it 25 (stopped early).
+- T2 (as N4k + wire/bias cost 1e-4): s4 +352 at it 20 (upright, vx +0.97, bang-bang); s1 +244..+425 to it 75 (w grows to 7); s0 pinned -600.
+- CONTROL lr 0 (T2 s1, policy frozen): w stays 0.08, ret -135..-297 to it 35. Gait needs MAPPO learning.
+- Researcher: saturated motors make the noise signal meaningless; traces carried across segments made "fresh" evidence overlap z_obs.
+- Fix tests, seed 1, 150 it (audited PASS at 3095fa9): A --local-trace-reset: +438 at it 25, +398 at it 120 (w 0.14).
+  B --edit-cost 0.01: flat -130..-234. C both: flat -165..-266. Edit cost blocks learning.
+- A config 600 it: s4 +408 at it 60; s0 pinned -595 (stopped at it 60); s2 launched.
+- T1 s0 (no reset) still +234..+418 at it 365.
