@@ -17,5 +17,6 @@ You research ideas for evo-devo-net. Read CLAUDE.md first.
 - Search the web for literature every time. Draw on biology: ants and other eusocial systems,
   multicellularity and conflict between cells (cheaters, policing, kin structure), and nervous systems.
 - Games may go beyond axons. Never propose a rule aimed at one observed failure: solutions must emerge.
+- HN behaviour itself may be redesigned (neuron model, e.g. spiking/event-driven, internal state, signalling), as long as it stays inside the framework and total learning cost stays well below backprop.
 - The goals: learning cost far below backprop; final N much larger than the policy.
 - Be brief. Rank ideas by expected impact per CPU-hour.
