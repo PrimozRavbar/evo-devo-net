@@ -1281,3 +1281,108 @@ def test_clonal_growth_cone_allows_one_over_max_out():
     assert at.any() and not m0[at].any() and m1[at].any() and (m1 >= m0).all()
     o1, _ = env1.degrees()
     assert not m1[o1 > env1.cfg.max_out].any()                             # one probation axon above max_out only
+
+
+# ---------------------------------------------------------------- clonal cost: lazy contest, income every k, sparse clone
+def test_clonal_contest_ok_matches_mask():
+    env, obs = _clonal_env()
+    full = env._contest_mask()
+    B, N, K = env.B, env.N, env.K
+    b, i, k = (t.reshape(-1) for t in torch.meshgrid(torch.arange(B), torch.arange(N), torch.arange(K), indexing="ij"))
+    assert torch.equal(env._contest_ok(b, i, k), full.reshape(-1))
+
+
+def test_clonal_divide_mask_rows_match_full():
+    env, obs = _clonal_env()
+    full = env._clonal_divide_mask()
+    want = env.alive & env.hidden & (env.bank > env.cfg.div_bank) & env._free_near().any(-1)
+    assert torch.equal(full, want) and full.any()
+    bb, ii = torch.nonzero(torch.ones(env.B, env.N, dtype=torch.bool), as_tuple=True)
+    assert torch.equal(env._clonal_divide_mask((bb, ii)), full[bb, ii])
+
+
+def test_clonal_contest_lazy_invalid_is_noop():
+    from evo_devo_net.scale.env import OP_CONTEST
+    env, obs = _clonal_env(contest_lazy=True)
+    assert obs["contest_mask"].all()
+    ok = env._contest_mask()
+    room = env.alive & env.hidden & (env.degrees()[0] < env.cfg.max_out + env.cfg.growth_cone)
+    assert torch.equal(obs["op_mask"][..., OP_CONTEST], room)
+    i = int((room[0] & ~ok[0].all(-1) & ok[0].any(-1)).float().argmax())
+    kb = int((~ok[0, i]).float().argmax())                                  # an invalid slot: nothing happens
+    op, tg, value = _noop_ops(env)
+    op[0, i], tg[0, i] = OP_CONTEST, kb
+    E0 = env.E.clone()
+    env._clonal_ops(op, tg, value)
+    assert torch.equal(env.E, E0) and env.n_contest == 0
+    tg[0, i] = int(ok[0, i].float().argmax())                               # a valid one: a contest
+    env._clonal_ops(op, tg, value)
+    assert env.n_contest == 1
+
+
+def test_clonal_every_k_reuses_pay():
+    env, obs = _clonal_env(trophic=2e-4, clonal_every=3)
+    op, tg, value = _noop_ops(env)
+    assert env._cl_seg == 1
+    calls = []
+    orig = env._clonal_trophic
+    env._clonal_trophic = lambda lv: (calls.append(env._cl_seg), orig(lv))[1]
+    for _ in range(3):
+        env.step(op, tg, value)
+    n0 = 1                                                                 # reset() ran segment 0
+    n = env._cl_seg
+    assert n >= 4 and calls == [s for s in range(n0 + 1, n + 1) if (s - 1) % 3 == 0]   # segments 0, 3, 6, ...
+
+
+def _dense_clone_ref(env, b, p, c, vk):
+    """The dense (n,K,K) clone of the first clonal version: the reference for the sparse lookups."""
+    cfg, B, N, K = env.cfg, env.B, env.N, env.K
+    lim = cfg.value_scale * cfg.w_max
+    E_before, E, W, alive = env.E, env.E.clone(), env.W.clone(), env.alive.clone()
+    Ep, Wp = E_before[b, p], W[b, p]
+    Wd = (Wp + cfg.w_delta * vk[b, p] * Ep).clamp(-lim, lim)
+    Epo = Ep & ~env.is_self[b, p]
+    match = (env.nbr[b, c][:, :, None] == env.nbr[b, p][:, None, :]) & Epo[:, None, :]
+    has_m = match.any(-1) & alive[b[:, None], env.nbr[b, c]] & env.target_ok[b, c] & ~env.is_self[b, c]
+    src_k = match.float().argmax(-1)
+    Ec = has_m & (torch.cumsum(has_m.long(), -1) <= cfg.max_out)
+    alive[b, c] = True
+    E[b, c], W[b, c] = Ec, Wd.gather(-1, src_k) * Ec
+    pmap = torch.full((B * N,), -1, dtype=torch.long)
+    pmap[b * N + p] = b * N + c
+    ax = (E_before.reshape(-1) & (pmap[env.dst] >= 0) & (env.src != env.dst)).nonzero().squeeze(1)
+    if ax.numel():
+        jg, cg = env.src[ax], pmap[env.dst[ax]]
+        jb, jl = jg // N, jg % N
+        hit = env.nbr[jb, jl] == (cg % N)[:, None]
+        kk = hit.float().argmax(-1)
+        ok = hit.any(-1) & ~env.blocked[jb, jl, kk] & alive[jb, jl]
+        jb, jl, kk, ax = jb[ok], jl[ok], kk[ok], ax[ok]
+        E[jb, jl, kk] = True
+        W[jb, jl, kk] = W.view(-1)[ax]
+    newE = E & ~E_before
+    outdeg = E.sum(-1)
+    indeg = torch.zeros(B * N).index_add(0, env.dst, E.reshape(-1).float()).reshape(B, N)
+    over = (outdeg > cfg.max_out)[..., None] | (indeg > cfg.max_in)[torch.arange(B)[:, None, None], env.nbr]
+    E = E & ~(newE & over)
+    return E, W * E
+
+
+def test_clonal_sparse_clone_matches_dense_reference():
+    """The clone's lookups (sorted candidate keys) and sparse caps give the dense result; the degree cache is exact."""
+    for seed in range(3):
+        env, obs = _clonal_env(max_in=3, max_out=4)
+        B, N, K = env.B, env.N, env.K
+        g = torch.Generator().manual_seed(seed)
+        env.nbr[..., -4:] = torch.randint(0, N, (B, N, 4), generator=g)  # duplicates in the candidate lists
+        env.set_candidates(env.nbr.clone())
+        cl = env._claim(env._clonal_divide_mask())
+        b, p, c, _ = cl
+        vk = 0.3 * torch.randn(B, N, K, generator=g)
+        E_ref, W_ref = _dense_clone_ref(env, b, p, c, vk)
+        env._clonal_clone(b, p, c, vk)
+        assert torch.equal(env.E, E_ref) and torch.equal(env.W, W_ref)
+        o1, i1 = env.degrees()
+        env._deg_cache = None
+        o2, i2 = env.degrees()
+        assert torch.equal(o1, o2) and torch.equal(i1, i2)
