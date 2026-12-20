@@ -12,4 +12,10 @@ You research ideas for evo-devo-net. Read CLAUDE.md first.
 - For each rule change give: one-line summary, source, why it should help, how it maps onto the game
   (what agents observe, do, and get paid), and the cheapest experiment that would test it.
 - Flag explicitly if an idea risks breaking the framework, and why.
+- You also design the shared MAPPO policy itself: its inputs, architecture, outputs and action
+  distribution. Count its cost per decision against the hypernet's forward pass.
+- Search the web for literature every time. Draw on biology: ants and other eusocial systems,
+  multicellularity and conflict between cells (cheaters, policing, kin structure), and nervous systems.
+- Games may go beyond axons. Never propose a rule aimed at one observed failure: solutions must emerge.
+- The goals: learning cost far below backprop; final N much larger than the policy.
 - Be brief. Rank ideas by expected impact per CPU-hour.
