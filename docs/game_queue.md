@@ -23,3 +23,10 @@ No edits. Exclusive with twins.
 
 ## Earlier batch
 Twins (antithetic division), explorer/consolidator castes, clonal colonies with policing.
+
+## From log analysis (researcher, phase 9)
+- Collapse: u (motor saturation) drifts down 25-30 it before ret collapses; afterwards policy freezes ~97% NOOP,
+  entropy ~-1.1 (absorbing). s2 never learned: entropy 2.15 -> -0.03 by it 30, before reaching saturation.
+- Queue: (a) entropy-coef 0.01-0.03 (standard MAPPO setting) on LAT; (b) slow local observations: own output deviation
+  from long-run mean, tonic dopamine (slow G minus running best); (c) consolidation with agent-chosen hold time.
+- NOT used: per-agent heritable random code (equivalent to the HN markers the user removed).

@@ -8,7 +8,7 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal, kl_divergence
 
 from .config import ScaleModelConfig
-from .env import N_OPS, OP_CUT, OP_EDIT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W, OP_TWIN
+from .env import N_OPS, N_OPS_GAMES, OP_CUT, OP_EDIT, OP_PLAST, OP_POLICE, OP_PRICE, OP_PRUNE, OP_SET_ROLE, OP_SET_W, OP_TWIN
 
 NEG = -1e9
 
@@ -60,6 +60,11 @@ class LocalActorCritic(nn.Module):
                 self.cand_out[-1].bias[3].zero_()
             self.bias_head.weight.zero_()
             self.bias_head.bias.zero_()
+        if n_ops >= N_OPS_GAMES:                                           # games castes / colonies: SET_ROLE's own value mean
+            self.role_head = nn.Linear(E, 1)                               # (created last: older designs are unchanged)
+            with torch.no_grad():
+                self.role_head.weight.zero_()
+                self.role_head.bias.zero_()
 
     def _actor(self, obs):
         h = self.trunk(obs["own"])                                         # (...,E)
@@ -86,8 +91,13 @@ class LocalActorCritic(nn.Module):
     def _target_dist(op, tl, obs):
         """Target slot for set (own axon), prune (own axon) or cut (incoming axon from that candidate)."""
         is_p, is_c = (op == OP_PRUNE)[..., None], (op == OP_CUT)[..., None]
+        cut_m = obs["cut_mask"]
+        if "police_mask" in obs:                                           # game colonies: POLICE scores like CUT, own mask
+            is_po = (op == OP_POLICE)[..., None]
+            is_c = is_c | is_po
+            cut_m = torch.where(is_po, obs["police_mask"], cut_m)
         logits = torch.where(is_p, tl[..., 1], torch.where(is_c, tl[..., 2], tl[..., 0]))
-        mask = torch.where(is_p, obs["prune_mask"], torch.where(is_c, obs["cut_mask"], torch.where(
+        mask = torch.where(is_p, obs["prune_mask"], torch.where(is_c, cut_m, torch.where(
             (op == OP_SET_W)[..., None], obs["set_mask"], torch.ones_like(obs["set_mask"]))))
         return Categorical(logits=logits.masked_fill(~mask, NEG))
 
@@ -99,7 +109,15 @@ class LocalActorCritic(nn.Module):
 
     @staticmethod
     def _uses(op):
-        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT), (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST)   # target, value used
+        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE), \
+            (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST) | (op == OP_SET_ROLE)   # target, value used
+
+    def _vmean(self, h, op, b_mean):
+        """The scalar value's mean: SET_ROLE (games castes / colonies) has its own head; the rest use the bias head."""
+        if not hasattr(self, "role_head"):
+            return b_mean
+        mb = self.mean_bound
+        return torch.where(op == OP_SET_ROLE, mb * torch.tanh(self.role_head(h).squeeze(-1) / mb), b_mean)
 
     def decode(self, u, w_max):
         if self.latent:                                                    # u = [u0, a_1..a_K, z]: a_k = clip(f_k . z) in [-1, 1]
@@ -119,7 +137,7 @@ class LocalActorCritic(nn.Module):
         op = op_d.probs.argmax(-1) if deterministic else op_d.sample()
         t_d = self._target_dist(op, tl, obs)
         target = t_d.probs.argmax(-1) if deterministic else t_d.sample()
-        v_d = self._value_dist(op, target, w_mean, b_mean)
+        v_d = self._value_dist(op, target, w_mean, self._vmean(h, op, b_mean))
         u0 = v_d.mean if deterministic else v_d.sample()
         e_d = self._edit_dist(w_mean)
         uk = e_d.mean if deterministic else e_d.sample()
@@ -134,7 +152,7 @@ class LocalActorCritic(nn.Module):
             return self._evaluate_latent(obs, op, target, u)
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         t_d = self._target_dist(op, tl, obs)
-        v_d = self._value_dist(op, target, w_mean, b_mean)
+        v_d = self._value_dist(op, target, w_mean, self._vmean(h, op, b_mean))
         e_d = self._edit_dist(w_mean)
         ut, uv = (x.float() for x in self._uses(op))
         ue = ((op == OP_EDIT)[..., None] & obs["prune_mask"]).float()
@@ -181,7 +199,7 @@ class LocalActorCritic(nn.Module):
         t_d = self._target_dist(op, tl[..., :3], obs)
         target = t_d.probs.argmax(-1) if deterministic else t_d.sample()
         mb = self.mean_bound
-        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
+        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
         u0 = v_d.mean if deterministic else v_d.sample()
         z = z_d.mean if deterministic else z_d.sample()
         ue = (op == OP_EDIT) | (op == OP_TWIN)                             # TWIN: the same latent edit (+delta / -delta)
@@ -202,7 +220,7 @@ class LocalActorCritic(nn.Module):
             tl = h.new_zeros(*obs["set_mask"].shape, 4)
         t_d = self._target_dist(op, tl[..., :3], obs)
         mb = self.mean_bound
-        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
+        v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
         z = u[..., u.shape[-1] - self.r:]
         ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
         ut, uv = ut.float(), uv.float()
@@ -220,12 +238,12 @@ class LocalActorCritic(nn.Module):
             tl = self._scores(h, self.factors(obs), rows) if rows.any() else h.new_zeros(*obs["set_mask"].shape, 4)
             t_d = self._target_dist(op, tl[..., :3], obs)
             mb = self.mean_bound
-            v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
+            v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
             ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
             return [(op_d, None), (t_d, ut.float()), (v_d, uv.float()), (z_d, ue[..., None])]
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         t_d = self._target_dist(op, tl, obs)
-        v_d = self._value_dist(op, target, w_mean, b_mean)
+        v_d = self._value_dist(op, target, w_mean, self._vmean(h, op, b_mean))
         e_d = self._edit_dist(w_mean)
         ut, uv = (x.float() for x in self._uses(op))
         ue = ((op == OP_EDIT)[..., None] & obs["prune_mask"]).float()

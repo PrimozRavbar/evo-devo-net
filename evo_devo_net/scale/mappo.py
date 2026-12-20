@@ -81,6 +81,7 @@ class ScaleMAPPO:
         self.alpha = AlphaLearner(cfg.env.alpha, cfg.ppo.alpha_sigma).to(device)
         self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
         self.iteration = 0
+        self.agent_keys = AGENT_KEYS + tuple(getattr(self.env, "extra_agent_keys", ()))   # (colonies: + police_mask)
 
     def ramp(self, it: int) -> float:
         p = self.cfg.ppo
@@ -91,10 +92,9 @@ class ScaleMAPPO:
     def fee_now(self, it: int) -> float:
         return self.cfg.ppo.axon_fee * self.ramp(it)
 
-    @staticmethod
-    def _agent_obs(obs, N):
+    def _agent_obs(self, obs, N):
         """Per-agent view: environment-level keys broadcast over agents."""
-        o = {k: obs[k] for k in AGENT_KEYS}
+        o = {k: obs[k] for k in self.agent_keys}
         for k in ENV_KEYS:
             o[k] = obs[k][:, None].expand(-1, N, -1)
         return o
@@ -144,7 +144,7 @@ class ScaleMAPPO:
             z, env.alpha = None, torch.full((B,), self.cfg.env.alpha, device=dev)
         obs = env.reset()
         cont = (getattr(env, "age", None) or 0) > 0 and getattr(self, "_prev_G", None) is not None
-        buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
+        buf = {k: [] for k in self.agent_keys + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
         ops = torch.zeros(getattr(env, "n_ops", N_OPS), device=dev)
         self._n_awake = 0.0
         with torch.no_grad():
@@ -153,7 +153,7 @@ class ScaleMAPPO:
                 if sequential:
                     keep = env.actor_idx
                 op, target, u, logp, values = self._act(ao, obs.get("awake"), keep)
-                for k in AGENT_KEYS + ENV_KEYS:
+                for k in self.agent_keys + ENV_KEYS:
                     buf[k].append(ao[k][bi, keep])
                 for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
                     buf[k].append(v[bi, keep])
@@ -210,6 +210,8 @@ class ScaleMAPPO:
         if getattr(env, "cons", False) and getattr(env, "tag_start", None) is not None:   # tagging and capture
             stats["tagged"] = env.tag_list.numel() / max(env.E.sum().item(), 1)
             stats["tags"], stats["captures"], stats["reverts"] = env.n_tags, env.n_captures, env.n_reverts
+        if hasattr(env, "game_stats"):                                    # castes / colonies
+            stats.update(env.game_stats())
         M = env.M
         to_m = (env.nbr >= S) & (env.nbr < S + M)                         # axons whose target is a motor
         aw = (env.W * env.E).abs()
@@ -248,7 +250,7 @@ class ScaleMAPPO:
                 t0 = time.perf_counter()
                 bi, ai = awake.nonzero(as_tuple=True)
                 n = bi.shape[0]
-                sub = {k: obs[k][bi, ai] for k in ("own", "op_mask", "set_mask", "prune_mask", "cut_mask")}
+                sub = {k: obs[k][bi, ai] for k in self.agent_keys if k != "cand"}
                 if self.model.latent and env.cfg.lazy_cand:                # the latent head reads 4 factors per slot only
                     sub["cand"] = env.fac_obs(bi, ai)
                 else:
@@ -335,6 +337,8 @@ class ScaleMAPPO:
         m, K = self.model, self.env.K
         lin = lambda mod: sum(2 * l.in_features * l.out_features for l in mod.modules() if isinstance(l, nn.Linear))
         f = lin(m.trunk) + lin(m.op_head) + lin(m.bias_head) + lin(m.ctx) + lin(m.critic)
+        if hasattr(m, "role_head"):                                        # games castes / colonies
+            f += lin(m.role_head)
         if m.latent:                                                       # z head; per-axon expansion and candidate scores
             return float(f + lin(m.mu_head))                               # are counted per use (model.op_count)
         if m.linear:
@@ -384,7 +388,7 @@ class ScaleMAPPO:
             ep_run += 1
             for s in range(0, n, mb):
                 idx = perm[s : s + mb]
-                obs = {k: flat[k][idx] for k in AGENT_KEYS + ENV_KEYS}
+                obs = {k: flat[k][idx] for k in self.agent_keys + ENV_KEYS}
                 logp, ent, v = self.model.evaluate(obs, flat["op"][idx], flat["target"][idx], flat["u"][idx])
                 lr_ = logp - flat["logp"][idx]
                 ratio = lr_.exp()
@@ -431,7 +435,7 @@ class ScaleMAPPO:
         pf = self.policy_flops()
         n_dec = self._n_dec if sampled else 0
         n_tr = self._n_train if sampled else 0
-        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"],
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
         ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
         n_proc = getattr(self, "_ppo_samples", p.epochs * n_tr) if sampled else 0   # samples trained on (target-kl may stop early)
@@ -440,7 +444,7 @@ class ScaleMAPPO:
         if p.policy_anchor > 0:                                            # pi_slow forward (no backward) + KL terms; EMA of params
             n_par = sum(q.numel() for q in self.model.parameters())
             anc = n_proc * (pf + 10 * (self.model.n_ops + 2 * env.K)) + (4 * n_par if sampled else 0)
-        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"],
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"],
                  "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
                  "ppo": ppo_fl + anc, "body": 0.0}
         out = {"t_fwd": wall["fwd"]}
@@ -455,6 +459,8 @@ class ScaleMAPPO:
         out["tr_twins"] = tm["twins"] / max(wall["fwd"], 1e-9)
         out["or_cons"] = oc["cons"] / max(oc["fwd"], 1.0)                  # consolidate: tags, capture, expiry (O(tagged + edits))
         out["tr_cons"] = tm["cons"] / max(wall["fwd"], 1e-9)
+        out["or_games"] = oc["games"] / max(oc["fwd"], 1.0)                # castes / colonies: noise, traces, pooling, ops
+        out["tr_games"] = tm["games"] / max(wall["fwd"], 1e-9)
         out["or_anchor"] = anc / max(flops["fwd"], 1.0)                    # policy anchor: pi_slow forward, KL, EMA (in ppo)
         out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr

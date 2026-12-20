@@ -47,6 +47,8 @@ OP_TWIN, OP_APOPTOSE = 8, 9                                        # game "twins
 N_OPS_TWINS = 10
 OP_CAPTURE = 10                                                    # consolidate > 0 only (cheetah.py): synaptic capture
 N_OPS_CONS = 11
+OP_SET_ROLE, OP_DIVIDE, OP_POLICE = 11, 12, 13                     # games "castes" / "colonies" only (cheetah.py)
+N_OPS_GAMES = 14
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]

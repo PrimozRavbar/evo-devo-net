@@ -176,6 +176,15 @@ class ScaleEnvConfig:
     consolidate: int = 0         # >0 (cheetah): synaptic tagging and capture. Edits change the working weight W and tag
                                  # the edited axons for this many segments; op CAPTURE sets the consolidated w_c = W for
                                  # the agent's tagged axons; an expired tag reverts W to w_c
+    # game "castes" (explorer / consolidator; cheetah.py _caste_*): op SET_ROLE, value > 0: explorer with amplitude
+    # a = caste_a_max * value / w_max (noise a * N(0,1) on its output), value <= 0: consolidator
+    caste_a_max: float = 0.5
+    explorer_cost: float = 0.0   # castes: explorers pay explorer_cost * a^2 per control step (energy, leaves the system)
+    # game "colonies" (clonal colonies with policing; cheetah.py _colony_*): op DIVIDE (daughter in a dormant neighbour
+    # place keeps the colony id), op POLICE (cut one incoming axon from a non-colony sender), pay pooled over same-colony
+    # axon neighbours
+    police_cost: float = 0.0     # colonies: cost of one POLICE action (charged over the next segment, leaves the system)
+    divide_cost: float = 0.0     # colonies: cost of one DIVIDE action (same)
 
 
 @dataclass
