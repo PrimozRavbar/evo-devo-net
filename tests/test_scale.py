@@ -1388,3 +1388,146 @@ def test_clonal_sparse_clone_matches_dense_reference():
         env._deg_cache = None
         o2, i2 = env.degrees()
         assert torch.equal(o1, o2) and torch.equal(i1, i2)
+
+
+# ---------------------------------------------------------------- game "trophic" (trophic economy)
+def _tr_env(**kw):
+    a = dict(max_in=6, max_out=6, tr_T=1e-3)
+    a.update(kw)
+    return _game_env("trophic", **a)
+
+
+def test_trophic_masks_ops_and_defaults():
+    from evo_devo_net.scale.env import N_OPS_GAMES, OP_CUT, OP_DIVIDE, OP_EDIT, OP_NOOP, OP_SET_B, OP_SET_W
+    env, obs = _tr_env()
+    m = obs["op_mask"]
+    assert env.n_ops == N_OPS_GAMES and m.shape[-1] == N_OPS_GAMES and m[..., OP_NOOP].all()
+    allowed = [OP_NOOP, OP_EDIT, OP_SET_W, OP_CUT, OP_SET_B, OP_DIVIDE]
+    assert not m[..., [o for o in range(N_OPS_GAMES) if o not in allowed]].any()
+    md = m[~env.alive].clone(); md[:, OP_NOOP] = False
+    assert m[..., OP_CUT].any() and m[..., OP_EDIT].any() and not md.any()
+    T = env.cfg.tr_T
+    assert torch.equal(m[..., OP_DIVIDE], env.alive & env.hidden & (env.bank > 200 * T)) and not m[..., OP_DIVIDE].any()
+    env.bank[env.alive & env.hidden] = 300 * T
+    m = env.observe()["op_mask"]
+    assert torch.equal(m[..., OP_DIVIDE], env.alive & env.hidden)
+    e2, o2 = _game_env("none", max_in=6, max_out=6, tr_T=1e-3)             # trophic flags alone change nothing
+    assert not hasattr(e2, "tr_S") and o2["op_mask"].shape[-1] == 8
+
+
+def test_trophic_divide_twins_split_and_fee():
+    from evo_devo_net.scale.env import OP_DIVIDE
+    env, obs = _tr_env()
+    B, N, K, T = env.B, env.N, env.K, env.cfg.tr_T
+    env.bank[env.alive & env.hidden] = 300 * T
+    h = (env.alive & env.hidden)[0] & (env._free_near().any(-1)[0])
+    p = int((h.float() * (env.E[0].sum(-1) + 1)).argmax())
+    op, tg, value = _noop_ops(env)
+    op[0, p] = OP_DIVIDE
+    g = torch.Generator().manual_seed(1)
+    value[..., 1:] = env.cfg.w_max * torch.empty(B, N, K).uniform_(-1, 1, generator=g)
+    W0, E0, alive0 = env.W.clone(), env.E.clone(), env.alive.clone()
+    env._tr_ops(op, value)
+    c = int((env.alive[0] & ~alive0[0]).nonzero().squeeze(1))
+    lim = env.cfg.value_scale * env.cfg.w_max
+    d = env.cfg.w_delta * value[0, p, 1:] * E0[0, p]
+    assert torch.allclose(env.W[0, p], (W0[0, p] + d).clamp(-lim, lim) * E0[0, p]) and torch.equal(env.E[0, p], E0[0, p])
+    assert torch.isclose(env.bank[0, p], torch.tensor(140 * T)) and torch.isclose(env.bank[0, c], torch.tensor(140 * T))
+    assert torch.isclose(env.tr_fee[0, p], torch.tensor(20 * T))
+    n = 0
+    for k in env.E[0, c].nonzero().squeeze(1).tolist():
+        src = ((env.nbr[0, p] == env.nbr[0, c, k]) & E0[0, p]).nonzero().squeeze(1)[0]
+        assert torch.isclose(env.W[0, c, k], (W0[0, p, src] - d[src]).clamp(-lim, lim))
+        n += 1
+    assert n > 0 and env.n_tdiv == 1 and env.tr_born[0, c] and torch.equal(env.alive[1], alive0[1])
+    o1, i1 = env.degrees()
+    env._deg_cache = None
+    o2, i2 = env.degrees()
+    assert torch.equal(o1, o2) and torch.equal(i1, i2)
+    # poor agents' DIVIDE is a NOOP; no division without the op
+    env.bank[env.alive & env.hidden] = 100 * T
+    na = int(env.alive.sum())
+    op2, tg2, v2 = _noop_ops(env)
+    op2[env.alive & env.hidden] = OP_DIVIDE
+    env._tr_ops(op2, v2)
+    assert int(env.alive.sum()) == na
+
+
+def test_trophic_pay_one_hop_budget_and_stock():
+    env, obs = _tr_env()
+    B, N, T, seg = env.B, env.N, env.cfg.tr_T, env.seg
+    live = env.E.reshape(-1).nonzero().squeeze(1)
+    g = torch.Generator().manual_seed(3)
+    env.z_obs.reshape(-1)[live] = torch.randn(len(live), generator=g)
+    S0 = torch.rand(B, N, generator=g) * 10 * T * seg * (env.alive & ~env.is_input[None])
+    env.tr_S = S0.clone()
+    up = env._tr_pay(live)
+    w, z = env.W.reshape(-1)[live], env.z_obs.reshape(-1)[live]
+    s = w.abs() * torch.relu(torch.sign(w) * z)
+    dst, src = env.dst[live], env.src[live]
+    ssum = torch.zeros(B * N).index_add_(0, dst, s)
+    issuer = (env.alive & ~env.is_input[None]).reshape(-1)
+    cl = issuer & (ssum > 0)
+    given = (T * seg * cl + 0.1 * S0.reshape(-1) * cl).sum() / seg
+    assert torch.isclose(env.credit.sum(), given, rtol=1e-4)               # every claimed budget paid, nothing more
+    unc = issuer & ~cl
+    assert unc.any() and torch.allclose(env.tr_S.reshape(-1)[unc], (S0.reshape(-1)[unc] + T * seg).clamp(max=50 * T * seg))
+    assert torch.allclose(env.tr_S.reshape(-1)[cl], 0.9 * S0.reshape(-1)[cl])
+    paid = torch.zeros(B * N, dtype=torch.bool); paid[src[s > 0]] = True   # only owners of claiming axons are paid
+    assert (env.credit.reshape(-1)[~paid] == 0).all()
+    h = env.alive & env.hidden
+    n_out = env.E.sum(-1).float()
+    ws = (env.W.abs() * env.E).sum(-1)
+    assert torch.allclose(up, T * (0.5 + 0.01 * n_out + 0.01 * ws) * h, atol=1e-9)
+    env.tr_S = torch.full((B, N), 49.5 * T * seg)                          # the stock is capped
+    env.z_obs.zero_()
+    env._tr_pay(live)
+    assert env.tr_S.max() <= 50 * T * seg + 1e-9
+
+
+def test_trophic_bankruptcy_sparse_kill_and_wake():
+    env, obs = _tr_env()
+    B, N = env.B, env.N
+    h = env.alive & env.hidden
+    i = int((h[0].float() * (env.E[0].sum(-1) + env.incoming()[0].sum(-1) + 1)).argmax())
+    dead = torch.zeros(B, N, dtype=torch.bool); dead[0, i] = True
+    E0 = env.E.clone()
+    env._tr_kill(dead)
+    assert not env.alive[0, i] and not env.E[0, i].any() and not env.incoming()[0, i].any()
+    ax_in = (env.dst == i) & E0.reshape(-1)                                # env 0 only (dst global index)
+    assert not env.E.reshape(-1)[ax_in].any()
+    keep = E0.clone(); keep[0, i] = False; keep.view(-1)[ax_in] = False
+    assert torch.equal(env.E, keep)
+    o1, i1 = env.degrees()
+    env._deg_cache = None
+    o2, i2 = env.degrees()
+    assert torch.equal(o1, o2) and torch.equal(i1, i2)
+    # wake: a neighbour's degree change alone wakes nobody (only own events, dopamine and chance)
+    env.cfg.wake_bg, env.cfg.wake_dop = 0.0, 0.0
+    env.t = 1                                                              # (t == 0 at age 0: everyone wakes)
+    env._tev = None
+    env._tr_wake()
+    _, indeg = env.degrees()
+    st = env._tev
+    st["c_var"] = torch.ones_like(st["c_var"])
+    E1 = env.E.clone()
+    j = int((E1[0].sum(-1)).argmax())
+    k = int(E1[0, j].float().argmax())
+    tgt = int(env.nbr[0, j, k])
+    env.E = env.E.clone(); env.E[0, j, k] = False                         # j loses an own axon: j wakes, its target does not
+    w = env._tr_wake()
+    assert w[0, j] and (tgt == j or not w[0, tgt]) and int(w.sum()) == 1
+
+
+def test_trophic_ppo_runs():
+    cfg = _local_cheetah_cfg(game="trophic", init_alive=48, max_in=4, max_out=8, tr_T=1e-3, k_near=32, k_far=8)
+    cfg.model.edit_head = "latent"
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    assert cfg.model.latent_r == 7
+    hist = algo.train(2)
+    h = hist[-1]
+    assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and h["or_clonal"] > 0 and "t_live" in h
+    cfg2 = _local_cheetah_cfg(game="trophic", init_alive=48, max_in=4, max_out=8, tr_T=1e-3, k_near=32, k_far=8,
+                              tr_plus_edit=True)
+    cfg2.model.edit_head = "latent"
+    assert torch.isfinite(torch.tensor(ScaleMAPPO(cfg2, torch.device("cpu")).train(1)[-1]["G"]))

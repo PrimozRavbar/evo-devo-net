@@ -202,6 +202,24 @@ class ScaleEnvConfig:
                                  # bank > div_bank; target / free place checked once at the op (invalid: a NOOP).
                                  # O(1) per decider instead of O(K)
     clonal_every: int = 1        # clonal: income (L, trophic shares) recomputed every k segments; paid each segment
+    # game "trophic" (trophic economy; cheetah.py _tr_*): ops NOOP, EDIT (latent), SET_W, CUT, SET_B, DIVIDE. Each live
+    # non-sensor HN issues tr_T per control step, split once per segment over its input axons by
+    # s_ij = |w| relu(sign(w) zhat - tr_theta) (zhat: the axon's own synapse evidence, slow average); with no claim the
+    # budget goes to its capped demand stock S_j (cap tr_stock_cap T seg), of which tr_release is added to the payout of
+    # the next claimed segment. Upkeep per step (hidden): T (tr_upkeep + tr_axon n_out + tr_wsum sum |w_out|). DIVIDE (bank >
+    # tr_div_bank T, a dormant near place, checked at the op): fee tr_div_fee T, twins w + delta (parent) / w - delta
+    # (child), delta = the decision's latent edit; bank 50/50. Death only by bankruptcy. Reward: own net income / T.
+    tr_T: float = 1e-4
+    tr_theta: float = 0.0
+    tr_release: float = 0.1
+    tr_stock_cap: float = 50.0
+    tr_upkeep: float = 0.5
+    tr_axon: float = 0.01
+    tr_wsum: float = 0.01
+    tr_div_fee: float = 20.0
+    tr_div_bank: float = 200.0
+    tr_bank0: float = 100.0      # initial bank of the live hidden HNs, in units of T
+    tr_plus_edit: bool = False   # variant: income + T x the edit x z pay (the local game's credit)
     # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
     # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per
     # control step). Coupled HNs mix activity one hop per step (x += junction_g (mean partner x - x)), share noise (own

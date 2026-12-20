@@ -140,7 +140,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
-    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal"], default=e.game,
+    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic"], default=e.game,
                     help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
                          "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
     ap.add_argument("--slot-pay", type=float, default=e.slot_pay, help="clonal: income per own out axon per step x tanh(L)")
@@ -153,6 +153,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--growth-cone", type=int, default=e.growth_cone, help="clonal: probation axons allowed above max_out")
     ap.add_argument("--clonal-lazy", action="store_true", help="clonal: no per-candidate CONTEST / DIVIDE masks; checked at the op")
     ap.add_argument("--clonal-every", type=int, default=e.clonal_every, help="clonal: income recomputed every k segments")
+    ap.add_argument("--trophic-T", type=float, default=e.tr_T, help="trophic: budget T per live non-sensor HN per step")
+    ap.add_argument("--trophic-theta", type=float, default=e.tr_theta, help="trophic: claim threshold on sign(w) zhat")
+    ap.add_argument("--trophic-release", type=float, default=e.tr_release, help="trophic: stock fraction paid out per claimed segment")
+    ap.add_argument("--trophic-bank0", type=float, default=e.tr_bank0, help="trophic: initial bank (units of T)")
+    ap.add_argument("--trophic-plus-edit", action="store_true", help="trophic: income + T x the edit x z pay")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
     ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
@@ -191,6 +196,8 @@ def parse() -> ScaleConfig:
     e.clonal_lazy, e.clonal_every = a.clonal_lazy, a.clonal_every
     if a.game == "clonal":                                                 # latent factors + target full, own e
         cfg.model.latent_r = 7
+    e.tr_T, e.tr_theta, e.tr_release, e.tr_bank0, e.tr_plus_edit = (a.trophic_T, a.trophic_theta, a.trophic_release,
+                                                                    a.trophic_bank0, a.trophic_plus_edit)
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
@@ -333,7 +340,8 @@ def main():
                       + (f"  anchor ops {rec['or_anchor']:.4f}" if cfg.ppo.policy_anchor > 0 else "")
                       + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else "")
                       + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else "")
-                      + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else ""), flush=True)
+                      + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else "")
+                      + (f"  trophic ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "trophic" else ""), flush=True)
             if cfg.env.task == "csc":
                 print(f"  csc {cfg.env.csc_variant}: ret fwd {rec['ret_fwd']:+7.1f}  bwd {rec['ret_bwd']:+7.1f}  f15 {rec['ret_f15']:+7.1f}"
                       f"  b15 {rec['ret_b15']:+7.1f}  switches {rec['csc_switches']}", flush=True)
@@ -347,6 +355,11 @@ def main():
             if cfg.env.game == "clonal":
                 print(f"  clonal: live/env {rec.get('c_live', 0):.1f}  L {rec.get('c_L', 0):+.5f}  contests {rec.get('contests', 0)}"
                       f"  won {rec.get('c_won', 0)}  lost {rec.get('c_lost', 0)}  divides {rec.get('c_div', 0)}  dies {rec.get('c_die', 0)}", flush=True)
+            if cfg.env.game == "trophic":
+                print(f"  trophic: live/env {rec.get('t_live', 0):.1f}  divides {rec.get('t_div', 0)}  deaths {rec.get('t_death', 0)}"
+                      f"  bank/T {rec.get('t_bank', 0):.1f}  inc/T {rec.get('t_inc', 0):.3f}  stock {rec.get('t_stock', 0):.3f}"
+                      f"  claimed {rec.get('t_claim', 0):.3f}  out/HN {rec.get('t_out', 0):.1f}"
+                      f"  wakes inc/axon/bank/born/dop/bg {rec.get('t_wake', '')}", flush=True)
             if cfg.env.game == "junctions":
                 print(f"  junctions: mean degree {rec.get('j_deg', 0):.3f}  coupled frac {rec.get('j_frac', 0):.3f}  junctions/env {rec.get('j_n', 0):.1f}"
                       f"  opens {rec.get('j_open', 0)}  closes {rec.get('j_close', 0)}  police {rec.get('police', 0)}", flush=True)

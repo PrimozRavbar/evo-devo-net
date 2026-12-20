@@ -74,7 +74,7 @@ class ScaleMAPPO:
     def __init__(self, cfg: ScaleConfig, device: torch.device):
         self.cfg, self.device = cfg, device
         self.env = make_env(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
-        clonal = getattr(self.env, "clonal", False)
+        clonal = getattr(self.env, "clonal", False) or getattr(self.env, "tgame", False)   # trophic: DIVIDE uses z too
         if clonal:                                                        # factors + target full, own e: latent_r = 7
             if cfg.model.edit_head != "latent":
                 raise ValueError("game clonal: needs --edit-head latent (DIVIDE / CONTEST values come from the latent z)")
@@ -505,7 +505,7 @@ class ScaleMAPPO:
         out["tr_games"] = tm["games"] / max(wall["fwd"], 1e-9)
         out["or_ext"] = oc["ext"] / max(oc["fwd"], 1.0)                    # junctions / osc / slow obs / tag choice (new rules)
         out["tr_ext"] = tm["ext"] / max(wall["fwd"], 1e-9)
-        if getattr(env, "clonal", False):                                  # clonal: contest masks, incumbent pick, resolution, L
+        if getattr(env, "clonal", False) or getattr(env, "tgame", False):  # clonal: contest masks, incumbent pick, resolution, L
             out["or_clonal"] = oc["clonal"] / max(oc["fwd"], 1.0)
             out["tr_clonal"] = tm["clonal"] / max(wall["fwd"], 1e-9)
         out["or_anchor"] = anc / max(flops["fwd"], 1.0)                    # policy anchor: pi_slow forward, KL, EMA (in ppo)
