@@ -231,6 +231,8 @@ class ScaleMAPPO:
         stats["b_hidden"] = env.bias[:, S + M:].abs().mean().item()
         stats["w_to_motor"] = (aw * to_m).sum((1, 2)).mean().item() / M     # summed |w| into each motor
         stats["zcorr"] = getattr(env, "zcorr", 0.0)
+        if getattr(env, "vp", False):                                     # value port: explained variance (diagnostic)
+            stats.update({k: env.vp_ev.get(k, float("nan")) for k in ("ev_v", "ev_lin", "ev_port", "vp_std")})
         stats["w_mean"] = (aw.sum() / env.E.sum().clamp(min=1)).item()
         return stats
 

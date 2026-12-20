@@ -140,6 +140,15 @@ class CheetahEnv(ScaleEnv):
         role = torch.full((self.N,), ROLE_HID, dtype=torch.long, device=device)
         role[:S] = ROLE_IN
         role[self.out_slice] = ROLE_OUT
+        self.vp = cfg.value_port                                           # game B: value port (an output HN, no body part)
+        self.n_vp = int(self.vp)
+        if self.vp:
+            assert cfg.n_agents > S + M, "value port: not enough agents"
+            if cfg.dop_baseline != "td" or cfg.local_post != "noise" or cfg.game != "none" or cfg.neuron != "tanh" \
+                    or cfg.eff_noise or cfg.task != "cheetah":
+                raise ValueError("value port: needs dop_baseline td, local_post noise, game none, tanh neurons, no eff_noise")
+            self.vp_idx = S + M
+            role[self.vp_idx] = ROLE_OUT
         self.role = role
         self.role_oh = torch.nn.functional.one_hot(role, 3).float()
         self.is_input = role == ROLE_IN
@@ -148,6 +157,8 @@ class CheetahEnv(ScaleEnv):
         self.world = None
         port = torch.zeros(self.N, 3, device=device)
         port[: S + M] = _ports(device, self.csc)
+        if self.vp:
+            port[S + M, 2] = -0.5                                          # kind: value port
         self.port = port
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
@@ -259,6 +270,8 @@ class CheetahEnv(ScaleEnv):
         ns = torch.zeros(self.N, device=device)
         ns[self.out_slice] = cfg.motor_noise
         ns[S + M:] = 0.0 if self.castes else cfg.hidden_noise              # castes: hidden noise only from explorers
+        if self.vp:
+            ns[self.vp_idx] = cfg.motor_noise                              # the value port explores like a motor
         self.noise_scale = ns                                              # each neuron's own noise
         self.reset_timing()
 
@@ -287,6 +300,7 @@ class CheetahEnv(ScaleEnv):
             self.m_trace.zero_()                                           # a new body: the torque history is gone
         self.body_ctr = 0
         self._s_next = None
+        self.vp_prev = None                                                # value port: no TD error across a body reset
         self.ep_ret = torch.zeros(self.B, device=self.device)               # summed task reward (the usual return)
         if self.csc:
             self.csc_cur = TaskReturns()
@@ -367,6 +381,7 @@ class CheetahEnv(ScaleEnv):
         self.m_trace = torch.zeros(B, N, device=dev)                       # per neuron: trace of its own noise
         self.r_base = None                                                 # per env: running reward
         self.v_pred = torch.zeros(B, self.S + 1, device=dev)               # per env: reward prediction weights (lms)
+        self.vp_prev, self.vp_ema, self.vp_buf, self.vp_ev = None, None, None, {}   # value port: last (V, r), EMA delta^2
         self.axon_earn = torch.zeros(B, N, self.K, device=dev)             # per axon: payments received last segment
         self.earn_avg = torch.zeros(B, N, self.K, device=dev)              # per axon: their slow average (observed)
         self.earn_avg_d = torch.zeros(B, N, self.K, device=dev)            # ... of the dopamine channel
@@ -376,7 +391,7 @@ class CheetahEnv(ScaleEnv):
         self.bank = torch.zeros(B, N, device=dev)
         self.births = self.deaths = 0
         hid = torch.zeros(N, dtype=torch.bool, device=dev)
-        hid[self.S + self.M:] = True
+        hid[self.S + self.M + self.n_vp:] = True
         if cfg.upkeep > 0:
             dormant = hid & (torch.rand(B, N, generator=self.gen, device=dev) >= cfg.alive_frac)
             self._kill(dormant)
@@ -621,7 +636,7 @@ class CheetahEnv(ScaleEnv):
         crow_s[1:] = self.E.reshape(B * N, -1).sum(-1).cumsum(0)       # the same axons by owner (flat order of live): the
         Ms = torch.sparse_csr_tensor(crow_s.to(torch.int32), dst.to(torch.int32), wf, size=(B * N, B * N),
                                      check_invariants=False)           # pattern of the sampled synapse statistic
-        P_s, Q_s = [], []                                              # sampled pre / dopamine x post
+        P_s, Q_s, Qv_s, vp_l = [], [], [], []                          # sampled pre / dopamine x post / value x post
         noise_post = cfg.local_post == "noise"
         A, BN = live.shape[0], B * N
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
@@ -629,6 +644,8 @@ class CheetahEnv(ScaleEnv):
             ops["fwd"] += self.seg * (2 * A + 3 * BN)                  # gather x w, scatter-add, bias, tanh
             ops["hebb"] += self.seg * ((6 if noise_post else 9) * BN + 2 * BN) \
                 + len(range(0, self.seg, cfg.local_stride)) * 4 * A    # noise, traces, bias stat; sampled synapse stat
+            if self.vp:                                                # value port: V, TD error, EMA (O(B) per step);
+                ops["hebb"] += self.seg * 12 * B + len(range(0, self.seg, cfg.local_stride)) * (BN + 2 * A)   # z_v samples
         tw_on = self.twins and bool((self.tw_sib >= 0).any())             # twins: turn-taking and pair pay sums, O(N)/step
         if tw_on:
             in_pair, tw_k = self.tw_sib >= 0, cfg.twin_period
@@ -779,8 +796,12 @@ class CheetahEnv(ScaleEnv):
             if cfg.dop_baseline == "td":                                   # dopamine = TD error of a value predicted from the
                 one = torch.ones(B, 1, device=self.device)                 # body state (delta rule; part of the global signal)
                 phi, phi2 = torch.cat([s, one], -1), torch.cat([self._s_next, one], -1)
-                dop = r + cfg.td_gamma * (self.v_pred * phi2).sum(-1) - (self.v_pred * phi).sum(-1)
+                vl_s = (self.v_pred * phi).sum(-1)
+                dop = r + cfg.td_gamma * (self.v_pred * phi2).sum(-1) - vl_s
                 self.v_pred = self.v_pred + cfg.lms_rate * dop[:, None] * phi / phi.pow(2).sum(-1, keepdim=True)
+                if self.vp:                                                # value port: V = mix V_lin + V_port; the port's
+                    dop, g_v = self._vp_td(vl_s, x[:, self.vp_idx], r)     # V(s_t) is known after step t's forward, so
+                    vp_l.append(torch.stack([r, vl_s, x[:, self.vp_idx]], -1))   # dopamine lags one step (V_lin fit as before)
             elif cfg.dop_baseline == "lms":                                  # dopamine = reward prediction error: the reward
                 phi = torch.cat([s, torch.ones(B, 1, device=self.device)], -1)   # predicted from the body state before
                 dop = r - (self.v_pred * phi).sum(-1)                      # the action (delta rule; part of the global signal)
@@ -831,6 +852,8 @@ class CheetahEnv(ScaleEnv):
             zb_acc = zb_acc + dlq                                      # (bias statistic)
             if step_i % cfg.local_stride == 0:                         # synapse: dopamine x pre x post, sampled
                 P_s.append(self.lp); Q_s.append(dlq)                   # (summed over axons once per segment)
+                if self.vp:                                            # value stat: -(delta^2 - EMA) x own post trace
+                    Qv_s.append((g_v[:, None] * self.lq.view(B, N)).view(-1))
             xa_l.append(x), us.append(u), rs.append(r)
             if tm is not None:
                 tm["hebb"] += clk() - t3
@@ -843,11 +866,18 @@ class CheetahEnv(ScaleEnv):
             z_acc = torch.sparse.sampled_addmm(Ms, torch.stack(P_s, 1), torch.stack(Q_s, 0), beta=0.0).values()
         else:
             z_acc = torch.zeros(A, device=self.device)
+        z_v = None
+        if self.vp:                                                    # same pattern, same samples: z_v per existing axon
+            z_v = torch.sparse.sampled_addmm(Ms, torch.stack(P_s, 1), torch.stack(Qv_s, 0), beta=0.0).values() \
+                if P_s else torch.zeros(A, device=self.device)
+            self._vp_diag(torch.stack(vp_l))                           # diagnostic only (logged): explained variance
         t4 = clk()
-        self._local_credit(z_acc, zb_acc, live, own=src, cnt=(crow_s[1:] - crow_s[:-1]).float())
+        self._local_credit(z_acc, zb_acc, live, own=src, cnt=(crow_s[1:] - crow_s[:-1]).float(), z_v=z_v)
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
+            if self.vp:
+                self.op_count["credit"] += 6 * A + 2 * BN                  # z_v: own rms, normalize, z_r + beta z_v
         if self.clonal:                                                    # contests resolved; L and slot income (once per segment)
             tc0 = clk()
             n_pr = self._clonal_resolve()
@@ -1065,7 +1095,42 @@ class CheetahEnv(ScaleEnv):
             self.z_obs = torch.zeros(B, N, self.K, device=dev)
             self.zb_obs = torch.zeros(B, N, device=dev)
 
-    def _local_credit(self, z, zb_acc, live, own=None, cnt=None):
+    def _vp_td(self, vl_s, xp, r):
+        """Value port: V_t = mix V_lin(s_t) + scale x_port(t); returns the TD error of the previous step
+        delta = r_{t-1} + gamma V_t - V_{t-1} (dopamine, (B,)) and -(delta^2 - EMA delta^2) (B,). Global (per env)."""
+        cfg = self.cfg
+        v_now = cfg.value_port_mix * vl_s + cfg.value_port_scale * xp
+        if self.vp_prev is None:                                           # first step of a body: no TD error yet
+            dop = torch.zeros_like(r)
+        else:
+            dop = self.vp_prev[1] + cfg.td_gamma * v_now - self.vp_prev[0]
+        self.vp_prev = (v_now, r)
+        d2 = dop * dop
+        if self.vp_ema is None:
+            self.vp_ema = d2.clone()
+        g = -(d2 - self.vp_ema)
+        self.vp_ema = self.vp_ema + cfg.value_ema * (d2 - self.vp_ema)
+        return dop, g
+
+    def _vp_diag(self, new, H=400, K=200):
+        """Diagnostic only (never used by the game): explained variance of V, V_lin and the port (on the residual
+        of mix V_lin) vs the discounted return over K steps + gamma^K V_lin, on a rolling window of H steps."""
+        cfg = self.cfg
+        buf = new if self.vp_buf is None else torch.cat([self.vp_buf, new], 0)
+        self.vp_buf = buf = buf[-H:]
+        if buf.shape[0] < H:
+            return
+        r, vl, vp = buf[..., 0], buf[..., 1], cfg.value_port_scale * buf[..., 2]
+        T = H - K
+        disc = cfg.td_gamma ** torch.arange(K, dtype=r.dtype, device=r.device)
+        idx = torch.arange(T, device=r.device)[:, None] + torch.arange(K, device=r.device)[None]
+        G = (r[idx] * disc[None, :, None]).sum(1) + cfg.td_gamma ** K * vl[K:K + T]
+        mvl = cfg.value_port_mix * vl[:T]
+        ev = lambda y, p: 1.0 - ((y - p).var() / (y.var() + 1e-12)).item()
+        self.vp_ev = {"ev_v": ev(G, mvl + vp[:T]), "ev_lin": ev(G, vl[:T]), "ev_port": ev(G - mvl, vp[:T]),
+                      "vp_std": vp.std().item()}
+
+    def _local_credit(self, z, zb_acc, live, own=None, cnt=None, z_v=None):
         """Strictly local game. Each neuron's statistics this segment: per own axon, dopamine x its own
         output (pre) x the target's post signal; for its bias, dopamine x its own post trace.
         Its own reward: the edits it made before this segment, scored by this fresh, independent evidence
@@ -1080,6 +1145,9 @@ class CheetahEnv(ScaleEnv):
             cnt = torch.zeros(BN, device=dev).index_add(0, own, torch.ones_like(z))
         rms = (ss / cnt.clamp(min=1)).sqrt()
         zn = z / (rms.index_select(0, own) + 1e-12)                        # scaled by the neuron's own axons only
+        if z_v is not None:                                                # value port: the value statistic, scaled the same
+            rv = (torch.zeros(BN, device=dev).index_add(0, own, z_v * z_v) / cnt.clamp(min=1)).sqrt()   # way, added
+            zn = zn + cfg.value_beta * z_v / (rv.index_select(0, own) + 1e-12)
         zb = zb_acc.reshape(B, N)
         self.zb_sq = self.zb_sq + cfg.earn_rate * (zb.pow(2) - self.zb_sq)
         zbn = zb / (self.zb_sq.sqrt() + 1e-12)                            # scaled by its own running size
@@ -1112,7 +1180,7 @@ class CheetahEnv(ScaleEnv):
     @property
     def hidden(self):
         h = torch.zeros(self.N, dtype=torch.bool, device=self.device)
-        h[self.S + self.M:] = True
+        h[self.S + self.M + self.n_vp:] = True
         return h
 
     def _kill(self, dead):
