@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-from torch.distributions import Categorical, Normal
+from torch.distributions import Categorical, Normal, kl_divergence
 
 from .config import ScaleModelConfig
 from .env import N_OPS, OP_CUT, OP_EDIT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W, OP_TWIN
@@ -209,3 +209,40 @@ class LocalActorCritic(nn.Module):
         logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) + ue * z_d.log_prob(z).sum(-1)
         ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + ue * z_d.entropy().sum(-1)
         return logp, ent, self.values(obs, h)
+
+    # ------------------------------------------------------------------ policy consolidation (--policy-anchor)
+    def _dists(self, obs, op, target):
+        """The policy's distributions at the taken discrete actions: [(dist, weight)], weight (...,) or (...,K)."""
+        if self.latent:
+            h, op_d, z_d, b_mean = self._latent_heads(obs)
+            ut, uv = self._uses(op)
+            rows = ut | (op == OP_SET_W)
+            tl = self._scores(h, self.factors(obs), rows) if rows.any() else h.new_zeros(*obs["set_mask"].shape, 4)
+            t_d = self._target_dist(op, tl[..., :3], obs)
+            mb = self.mean_bound
+            v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
+            ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
+            return [(op_d, None), (t_d, ut.float()), (v_d, uv.float()), (z_d, ue[..., None])]
+        h, op_d, tl, w_mean, b_mean = self._actor(obs)
+        t_d = self._target_dist(op, tl, obs)
+        v_d = self._value_dist(op, target, w_mean, b_mean)
+        e_d = self._edit_dist(w_mean)
+        ut, uv = (x.float() for x in self._uses(op))
+        ue = ((op == OP_EDIT)[..., None] & obs["prune_mask"]).float()
+        return [(op_d, None), (t_d, ut), (v_d, uv), (e_d, ue)]
+
+    def kl_from(self, slow, obs, op, target):
+        """KL(pi_slow || pi) per sample, summed over the decision's parts (op; target, value and edit given the
+        taken op and target). slow: a LocalActorCritic of the same design (no gradient through it)."""
+        with torch.no_grad():
+            ds = slow._dists(obs, op, target)
+        dp = self._dists(obs, op, target)
+        kl = 0.0
+        for (a, w), (b, _) in zip(ds, dp):
+            k = kl_divergence(a, b)
+            if w is not None:
+                k = k * w
+            if k.dim() > op.dim():
+                k = k.sum(-1)
+            kl = kl + k
+        return kl

@@ -207,6 +207,9 @@ class ScaleMAPPO:
         if getattr(env, "twins", False):                                  # twins game: pairs now, twin births, apoptoses
             stats["pairs"] = (env.tw_sib >= 0).sum().item() / 2 / env.B
             stats["tw_births"], stats["apoptoses"] = env.twin_births, env.apoptoses
+        if getattr(env, "cons", False) and getattr(env, "tag_start", None) is not None:   # tagging and capture
+            stats["tagged"] = env.tag_list.numel() / max(env.E.sum().item(), 1)
+            stats["tags"], stats["captures"], stats["reverts"] = env.n_tags, env.n_captures, env.n_reverts
         M = env.M
         to_m = (env.nbr >= S) & (env.nbr < S + M)                         # axons whose target is a motor
         aw = (env.W * env.E).abs()
@@ -325,33 +328,7 @@ class ScaleMAPPO:
 
     def update_flat(self, flat):
         """PPO on a flat batch of decisions (from rollout_sampled)."""
-        p = self.cfg.ppo
-        n = flat["adv"].shape[0]
-        mb = max(1, n // p.minibatches)
-        logs = {"pi_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "clipfrac": 0.0}
-        count = 0
-        for _ in range(p.epochs):
-            perm = torch.randperm(n, device=self.device)
-            for s in range(0, n, mb):
-                idx = perm[s : s + mb]
-                obs = {k: flat[k][idx] for k in AGENT_KEYS + ENV_KEYS}
-                logp, ent, v = self.model.evaluate(obs, flat["op"][idx], flat["target"][idx], flat["u"][idx])
-                ratio = (logp - flat["logp"][idx]).exp()
-                a = flat["adv"][idx]
-                pi_loss = -torch.min(ratio * a, ratio.clamp(1 - p.clip, 1 + p.clip) * a).mean()
-                v_loss = (v - flat["ret"][idx]).pow(2).mean()
-                ent = ent.mean()
-                loss = pi_loss + p.value_coef * v_loss - p.entropy_coef * ent
-                self.opt.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
-                self.opt.step()
-                logs["pi_loss"] += pi_loss.item()
-                logs["v_loss"] += v_loss.item()
-                logs["entropy"] += ent.item()
-                logs["clipfrac"] += ((ratio - 1).abs() > p.clip).float().mean().item()
-                count += 1
-        return {k: v / max(count, 1) for k, v in logs.items()}
+        return self._ppo_epochs(flat)
 
     def policy_flops(self) -> float:
         """Analytic flops of one decision (multiply-adds count 2): trunk, heads, per-candidate part, critic."""
@@ -383,32 +360,69 @@ class ScaleMAPPO:
         flat = {k: v.reshape(-1, *v.shape[3:]) for k, v in batch.items()}
         flat["adv"], flat["ret"] = adv.reshape(-1), ret.reshape(-1, 2)
         flat.pop("alpha")
+        return self._ppo_epochs(flat)
+
+    def _ppo_epochs(self, flat):
+        """PPO epochs on a flat batch. Optional: beta * KL(pi_slow || pi) (policy consolidation, pi_slow an EMA
+        of the policy, --policy-anchor), and an early stop of the epochs once a minibatch's approx KL(old, new)
+        exceeds --target-kl. Logs both KLs and the epochs run."""
+        p = self.cfg.ppo
         n = flat["adv"].shape[0]
         mb = max(1, n // p.minibatches)
-        logs = {"pi_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "clipfrac": 0.0}
-        count = 0
+        logs = {"pi_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "clipfrac": 0.0, "approx_kl": 0.0}
+        anchor = p.policy_anchor > 0
+        if anchor:
+            if getattr(self, "slow", None) is None:                        # pi_slow starts as the current policy
+                import copy
+                self.slow = copy.deepcopy(self.model)
+                for q in self.slow.parameters():
+                    q.requires_grad_(False)
+            logs["anchor_kl"] = 0.0
+        count, ep_run, stop, n_proc = 0, 0, False, 0
         for _ in range(p.epochs):
             perm = torch.randperm(n, device=self.device)
+            ep_run += 1
             for s in range(0, n, mb):
                 idx = perm[s : s + mb]
                 obs = {k: flat[k][idx] for k in AGENT_KEYS + ENV_KEYS}
                 logp, ent, v = self.model.evaluate(obs, flat["op"][idx], flat["target"][idx], flat["u"][idx])
-                ratio = (logp - flat["logp"][idx]).exp()
+                lr_ = logp - flat["logp"][idx]
+                ratio = lr_.exp()
                 a = flat["adv"][idx]
                 pi_loss = -torch.min(ratio * a, ratio.clamp(1 - p.clip, 1 + p.clip) * a).mean()
                 v_loss = (v - flat["ret"][idx]).pow(2).mean()
                 ent = ent.mean()
                 loss = pi_loss + p.value_coef * v_loss - p.entropy_coef * ent
+                if anchor:                                                 # stay near the slow policy (on this batch)
+                    akl = self.model.kl_from(self.slow, obs, flat["op"][idx], flat["target"][idx]).mean()
+                    loss = loss + p.policy_anchor * akl
+                    logs["anchor_kl"] += akl.item()
                 self.opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
                 self.opt.step()
+                with torch.no_grad():
+                    kl_old = ((ratio - 1) - lr_).mean().item()             # approx KL(old, new) (k3 estimator)
                 logs["pi_loss"] += pi_loss.item()
                 logs["v_loss"] += v_loss.item()
                 logs["entropy"] += ent.item()
                 logs["clipfrac"] += ((ratio - 1).abs() > p.clip).float().mean().item()
+                logs["approx_kl"] += kl_old
                 count += 1
-        return {k: v / count for k, v in logs.items()}
+                n_proc += idx.numel()
+                if p.target_kl > 0 and kl_old > p.target_kl:
+                    stop = True
+                    break
+            if stop:
+                break
+        if anchor:                                                         # pi_slow <- (1 - tau) pi_slow + tau pi
+            with torch.no_grad():
+                for qs, qm in zip(self.slow.parameters(), self.model.parameters()):
+                    qs.mul_(1 - p.anchor_tau).add_(qm, alpha=p.anchor_tau)
+        self._ppo_samples, self._ppo_epochs_run = n_proc, ep_run
+        out = {k: v / max(count, 1) for k, v in logs.items()}
+        out["epochs_run"] = ep_run
+        return out
 
     def _cost_breakdown(self, t_ppo, sampled):
         """Per iteration: wall time and analytic op counts of each part, as ratios to the hypernet forward pass."""
@@ -417,12 +431,18 @@ class ScaleMAPPO:
         pf = self.policy_flops()
         n_dec = self._n_dec if sampled else 0
         n_tr = self._n_train if sampled else 0
-        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"],
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
         ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
-        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"],
+        n_proc = getattr(self, "_ppo_samples", p.epochs * n_tr) if sampled else 0   # samples trained on (target-kl may stop early)
+        ppo_fl = n_proc * 3 * pf + 3 * ex_ppo
+        anc = 0.0
+        if p.policy_anchor > 0:                                            # pi_slow forward (no backward) + KL terms; EMA of params
+            n_par = sum(q.numel() for q in self.model.parameters())
+            anc = n_proc * (pf + 10 * (self.model.n_ops + 2 * env.K)) + (4 * n_par if sampled else 0)
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"],
                  "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
-                 "ppo": p.epochs * n_tr * 3 * pf + 3 * ex_ppo, "body": 0.0}
+                 "ppo": ppo_fl + anc, "body": 0.0}
         out = {"t_fwd": wall["fwd"]}
         for k in ("hebb", "policy", "ppo", "body"):
             out[f"tr_{k}"] = wall[k] / max(wall["fwd"], 1e-9)
@@ -433,6 +453,9 @@ class ScaleMAPPO:
         out["or_corr"] = oc["corr"] / max(oc["fwd"], 1.0)
         out["or_twins"] = oc["twins"] / max(oc["fwd"], 1.0)                # twins game: gating, pair dopamine sums (O(N)/step)
         out["tr_twins"] = tm["twins"] / max(wall["fwd"], 1e-9)
+        out["or_cons"] = oc["cons"] / max(oc["fwd"], 1.0)                  # consolidate: tags, capture, expiry (O(tagged + edits))
+        out["tr_cons"] = tm["cons"] / max(wall["fwd"], 1e-9)
+        out["or_anchor"] = anc / max(flops["fwd"], 1.0)                    # policy anchor: pi_slow forward, KL, EMA (in ppo)
         out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr
         out["or_edit"] = ex_act["edit"] / max(flops["fwd"], 1.0)           # latent: per-axon clip(f_k . z) of the deciders

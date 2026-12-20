@@ -45,6 +45,8 @@ OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST, OP_EDIT = 0, 
 N_OPS = 8
 OP_TWIN, OP_APOPTOSE = 8, 9                                        # game "twins" only (cheetah.py)
 N_OPS_TWINS = 10
+OP_CAPTURE = 10                                                    # consolidate > 0 only (cheetah.py): synaptic capture
+N_OPS_CONS = 11
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]
@@ -56,6 +58,8 @@ class ScaleEnv:
     def __init__(self, cfg: ScaleEnvConfig, n_envs: int, device: torch.device, seed: int = 0):
         S = cfg.n_sensors
         assert cfg.n_agents >= S + N_MOVES, "not enough agents for the sensors and motors"
+        if cfg.consolidate > 0:
+            raise ValueError("consolidate: cheetah world only")
         self.cfg, self.B, self.N, self.device = cfg, n_envs, cfg.n_agents, device
         self.S, self.M, self.K, self.T = S, N_MOVES, cfg.k_near + cfg.k_far, cfg.growth_steps
         assert cfg.k_near <= self.N
@@ -655,6 +659,7 @@ class ScaleEnv:
         if getattr(self, "_dW_acc", None) is not None:                   # the agents' own edits, scored by the local game
             self._dW_acc = self._dW_acc + (self.W - W_before)
             self._db_acc = self._db_acc + (self.bias - b_before)
+        self._post_edit(op, W_before, E_old)                               # (cheetah consolidate: tags, capture, expiry)
         if cfg.timing:                                                     # applying the decisions (dense per slot)
             self.tm["apply"] += time.perf_counter() - t_step
         self.t += 1
@@ -676,6 +681,10 @@ class ScaleEnv:
         if cfg.timing:
             self.tm["obs"] += time.perf_counter() - t0
         return obs, rG, rown, done, info
+
+    def _post_edit(self, op, W_before, E_old):
+        """Hook after the decisions are applied, before the segment runs (no-op here)."""
+        return
 
     # ----------------------------------------------------------- observation
     def cand_obs(self, bb: torch.Tensor, ii: torch.Tensor) -> torch.Tensor:

@@ -139,7 +139,14 @@ def parse() -> ScaleConfig:
     ap.add_argument("--twin-period", type=int, default=e.twin_period, help="twins: control steps per turn")
     ap.add_argument("--twin-window", type=int, default=e.twin_window, help="twins: control steps to the pair's verdict")
     ap.add_argument("--max-agents", type=int, default=0, help=">0: preallocated agent slots; --n-agents of them start alive")
+    ap.add_argument("--consolidate", type=int, default=e.consolidate,
+                    help="cheetah: >0 synaptic tagging and capture (edits are provisional for this many segments; op CAPTURE)")
+    ap.add_argument("--policy-anchor", type=float, default=p.policy_anchor, help=">0: beta * KL(pi_slow || pi), pi_slow = EMA of the policy")
+    ap.add_argument("--anchor-tau", type=float, default=p.anchor_tau, help="EMA rate of pi_slow per PPO update")
+    ap.add_argument("--target-kl", type=float, default=p.target_kl, help=">0: stop PPO epochs once approx KL(old, new) > this")
     a = ap.parse_args()
+    e.consolidate = a.consolidate
+    p.policy_anchor, p.anchor_tau, p.target_kl = a.policy_anchor, a.anchor_tau, a.target_kl
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
@@ -275,9 +282,15 @@ def main():
                       f"  ops: hebb {rec['or_hebb']:.4f} (traces {rec['or_hebb_only']:.4f} credit {rec['or_credit']:.4f} corr {rec['or_corr']:.4f})"
                       f" policy {rec['or_policy']:.3f} (edit {rec['or_edit']:.4f} target {rec['or_target']:.4f}) ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb"
                       f"  flop/dec {rec['fl_policy_dec']:.0f} (net {rec['pf_dec']:.0f})"
-                      + (f"  twins ops {rec['or_twins']:.4f} wall {rec['tr_twins']:.3f}" if cfg.env.game == "twins" else ""), flush=True)
+                      + (f"  twins ops {rec['or_twins']:.4f} wall {rec['tr_twins']:.3f}" if cfg.env.game == "twins" else "")
+                      + (f"  cons ops {rec['or_cons']:.4f} wall {rec['tr_cons']:.3f}" if cfg.env.consolidate > 0 else "")
+                      + (f"  anchor ops {rec['or_anchor']:.4f}" if cfg.ppo.policy_anchor > 0 else ""), flush=True)
             if cfg.env.game == "twins":
                 print(f"  twins: pairs {rec['pairs']:.1f}  twin births {rec['tw_births']}  apoptoses {rec['apoptoses']}", flush=True)
+            if cfg.env.consolidate > 0:
+                print(f"  cons: tagged {rec.get('tagged', 0):.3f}  tags {rec.get('tags', 0)}  captures {rec.get('captures', 0)}  reverts {rec.get('reverts', 0)}", flush=True)
+            if cfg.ppo.policy_anchor > 0 or cfg.ppo.target_kl > 0:
+                print(f"  kl: approx(old,new) {rec['approx_kl']:.4f}  anchor(slow||pi) {rec.get('anchor_kl', 0):.4f}  epochs {rec['epochs_run']}", flush=True)
         if it % 50 == 0:
             save("model.pt", it)
             if len(recent) == 20 and sum(recent) / 20 > best:

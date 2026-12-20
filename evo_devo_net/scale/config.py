@@ -173,6 +173,9 @@ class ScaleEnvConfig:
     twin_window: int = 200
     init_alive: int = 0          # >0: only the first init_alive agent slots start alive (the rest: dormant places for
                                  # births); n_agents is then the preallocated maximum (--max-agents)
+    consolidate: int = 0         # >0 (cheetah): synaptic tagging and capture. Edits change the working weight W and tag
+                                 # the edited axons for this many segments; op CAPTURE sets the consolidated w_c = W for
+                                 # the agent's tagged axons; an expired tag reverts W to w_c
 
 
 @dataclass
@@ -216,6 +219,9 @@ class ScalePPOConfig:
     axon_fee: float = 0.0        # global fee modes only: final per-axon fee, ramped linearly from 0 ...
     fee_start: int = 50          # ... starting at this iteration ...
     fee_full: int = 150          # ... to the full fee at this one
+    policy_anchor: float = 0.0   # >0: add beta * KL(pi_slow || pi) on the PPO batch (policy consolidation; pi_slow = EMA)
+    anchor_tau: float = 0.01     # EMA rate of pi_slow's parameters, per PPO update
+    target_kl: float = 0.0       # >0: stop the PPO epochs early once approx KL(old, new) of a minibatch exceeds this
 
 
 @dataclass

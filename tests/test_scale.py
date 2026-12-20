@@ -553,3 +553,115 @@ def test_twins_ppo_runs():
     cfg.model.edit_head = "linear"
     with pytest.raises(ValueError):
         ScaleMAPPO(cfg, torch.device("cpu"))
+
+
+# ---------------------------------------------------------------- consolidate (synaptic tagging and capture)
+def _cons_env(T=3, **kw):
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    a = dict(n_agents=64, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False, growth_steps=20,
+             seg_steps=5, init_out=6, no_direct=True, edit_all=True, w_delta=0.05, hidden_noise=0.1, local_stride=1,
+             continuous=True, persist_episodes=100, local_post="noise", consolidate=T)
+    a.update(kw)
+    env = CheetahEnv(ScaleEnvConfig(**a), 2, torch.device("cpu"), seed=0)
+    obs = env.reset(layout_seed=0)
+    return env, obs
+
+
+def _edit_one(env, obs):
+    from evo_devo_net.scale.env import OP_EDIT, OP_NOOP
+    B, N, K = env.B, env.N, env.K
+    b, i = 0, int(env.E[0, env.S + env.M:].sum(-1).argmax()) + env.S + env.M
+    op = torch.full((B, N), OP_NOOP)
+    op[b, i] = OP_EDIT
+    value = torch.zeros(B, N, 1 + K)
+    value[b, i, 1:] = env.cfg.w_max
+    return b, i, op, value
+
+
+def _noop(env):
+    from evo_devo_net.scale.env import OP_NOOP
+    return torch.full((env.B, env.N), OP_NOOP), torch.zeros(env.B, env.N, dtype=torch.long), torch.zeros(env.B, env.N, 1 + env.K)
+
+
+def test_cons_tag_expiry_reverts_to_consolidated():
+    from evo_devo_net.scale.env import OP_CAPTURE
+    env, obs = _cons_env(T=3)
+    assert env.n_ops == 11 and not obs["op_mask"][..., OP_CAPTURE].any()        # no tags: CAPTURE masked
+    b, i, op, value = _edit_one(env, obs)
+    w0, e0 = env.W[b, i].clone(), env.E[b, i].clone()
+    obs, *_ = env.step(op, torch.zeros_like(op), value)
+    assert torch.allclose(env.Wc[b, i], w0)                                     # w_c untouched by the edit
+    assert (env.W[b, i] != w0)[e0].all()                                        # W moved
+    assert obs["op_mask"][b, i, OP_CAPTURE] and obs["op_mask"][..., OP_CAPTURE].sum() == 1
+    assert obs["own"][b, i, -3] > 0 and obs["own"][b, i, -2] > 0                # fraction tagged, oldest age
+    for k in range(2):                                                          # tag lives T segments
+        obs, *_ = env.step(*_noop(env))
+        assert (env.W[b, i] != w0)[e0].all()
+    obs, *_ = env.step(*_noop(env))                                             # expired uncaptured: reverts
+    assert torch.allclose(env.W[b, i], w0) and env.n_reverts == int(e0.sum())
+    assert not obs["op_mask"][..., OP_CAPTURE].any()
+    assert torch.allclose(env._dW_acc, torch.zeros_like(env._dW_acc))           # the reversion is not an edit
+
+
+def test_cons_capture_persists():
+    from evo_devo_net.scale.env import OP_CAPTURE
+    env, obs = _cons_env(T=2)
+    b, i, op, value = _edit_one(env, obs)
+    w0, e0 = env.W[b, i].clone(), env.E[b, i].clone()
+    obs, *_ = env.step(op, torch.zeros_like(op), value)
+    w1 = env.W[b, i].clone()
+    _, tg, v = _noop(env)
+    op2 = torch.full_like(op, 3)
+    op2[b, i] = OP_CAPTURE
+    obs, *_ = env.step(op2, tg, v)
+    assert torch.allclose(env.Wc[b, i], w1) and env.n_captures == int(e0.sum())
+    assert not obs["op_mask"][..., OP_CAPTURE].any()
+    for k in range(4):
+        env.step(*_noop(env))
+    assert torch.allclose(env.W[b, i], w1) and env.n_reverts == 0              # captured: permanent
+
+
+def test_cons_masks_and_defaults_unchanged():
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    env, obs = _cons_env(T=3)
+    assert obs["op_mask"][..., 8:10].any() == False                             # TWIN / APOPTOSE masked without twins
+    a = dict(n_agents=64, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False, growth_steps=4,
+             seg_steps=5, init_out=6, no_direct=True, edit_all=True, w_delta=0.05, local_post="noise")
+    e0 = CheetahEnv(ScaleEnvConfig(**a), 2, torch.device("cpu"), seed=0)
+    o0 = e0.reset(layout_seed=0)
+    assert e0.n_ops == 8 and o0["op_mask"].shape[-1] == 8 and o0["own"].shape[-1] == env.own_dim - 3
+
+
+def test_cons_and_anchor_ppo_runs():
+    cfg = _local_cheetah_cfg(consolidate=3)
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    cfg.ppo.policy_anchor, cfg.ppo.target_kl, cfg.ppo.epochs = 0.5, 1e-9, 3
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    assert algo.model.op_head.out_features == 11
+    hist = algo.train(2)
+    h = hist[-1]
+    assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and h["or_cons"] >= 0 and "anchor_kl" in h
+    assert h["epochs_run"] == 1                                                 # tiny target-kl: stops in the first epoch
+    assert h["tags"] >= 0 and h["or_anchor"] > 0
+
+
+def test_anchor_kl_zero_when_slow_equals_policy():
+    import copy
+    cfg = _local_cheetah_cfg()
+    for head in ("latent", "linear"):
+        cfg.model.edit_head = head
+        algo = ScaleMAPPO(cfg, torch.device("cpu"))
+        env, m = algo.env, algo.model
+        obs = env.reset()
+        bi, ai = torch.arange(env.B).repeat_interleave(env.N), torch.arange(env.N).repeat(env.B)
+        sub = {k: obs[k][bi, ai] for k in ("own", "op_mask", "set_mask", "prune_mask", "cut_mask")}
+        sub["cand"] = env.fac_obs(bi, ai) if head == "latent" else env.cand_obs(bi, ai)
+        sub["pooled"], sub["glob"] = obs["pooled"][bi], obs["glob"][bi]
+        op, tg, u, _, _ = m.act(sub)
+        slow = copy.deepcopy(m)
+        kl = m.kl_from(slow, sub, op, tg)
+        assert kl.abs().max() < 1e-5
+        with torch.no_grad():
+            for q in slow.parameters():
+                q.add_(0.1 * torch.randn_like(q))
+        assert m.kl_from(slow, sub, op, tg).mean() > 1e-4

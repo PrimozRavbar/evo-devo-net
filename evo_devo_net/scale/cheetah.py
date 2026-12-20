@@ -28,6 +28,12 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   Pay (fixed rule, inside the pair): after twin_window control steps each twin gets
   mean dopamine of its own active steps - mean dopamine of its sibling's (zero-sum). Then each twin may
   choose APOPTOSE (it dies; its savings go to its sibling); the pair dissolves either way.
+* **Synaptic tagging and capture** (consolidate = T > 0; see _post_edit). Each axon has a working weight W
+  (what the net runs on) and a consolidated weight w_c. An edit (SET_W, EDIT, TWIN) changes W only and tags
+  the edited axons for T segments. Op CAPTURE (MAPPO action, masked unless the agent has tagged axons) sets
+  w_c = W for its tagged axons and clears the tags. A tag that expires uncaptured reverts W to w_c. The agent
+  observes its fraction of tagged axons, its oldest tag's age / T, and its pay since tagging minus its pay
+  EMA at tagging. Cost: O(edits) per decision + O(tagged axons) per segment (a list of tagged axons).
 """
 from __future__ import annotations
 
@@ -39,8 +45,8 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import (OP_APOPTOSE, OP_NOOP, OP_SET_B, OP_SET_W, OP_TWIN, N_OPS, N_OPS_TWINS, ROLE_HID, ROLE_IN,
-                  ROLE_OUT, GLOB_DIM, ScaleEnv)
+from .env import (OP_APOPTOSE, OP_CAPTURE, OP_EDIT, OP_NOOP, OP_SET_B, OP_SET_W, OP_TWIN, N_OPS, N_OPS_CONS,
+                  N_OPS_TWINS, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv)
 
 FRAME_SKIP = 5
 CTRL_COST = 0.1
@@ -106,6 +112,10 @@ class CheetahEnv(ScaleEnv):
         self.n_ops = N_OPS_TWINS if self.twins else N_OPS
         if self.twins:
             self.own_dim += 5                                              # in pair, active, time in window, pay trace, verdict
+        self.cons = cfg.consolidate > 0
+        if self.cons:
+            self.n_ops = N_OPS_CONS                                        # ops 8, 9 (TWIN, APOPTOSE) masked without twins
+            self.own_dim += 3                                              # fraction tagged, oldest tag age / T, pay change
         self._life_on = cfg.upkeep > 0 or self.twins or cfg.init_alive > 0   # alive / dormant places in use
         # latent edit factors in the candidate vector: [z_obs (tanh), own w / (value_scale w_max), target act mean, corr]
         self.fac_idx = [self.cand_dim - 3, 10, 16, 18]
@@ -232,6 +242,116 @@ class CheetahEnv(ScaleEnv):
         self.tw_verdict = torch.zeros(B, N, dtype=torch.bool, device=dev)
         self.tw_trace = torch.zeros(B, N, device=dev)                      # own pay so far (observed), final at the verdict
         self.twin_births = self.apoptoses = 0
+        if self.cons:                                                      # tagging and capture: the initial weights are consolidated
+            self.Wc = self.W.clone()
+            self.tag_start = torch.full((B * N * self.K,), -1, dtype=torch.long, device=dev)   # segment of the tag, -1: none
+            self.tag_in = torch.zeros(B * N * self.K, dtype=torch.bool, device=dev)           # in the list
+            self.tag_list = torch.zeros(0, dtype=torch.long, device=dev)   # flat indices of tagged axons
+            self.cons_clock = 0
+            self.pay_ema = torch.zeros(B * N, device=dev)                  # own pay (credit - cost), slow average
+            self.pay_snap = torch.zeros(B * N, device=dev)                 # ... at the last tagging
+            self.pay_since = torch.zeros(B * N, device=dev)                # own pay summed since the last tagging
+            self.pay_n = torch.zeros(B * N, device=dev)
+            self.n_captures = self.n_reverts = self.n_tags = 0
+
+    # ------------------------------------------------------------------ tagging and capture (consolidate > 0)
+    def _cons_tag(self, f, start=None, snap=True):
+        """Tag the axons at flat indices f (start: their tag segments, default now); snapshot the owners' pay
+        (snap: the owners chose the edit)."""
+        if f.numel() == 0:
+            return
+        if start is None:
+            f = f.unique()
+        else:
+            f, inv = f.unique(return_inverse=True)
+            start = torch.empty_like(f).scatter_(0, inv, start)
+        self.tag_start[f] = self.cons_clock if start is None else start
+        new = f[~self.tag_in[f]]
+        self.tag_in[new] = True
+        self.tag_list = torch.cat([self.tag_list, new])
+        if snap:
+            own = f // self.K
+            self.pay_snap[own] = self.pay_ema[own]
+            self.pay_since[own] = 0.0
+            self.pay_n[own] = 0.0
+        self.n_tags += int(f.numel())
+
+    def _post_edit(self, op, W_before, E_old):
+        """Tagging and capture, once per decision step (before the segment runs). The edits are already in W
+        (and in _dW_acc, the edit scored by the agent's own credit). All on the tagged-axon list and the edit
+        deciders' rows: O(tagged + deciders x K), no dense pass over the net."""
+        if not self.cons or getattr(self, "tag_start", None) is None:
+            return
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        t0 = time.perf_counter()
+        T, BN = cfg.consolidate, B * N
+        # 1) own pay of the last segment: slow average; summed since tagging (agents with tags)
+        r = (self.credit - self.cost).reshape(-1)
+        self.pay_ema = self.pay_ema + cfg.earn_rate * (r - self.pay_ema)
+        lst = self.tag_list
+        has = torch.zeros(BN, dtype=torch.bool, device=dev)
+        has[lst // K] = True
+        self.pay_since = self.pay_since + r * has
+        self.pay_n = self.pay_n + has.float()
+        # 2) tags of axons that no longer exist (pruned, cut, owner or target died) or were cleared go
+        ok = self.E.reshape(-1)[lst] & (self.tag_start[lst] >= 0)
+        gone = lst[~ok]
+        self.tag_start[gone], self.tag_in[gone] = -1, False
+        lst = lst[ok]
+        n0 = lst.numel()
+        Wf = self.W.reshape(-1).clone()
+        Wcf = self.Wc.view(-1)
+        # 3) CAPTURE: w_c = W for the agent's tagged axons; tags cleared
+        cap = (op.reshape(-1) == OP_CAPTURE)[lst // K]
+        fc = lst[cap]
+        Wcf[fc] = Wf[fc]
+        self.tag_start[fc], self.tag_in[fc] = -1, False
+        lst = lst[~cap]
+        self.n_captures += int(fc.numel())
+        self.tag_list = lst
+        # 4) new tags: the axons the edit deciders changed (SET_W, EDIT); a new axon's w_c is 0
+        dec = ((op == OP_SET_W) | (op == OP_EDIT)).reshape(-1).nonzero().squeeze(1)
+        nd = dec.numel()
+        if nd:
+            rows = (dec[:, None] * K + torch.arange(K, device=dev)).reshape(-1)
+            ch = rows[(Wf[rows] != W_before.reshape(-1)[rows]) & self.E.reshape(-1)[rows]]
+            Wcf[ch] = torch.where(E_old.reshape(-1)[ch], Wcf[ch], 0.0)
+            self._cons_tag(ch)
+            n_ch = ch.numel()
+        else:
+            n_ch = 0
+        # 5) expiry: uncaptured tags T segments old revert W to w_c
+        lst = self.tag_list
+        ex = (self.cons_clock - self.tag_start[lst]) >= T
+        fe = lst[ex]
+        Wf[fe] = Wcf[fe]
+        self.tag_start[fe], self.tag_in[fe] = -1, False
+        self.tag_list = lst[~ex]
+        self.n_reverts += int(fe.numel())
+        self.W = Wf.view(B, N, K)
+        self.cons_clock += 1
+        if cfg.timing:
+            self.tm["cons"] += time.perf_counter() - t0
+            # pay average and sums O(N); list check (exists, capture, age) O(tagged); deciders' rows compare O(dec K);
+            # copies on capture / revert / tag
+            self.op_count["cons"] += 6 * BN + 6 * n0 + 3 * nd * K + 2 * (fc.numel() + fe.numel()) + 4 * n_ch
+
+    def _cons_obs(self):
+        """(B,N,3): own fraction of tagged axons, oldest tag age / T, tanh(pay since tagging - pay EMA at tagging)."""
+        B, N, K, dev = self.B, self.N, self.K, self.device
+        if getattr(self, "tag_start", None) is None:
+            return torch.zeros(B, N, 3, device=dev)
+        lst = self.tag_list
+        lst = lst[(self.tag_start[lst] >= 0) & self.E.reshape(-1)[lst]]
+        own = lst // K
+        n = torch.zeros(B * N, device=dev).index_add(0, own, torch.ones(own.shape[0], device=dev))
+        age = (self.cons_clock - self.tag_start[lst]).float()
+        old = torch.zeros(B * N, device=dev).scatter_reduce(0, own, age, "amax", include_self=True)
+        frac = n.view(B, N) / self.E.sum(-1).clamp(min=1)
+        gs = self.cfg.grad_scale
+        dpay = torch.where(n > 0, self.pay_since / self.pay_n.clamp(min=1) - self.pay_snap, 0.0).view(B, N)
+        return torch.stack([frac.clamp(max=1), (old.view(B, N) / self.cfg.consolidate).clamp(max=1),
+                            torch.tanh(gs * N / 16 * dpay)], -1)
 
     def _evaluate(self, final: bool = False, rewards: bool = True):
         """Run the next segment of the body on the current net, paying agents as it runs; set G,
@@ -528,6 +648,10 @@ class CheetahEnv(ScaleEnv):
         newc[b, c] = True
         self.E = self.E & ~(over & newc)
         self.W = self.W * self.E
+        if self.cons:                                                      # born axons (a game rule, not an edit): consolidated
+            self.Wc[b, c] = self.W[b, c]
+            self.Wc[b[ok], p[ok], pk[ok]] = self.W[b[ok], p[ok], pk[ok]]
+            self.tag_start.view(B, N, K)[b, c] = -1                        # no stale tags from a dead agent in this place
 
     def _free_near(self):
         """(B,N,K): candidate k of agent i is a dormant hidden place among its neighbours (slot 0 is self)."""
@@ -675,6 +799,20 @@ class CheetahEnv(ScaleEnv):
             t_[b, c] = 0
         self.tw_verdict[b, p] = False
         self.tw_verdict[b, c] = False
+        if self.cons:                                                      # TWIN is an edit: both twins' axons are tagged
+            ts = self.tag_start.view(B, N, K)
+            self.Wc[b, c] = self.Wc[b, p].gather(-1, src_k) * Ec           # the daughter inherits the parent's w_c
+            ts[b, c] = -1
+            if ax.numel():                                                 # in-axon copies keep the original's w_c and tag
+                fi = (jb * N + jl) * K + kk
+                self.Wc.view(-1)[fi] = self.Wc.view(-1)[ax]
+                tg = self.tag_start[ax] >= 0
+                self.tag_start[fi] = -1
+                self._cons_tag(fi[tg], self.tag_start[ax[tg]], snap=False)
+            bk = torch.arange(K, device=dev)
+            fp = ((b * N + p)[:, None] * K + bk)[Ep]
+            fcd = ((b * N + c)[:, None] * K + bk)[self.E[b, c]]
+            self._cons_tag(torch.cat([fp, fcd]))
         self.twin_births += len(c)
         if cfg.timing:
             self.tm["apply"] += time.perf_counter() - t0
@@ -696,6 +834,13 @@ class CheetahEnv(ScaleEnv):
             ap = (self.tw_sib >= 0) & self.tw_verdict & self.alive if getattr(self, "tw_sib", None) is not None \
                 else torch.zeros_like(op_mask[..., 0])
             op_mask = torch.cat([op_mask, self._twin_mask()[..., None], ap[..., None]], -1)
+        if self.cons:                                                      # CAPTURE: only with own tagged axons
+            if not self.twins:
+                op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :2])], -1)
+            cap = self._cons_obs()[..., 0] > 0
+            if self._life_on and getattr(self, "alive", None) is not None:
+                cap = cap & self.alive
+            op_mask = torch.cat([op_mask, cap[..., None]], -1)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def _wake(self):
@@ -716,6 +861,8 @@ class CheetahEnv(ScaleEnv):
             tw = torch.stack([in_pair, self._twin_active().float(), (self.tw_t.float() / self.cfg.twin_window).clamp(max=1),
                               torch.tanh(self.tw_trace), self.tw_verdict.float()], -1)
             obs["own"] = torch.cat([obs["own"], tw], -1)
+        if self.cons:                                                      # own tags and pay change since tagging
+            obs["own"] = torch.cat([obs["own"], self._cons_obs()], -1)
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
         ed = self.earn_avg_d
         if self.cfg.lazy_cand:                                             # cand_obs() adds these for the deciders
