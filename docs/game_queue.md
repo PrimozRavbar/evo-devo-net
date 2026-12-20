@@ -45,3 +45,11 @@ Expected N=4096: ~2-3 s/it/core (now ~20). Scaling blocker: set_candidates alloc
 Plan: int32 indices, receiver-row layout with max_in capacity, preallocated N_max grown by agent DIVIDE.
 Task too small for large N (linear 17x6 policies competitive, ARS 1803.07055): later tasks = multi-task cheetah/Ant
 (target speed/direction inputs, switching mid-life), Ant/Humanoid with rangefinders, Meta-World MT10.
+
+## Next world: Cued-Switching Cheetah (researcher)
+4 tasks {fwd, bwd, fwd 1.5 m/s, bwd 1.5 m/s}; 4 one-hot cue sensor HNs (21 sensors); switch at segment boundaries,
+geometric mean 1000 steps (min 300). Variant A: cue always on. Variant B: cue on 20 steps after a switch (memory).
+Reward run: sgn*vx - 0.1 sum u^2; speed: -|sgn*vx - 1.5| - 0.1 sum u^2. Dopamine unchanged (TD, linear V(sensors)).
+Plug: cheetah.py :90 N_OBS, :98 _ports (cue kind), :210 scale, :221 task draw, :244 _obs, :248 _act.
+Gate first (CONTROLs, 2 seeds, 1M steps): ARS linear (A), PPO-MLP 2x64 (A), PPO-MLP (B). Pass: MLP solves A,
+linear >= 30% worse on one direction. Else use B, then Ant 8 directions.
