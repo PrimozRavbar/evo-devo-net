@@ -55,3 +55,7 @@ Gate first (CONTROLs, 2 seeds, 1M steps): ARS linear (A), PPO-MLP 2x64 (A), PPO-
 linear >= 30% worse on one direction. Else use B, then Ant 8 directions.
 - Clonal (b524519): built, smoke FAILED: untrained policy picks DIE ~15%, population extinct by it 4; no contests landed;
   contest mask costs 6.48x fwd (O(N K) x3 per step). Parked: needs a researcher design for death (no forced rule) and cost fix.
+- Clonal redesign (researcher): --clonal-death neglect (no DIE op; death only by bankruptcy), optional --die-gift
+  (bank shared to live neighbours), --trophic T (each live target hands out fixed T(1+dop) per step, split among its
+  input axons by relu(w zn); auditor must rule: one-hop fixed budget, no chaining), --growth-cone 1 (one probation
+  axon above max_out), O(deciders) contest mask. Test: 30 it smoke, then 150-it screen. Build after speedup merge.
