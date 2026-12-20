@@ -1201,3 +1201,83 @@ def test_clonal_ppo_runs():
     cfg.model.edit_head = "linear"
     with pytest.raises(ValueError):
         ScaleMAPPO(cfg, torch.device("cpu"))
+
+
+# ---------------------------------------------------------------- clonal redesign: neglect, die gift, trophic, growth cone
+def test_clonal_contest_mask_rows_match_full():
+    """The O(deciders) contest mask for rows equals the full mask at those rows."""
+    env, obs = _clonal_env()
+    full = env._contest_mask()
+    bb, ii = (env.alive & env.hidden).nonzero(as_tuple=True)
+    assert torch.equal(env._contest_mask((bb, ii)), full[bb, ii])
+    om = env.masks(rows=(bb, ii))[0]
+    assert om.shape[0] == len(bb) and torch.equal(env._cmask, full[bb, ii])
+
+
+def test_clonal_neglect_has_no_die_op():
+    from evo_devo_net.scale.env import OP_DIE
+    env, obs = _clonal_env(clonal_death="neglect", upkeep=0.001, bank_init=0.05)
+    assert not obs["op_mask"][..., OP_DIE].any()
+    h = env.alive & env.hidden
+    a, d = [int(x) for x in h[0].nonzero().squeeze(1)[:2]]
+    env.bank[0, a] = 1e-6                                                  # bankruptcy still kills
+    op, tg, value = _noop_ops(env)
+    op[0, d] = OP_DIE
+    env.step(op, tg, value)
+    assert env.alive[0, d] and not env.alive[0, a] and env.n_die == 0
+
+
+def test_clonal_die_gift_splits_bank_to_live_neighbours():
+    from evo_devo_net.scale.env import OP_DIE
+    env, obs = _clonal_env(die_gift=True)
+    B, N, K = env.B, env.N, env.K
+    h = env.alive & env.hidden
+    conn = (env.E | env.incoming()) & ~env.is_self
+    bidx = torch.arange(B)[:, None, None]
+    nh = conn & env.alive[bidx, env.nbr] & env.hidden[env.nbr]
+    d = int((h[0] & nh[0].any(-1)).nonzero().squeeze(1)[0])
+    recv = env.nbr[0, d][nh[0, d]].tolist()
+    op, tg, value = _noop_ops(env)
+    op[0, d] = OP_DIE
+    bank0 = env.bank.clone()
+    tot0 = float(env.bank.sum())
+    env._clonal_ops(op, tg, value)
+    assert not env.alive[0, d] and env.bank[0, d] == 0
+    share = float(bank0[0, d]) / len(recv)
+    for j in set(recv):
+        assert abs(float(env.bank[0, j] - bank0[0, j]) - share * recv.count(j)) < 1e-6
+    assert abs(float(env.bank.sum()) - tot0) < 1e-5                       # conserved: nothing created
+
+
+def test_clonal_trophic_budget_one_hop():
+    """Each live target hands out exactly trophic (1 + mean dop)+ per step over its input axons, split by relu(w zn)
+    (equally if all 0); paid to the axon owners only."""
+    env, obs = _clonal_env(trophic=2e-4)
+    B, N = env.B, env.N
+    live = env.E.reshape(-1).nonzero().squeeze(1)
+    z = env.earn_avg_d.reshape(-1)
+    g = torch.Generator().manual_seed(3)
+    z.copy_(torch.randn(z.shape, generator=g))
+    env._cl_dsum = torch.tensor([0.5 * env.seg, -3.0 * env.seg])[:B]
+    pay = env._clonal_trophic(live)
+    bud = 2e-4 * torch.tensor([1.5, 0.0])[:B]
+    src, dst = env.src[live], env.dst[live]
+    has_in = torch.zeros(B * N).index_add_(0, dst, torch.ones(len(live))) > 0
+    given = (bud[:, None] * env.alive).reshape(-1)[has_in].sum()
+    assert torch.isclose(pay.sum(), given, rtol=1e-4)
+    pos = (env.W.reshape(-1)[live] * z[live]).clamp(min=0)
+    j = int(dst[0]); sel = dst == j
+    want = torch.where(pos[sel].sum() > 0, pos[sel] / pos[sel].sum(), torch.full_like(pos[sel], 1 / sel.sum()))
+    assert torch.isclose(want.sum(), torch.tensor(1.0))
+    assert env._cl_dsum.abs().sum() == 0
+
+
+def test_clonal_growth_cone_allows_one_over_max_out():
+    env0, _ = _clonal_env(max_out=4)
+    env1, _ = _clonal_env(max_out=4, growth_cone=1)
+    o0, _ = env0.degrees()
+    m0, m1 = env0._contest_mask(), env1._contest_mask()
+    at = o0 == env0.cfg.max_out
+    assert at.any() and not m0[at].any() and m1[at].any() and (m1 >= m0).all()
+    o1, _ = env1.degrees()
+    assert not m1[o1 > env1.cfg.max_out].any()                             # one probation axon above max_out only

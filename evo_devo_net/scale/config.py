@@ -193,6 +193,11 @@ class ScaleEnvConfig:
     # game "clonal" (clonal selection, frozen weights; cheetah.py _clonal_*): ops NOOP, DIVIDE, DIE, CONTEST only
     slot_pay: float = 0.0        # clonal: income per own out axon per control step x tanh(L), L = EMA of own e = w zn
     axon_cost: float = 0.0       # clonal: cost per own out axon per control step
+    clonal_death: str = "choose" # clonal: "choose" (op DIE) or "neglect" (no DIE op; death only by bankruptcy)
+    die_gift: bool = False       # clonal: DIE splits the dying agent's bank equally among its live direct (axon) neighbours
+    trophic: float = 0.0         # clonal: >0 each live agent hands out trophic (1 + dop) per step to its input axons, split
+                                 # by relu(w zn) (equally if all 0); replaces slot_pay tanh(L). One hop, fixed budget
+    growth_cone: int = 0         # clonal: CONTEST allowed up to max_out + growth_cone own out axons (probation above max_out)
     # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
     # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per
     # control step). Coupled HNs mix activity one hop per step (x += junction_g (mean partner x - x)), share noise (own

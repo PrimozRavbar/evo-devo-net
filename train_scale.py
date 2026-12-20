@@ -145,6 +145,12 @@ def parse() -> ScaleConfig:
                          "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
     ap.add_argument("--slot-pay", type=float, default=e.slot_pay, help="clonal: income per own out axon per step x tanh(L)")
     ap.add_argument("--axon-cost", type=float, default=e.axon_cost, help="clonal: cost per own out axon per step")
+    ap.add_argument("--clonal-death", choices=["choose", "neglect"], default=e.clonal_death,
+                    help="clonal: choose (op DIE) or neglect (no DIE op; death only by bankruptcy)")
+    ap.add_argument("--die-gift", action="store_true", help="clonal: DIE splits own bank equally among live direct neighbours")
+    ap.add_argument("--trophic", type=float, default=e.trophic,
+                    help="clonal: >0 each live agent hands out T(1+dop) per step to its input axons by relu(w zn); replaces slot pay")
+    ap.add_argument("--growth-cone", type=int, default=e.growth_cone, help="clonal: probation axons allowed above max_out")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
     ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
@@ -179,6 +185,7 @@ def parse() -> ScaleConfig:
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
     e.slot_pay, e.axon_cost = a.slot_pay, a.axon_cost
+    e.clonal_death, e.die_gift, e.trophic, e.growth_cone = a.clonal_death, a.die_gift, a.trophic, a.growth_cone
     if a.game == "clonal":                                                 # latent factors + target full, own e
         cfg.model.latent_r = 7
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
