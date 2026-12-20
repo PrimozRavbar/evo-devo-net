@@ -30,3 +30,5 @@ Twins (antithetic division), explorer/consolidator castes, clonal colonies with 
 - Queue: (a) entropy-coef 0.01-0.03 (standard MAPPO setting) on LAT; (b) slow local observations: own output deviation
   from long-run mean, tonic dopamine (slow G minus running best); (c) consolidation with agent-chosen hold time.
 - NOT used: per-agent heritable random code (equivalent to the HN markers the user removed).
+- Audit b198857: colonies PASS, entropy-coef 0.02 PASS, castes FAIL (cost: explorer-noise scatter every step ~ f x forward).
+  Fix queued: explorers hold noise samples for local_stride steps; recompute the explorer-driven input once per stride.
