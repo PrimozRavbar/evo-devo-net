@@ -19,6 +19,15 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   Memory: one trace per axon, one running mean per neuron.
 * **Lifetime.** The net lives persist_episodes episodes (1000 control steps each); between them only
   the body is reset. No external learner: the weights change only by the agents' actions.
+* **Game "twins"** (germinal-centre twins, game = "twins"; see _twin_ops). A hidden agent with a dormant
+  neighbour place may choose op TWIN: its latent edit gives delta_k = w_delta * w_max * clip(f_k . z) per own
+  axon; it keeps w + delta, a daughter born in the free place gets w - delta (copies of the parent's out axons
+  it can reach, its bias, and copies of the parent's incoming axons from senders that list it as a candidate).
+  Turn-taking (fixed rule): one twin is active at a time, alternating every twin_period control steps; the
+  inactive twin outputs 0, so the net computes the parent's function with the active twin's +-delta.
+  Pay (fixed rule, inside the pair): after twin_window control steps each twin gets
+  mean dopamine of its own active steps - mean dopamine of its sibling's (zero-sum). Then each twin may
+  choose APOPTOSE (it dies; its savings go to its sibling); the pair dissolves either way.
 """
 from __future__ import annotations
 
@@ -30,7 +39,8 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import OP_SET_B, OP_SET_W, OP_NOOP, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv
+from .env import (OP_APOPTOSE, OP_NOOP, OP_SET_B, OP_SET_W, OP_TWIN, N_OPS, N_OPS_TWINS, ROLE_HID, ROLE_IN,
+                  ROLE_OUT, GLOB_DIM, ScaleEnv)
 
 FRAME_SKIP = 5
 CTRL_COST = 0.1
@@ -88,6 +98,15 @@ class CheetahEnv(ScaleEnv):
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 3   # + what the axon earned (all, dopamine), target alive
+        if cfg.game not in ("none", "twins"):
+            raise ValueError(f"cheetah: unknown game {cfg.game}")
+        self.twins = cfg.game == "twins"
+        if self.twins and cfg.w_delta <= 0:
+            raise ValueError("game twins: needs w_delta > 0 (delta_k = w_delta * w_max * clip(f_k . z))")
+        self.n_ops = N_OPS_TWINS if self.twins else N_OPS
+        if self.twins:
+            self.own_dim += 5                                              # in pair, active, time in window, pay trace, verdict
+        self._life_on = cfg.upkeep > 0 or self.twins or cfg.init_alive > 0   # alive / dormant places in use
         # latent edit factors in the candidate vector: [z_obs (tanh), own w / (value_scale w_max), target act mean, corr]
         self.fac_idx = [self.cand_dim - 3, 10, 16, 18]
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
@@ -195,12 +214,24 @@ class CheetahEnv(ScaleEnv):
         self.alive = torch.ones(B, N, dtype=torch.bool, device=dev)
         self.bank = torch.zeros(B, N, device=dev)
         self.births = self.deaths = 0
+        hid = torch.zeros(N, dtype=torch.bool, device=dev)
+        hid[self.S + self.M:] = True
         if cfg.upkeep > 0:
-            hid = torch.zeros(N, dtype=torch.bool, device=dev)
-            hid[self.S + self.M:] = True
             dormant = hid & (torch.rand(B, N, generator=self.gen, device=dev) >= cfg.alive_frac)
             self._kill(dormant)
             self.bank = torch.where(self.alive & hid, cfg.bank_init, 0.0)
+        if cfg.init_alive > 0:                                             # preallocated slots: the first init_alive live,
+            self._kill(hid & (torch.arange(N, device=dev) >= cfg.init_alive)[None])   # the rest are places for births
+        # twins game: per agent its sibling (-1: none), role (0 parent, 1 daughter: who is active first), control
+        # steps since the pair formed, dopamine summed over its own active steps and their count, verdict reached
+        self.tw_sib = torch.full((B, N), -1, dtype=torch.long, device=dev)
+        self.tw_role = torch.zeros(B, N, dtype=torch.long, device=dev)
+        self.tw_t = torch.zeros(B, N, dtype=torch.long, device=dev)
+        self.tw_dsum = torch.zeros(B, N, device=dev)
+        self.tw_n = torch.zeros(B, N, device=dev)
+        self.tw_verdict = torch.zeros(B, N, dtype=torch.bool, device=dev)
+        self.tw_trace = torch.zeros(B, N, device=dev)                      # own pay so far (observed), final at the verdict
+        self.twin_births = self.apoptoses = 0
 
     def _evaluate(self, final: bool = False, rewards: bool = True):
         """Run the next segment of the body on the current net, paying agents as it runs; set G,
@@ -231,6 +262,11 @@ class CheetahEnv(ScaleEnv):
             ops["fwd"] += self.seg * (2 * A + 3 * BN)                  # gather x w, scatter-add, bias, tanh
             ops["hebb"] += self.seg * ((6 if noise_post else 9) * BN + 2 * BN) \
                 + len(range(0, self.seg, cfg.local_stride)) * 4 * A    # noise, traces, bias stat; sampled synapse stat
+        tw_on = self.twins and bool((self.tw_sib >= 0).any())             # twins: turn-taking and pair pay sums, O(N)/step
+        if tw_on:
+            in_pair, tw_k = self.tw_sib >= 0, cfg.twin_period
+            if tm is not None:
+                ops["twins"] += self.seg * 8 * BN                          # turn (div, mod, compare), gate x and noise, sums
         for step_i in range(self.seg):
             t0 = clk() if tm is not None else 0.0
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
@@ -249,6 +285,13 @@ class CheetahEnv(ScaleEnv):
                 x = torch.cat([x[:, :S], xm, x[:, S + self.M:]], -1)
             if cfg.eff_noise:                                              # what each neuron is paid on: how much its own
                 noise = torch.tanh(drive) - clean                          # output actually wobbled (0 when saturated)
+            if tw_on:                                                      # the inactive twin outputs 0 (its noise has no effect)
+                ttw = clk()
+                tw_act = in_pair & ((self.tw_t // tw_k) % 2 == self.tw_role)
+                g_tw = (~in_pair | tw_act).float()
+                x, noise = x * g_tw, noise * g_tw
+                if tm is not None:
+                    tm["twins"] += clk() - ttw
             u = x[:, self.out_slice]
             if tm is not None:
                 t2 = clk(); tm["fwd_noise"] += t2 - t1                     # tanh (forward) + own noise (Hebbian side)
@@ -270,6 +313,13 @@ class CheetahEnv(ScaleEnv):
             else:
                 dop = r - self.r_base                                      # dopamine (global)
                 self.r_base = self.r_base + cfg.base_rate * dop
+            if tw_on:                                                      # each twin sums the dopamine of its own active steps
+                ttw = clk()
+                self.tw_dsum = self.tw_dsum + dop[:, None] * tw_act
+                self.tw_n = self.tw_n + tw_act
+                self.tw_t = self.tw_t + in_pair
+                if tm is not None:
+                    tm["twins"] += clk() - ttw
             if tm is not None:
                 t3 = clk(); tm["body_dop"] += t3 - t2                      # MuJoCo step + dopamine (the game)
             if noise_post:                                       # post = the neuron's own injected noise
@@ -298,6 +348,12 @@ class CheetahEnv(ScaleEnv):
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
+        if tw_on:
+            ttw = clk()
+            self._twin_verdict()
+            if tm is not None:
+                tm["twins"] += clk() - ttw
+                self.op_count["twins"] += 6 * BN
         if cfg.plast_rate > 0 and rewards and hasattr(self, "eta"):        # own plasticity: follow own earnings
             lim = cfg.value_scale * cfg.w_max
             if cfg.plast_mode == "div":                                  # earnings per unit weight: dopamine x x_pre
@@ -328,10 +384,13 @@ class CheetahEnv(ScaleEnv):
         self.G = self.score - self.cost.sum(-1)
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
         self.phi_own = self.phi_own + self.credit - self.cost
-        if cfg.upkeep > 0 and rewards:
+        if (cfg.upkeep > 0 or self.twins) and rewards:                    # savings (twins: they go to the sibling on apoptosis)
             inc = self.credit_dop if cfg.life_currency == "dop" else self.credit
             self.bank = torch.where(self.alive & self.hidden, self.bank + self.seg * (inc - self.cost), 0.0)
-            self._life()
+            if cfg.upkeep > 0:
+                self._life()
+                if self.twins:
+                    self._twin_dissolve(self._twin_broken())               # a twin died broke: its pair ends, unpaid
         if self.ep_n == 0:
             self._first_G = self.G                                         # the segment before the first growth step
         self.ep_sum, self.ep_ret, self.ep_n = self.ep_sum + self.G, self.ep_ret + r.sum(0), self.ep_n + 1
@@ -437,23 +496,10 @@ class CheetahEnv(ScaleEnv):
         if not rich.any():
             return
         bidx = torch.arange(B, device=dev)[:, None, None]
-        near = torch.zeros(K, dtype=torch.bool, device=dev)
-        near[1:cfg.k_near] = True                                          # neighbours (slot 0 is self)
-        free = ~self.alive[bidx, self.nbr] & self.hidden[self.nbr] & near
-        free = free & rich[..., None]
-        pick = (torch.rand(B, N, K, generator=self.gen, device=dev) * free).argmax(-1)
-        has = free.gather(-1, pick[..., None]).squeeze(-1)
-        b, p = has.nonzero(as_tuple=True)
-        if len(p) == 0:
+        cl = self._claim(rich)
+        if cl is None:
             return
-        c = self.nbr[b, p, pick[b, p]]
-        # one parent per free place: the first claim wins
-        key = b * N + c
-        order = torch.randperm(len(key), generator=self.gen, device=dev)
-        b, p, c, key, pk = b[order], p[order], c[order], key[order], pick[b, p][order]
-        first = torch.full((B * N,), len(key), device=dev).scatter_reduce(0, key, torch.arange(len(key), device=dev), "amin")
-        win = first[key] == torch.arange(len(key), device=dev)
-        b, p, c, pk = b[win], p[win], c[win], pk[win]
+        b, p, c, pk = cl
         self.births += len(c)
         self.alive[b, c] = True
         half = self.bank[b, p] / 2
@@ -483,6 +529,156 @@ class CheetahEnv(ScaleEnv):
         self.E = self.E & ~(over & newc)
         self.W = self.W * self.E
 
+    def _free_near(self):
+        """(B,N,K): candidate k of agent i is a dormant hidden place among its neighbours (slot 0 is self)."""
+        near = torch.zeros(self.K, dtype=torch.bool, device=self.device)
+        near[1:self.cfg.k_near] = True
+        bidx = torch.arange(self.B, device=self.device)[:, None, None]
+        return ~self.alive[bidx, self.nbr] & self.hidden[self.nbr] & near
+
+    def _claim(self, want):
+        """want (B,N): agents that place a child. Each picks a random dormant neighbour place; one parent per
+        place (the first claim wins). Returns (b, parent, child, parent's slot of the child) or None."""
+        B, N, K, dev = self.B, self.N, self.K, self.device
+        free = self._free_near()
+        free = free & want[..., None]
+        pick = (torch.rand(B, N, K, generator=self.gen, device=dev) * free).argmax(-1)
+        has = free.gather(-1, pick[..., None]).squeeze(-1)
+        b, p = has.nonzero(as_tuple=True)
+        if len(p) == 0:
+            return None
+        c = self.nbr[b, p, pick[b, p]]
+        key = b * N + c
+        order = torch.randperm(len(key), generator=self.gen, device=dev)
+        b, p, c, key, pk = b[order], p[order], c[order], key[order], pick[b, p][order]
+        first = torch.full((B * N,), len(key), device=dev).scatter_reduce(0, key, torch.arange(len(key), device=dev), "amin")
+        win = first[key] == torch.arange(len(key), device=dev)
+        return b[win], p[win], c[win], pk[win]
+
+    # ------------------------------------------------------------------ game "twins"
+    def _twin_mask(self):
+        """(B,N) who may choose TWIN: a live hidden agent, not in a pair, with an own axon and a dormant neighbour place."""
+        if not self.twins or getattr(self, "tw_sib", None) is None:
+            return torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
+        return self.alive & self.hidden & (self.tw_sib < 0) & self.E.any(-1) & self._free_near().any(-1)
+
+    def _twin_active(self):
+        in_pair = self.tw_sib >= 0
+        return in_pair & ((self.tw_t // self.cfg.twin_period) % 2 == self.tw_role)
+
+    def _twin_broken(self):
+        """Pairs where a twin is dead (e.g. broke, with upkeep)."""
+        in_pair = self.tw_sib >= 0
+        return in_pair & (~self.alive | ~self.alive.gather(1, self.tw_sib.clamp(min=0)))
+
+    def _twin_dissolve(self, m):
+        """m (B,N): these agents leave their pairs and become normal agents."""
+        if not m.any():
+            return
+        self.tw_sib = torch.where(m, -1, self.tw_sib)
+        self.tw_role = torch.where(m, 0, self.tw_role)
+        self.tw_t = torch.where(m, 0, self.tw_t)
+        self.tw_dsum = torch.where(m, 0.0, self.tw_dsum)
+        self.tw_n = torch.where(m, 0.0, self.tw_n)
+        self.tw_trace = torch.where(m, 0.0, self.tw_trace)
+        self.tw_verdict = self.tw_verdict & ~m
+
+    def _twin_verdict(self):
+        """Pay inside each pair (fixed game rule): own mean dopamine over own active steps minus the sibling's.
+        Zero-sum within the pair; paid once, when the pair has lived twin_window control steps."""
+        in_pair = self.tw_sib >= 0
+        mean = self.tw_dsum / self.tw_n.clamp(min=1)
+        pay = torch.where(in_pair, mean - mean.gather(1, self.tw_sib.clamp(min=0)), 0.0)
+        self.tw_trace = pay                                                # observed: own pay so far
+        done = in_pair & (self.tw_t >= self.cfg.twin_window) & ~self.tw_verdict
+        if done.any():
+            self.credit = self.credit + torch.where(done, pay, 0.0)        # (per control step, like the rest of own reward)
+            self.credit_dop = self.credit
+            self.tw_verdict = self.tw_verdict | done
+
+    def _twin_ops(self, op, value):
+        """Apply APOPTOSE and TWIN decisions (before the base step applies the other ops)."""
+        cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
+        t0 = time.perf_counter()
+        # 1) apoptosis at the verdict: the twin dies, its savings go to its sibling (kin). Both chose it: one dies, at random
+        ap = (op == OP_APOPTOSE) & self.tw_verdict & self.alive & (self.tw_sib >= 0)
+        if ap.any():
+            sib = self.tw_sib.clamp(min=0)
+            r = torch.rand(B, N, generator=self.gen, device=dev)
+            both = ap & ap.gather(1, sib)
+            ap = ap & ~(both & (r > r.gather(1, sib)))
+            gift = torch.where(ap, self.bank, 0.0)
+            self.bank = self.bank + torch.zeros_like(self.bank).scatter_add(1, sib, gift)
+            self.apoptoses += int(ap.sum())
+            self._kill(ap)
+        # 2) every pair past its verdict dissolves: the survivors become normal agents
+        self._twin_dissolve(self.tw_verdict | self._twin_broken())
+        # 3) TWIN: parent keeps w + delta, a daughter in a free neighbour place gets w - delta
+        tw = (op == OP_TWIN) & self._twin_mask()
+        cl = self._claim(tw) if tw.any() else None
+        if cl is None:
+            if cfg.timing:
+                self.tm["apply"] += time.perf_counter() - t0
+            return
+        b, p, c, _ = cl
+        vk = value[..., 1:] if value.dim() == 3 else torch.zeros(B, N, K, device=dev)
+        lim = cfg.value_scale * cfg.w_max
+        E_before = self.E
+        self.E, self.W = self.E.clone(), self.W.clone()
+        self.alive, self.bank, self.bias = self.alive.clone(), self.bank.clone(), self.bias.clone()
+        Ep, Wp = E_before[b, p], self.W[b, p]
+        delta = cfg.w_delta * vk[b, p] * Ep                                # vk = w_max * clip(f_k . z): the latent edit
+        self.W[b, p] = (Wp + delta).clamp(-lim, lim) * Ep
+        Wd = (Wp - delta).clamp(-lim, lim)
+        # the daughter's out axons: the parent's (minus delta), to the targets it can reach (no self-loops)
+        Epo = Ep & ~self.is_self[b, p]
+        match = (self.nbr[b, c][:, :, None] == self.nbr[b, p][:, None, :]) & Epo[:, None, :]   # (n,K,K)
+        has_m = match.any(-1) & self.alive[b[:, None], self.nbr[b, c]] & self.target_ok[b, c] & ~self.is_self[b, c]
+        src_k = match.float().argmax(-1)
+        Ec = has_m & (torch.cumsum(has_m.long(), -1) <= cfg.max_out)
+        self.alive[b, c] = True
+        self.E[b, c], self.W[b, c] = Ec, Wd.gather(-1, src_k) * Ec
+        self.blocked[b, c] = False
+        self.bias[b, c] = self.bias[b, p]
+        self.eta[b, c], self.price[b, c] = self.eta[b, p], self.price[b, p]
+        half = self.bank[b, p] / 2
+        self.bank[b, p], self.bank[b, c] = half, half
+        self.z_obs[b, c] = self.z_obs[b, p].gather(-1, src_k) * Ec
+        self.lq.view(B, N)[b, c] = 0.0
+        self.lp.view(B, N)[b, c] = 0.0
+        self.x[b, c] = 0.0
+        # the daughter's in axons: copies of the parent's (same weight), from senders that list the daughter as a candidate
+        pmap = torch.full((B * N,), -1, dtype=torch.long, device=dev)
+        pmap[b * N + p] = b * N + c
+        ax = (E_before.reshape(-1) & (pmap[self.dst] >= 0) & (self.src != self.dst)).nonzero().squeeze(1)
+        if ax.numel():
+            jg, cg = self.src[ax], pmap[self.dst[ax]]
+            jb, jl = jg // N, jg % N
+            hit = self.nbr[jb, jl] == (cg % N)[:, None]                    # (n_in, K): the sender's slot of the daughter
+            kk = hit.float().argmax(-1)
+            ok = hit.any(-1) & ~self.blocked[jb, jl, kk] & self.alive[jb, jl]
+            jb, jl, kk, ax = jb[ok], jl[ok], kk[ok], ax[ok]
+            self.E[jb, jl, kk] = True
+            self.W[jb, jl, kk] = self.W.view(-1)[ax]
+        # caps: senders over max_out or targets over max_in drop the new copies
+        newE = self.E & ~E_before
+        outdeg, indeg = self.degrees()
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        over = (outdeg > cfg.max_out)[..., None] | (indeg > cfg.max_in)[bidx, self.nbr]
+        self.E = self.E & ~(newE & over)
+        self.W = self.W * self.E
+        # the pair
+        for t_, v_p, v_c in ((self.tw_sib, c, p), (self.tw_role, 0, 1)):
+            t_[b, p], t_[b, c] = v_p, v_c
+        for t_ in (self.tw_t, self.tw_dsum, self.tw_n, self.tw_trace):
+            t_[b, p] = 0
+            t_[b, c] = 0
+        self.tw_verdict[b, p] = False
+        self.tw_verdict[b, c] = False
+        self.twin_births += len(c)
+        if cfg.timing:
+            self.tm["apply"] += time.perf_counter() - t0
+
     def masks(self):
         op_mask, set_mask, prune_mask, cut_mask = super().masks()
         if self.cfg.struct_only:                                           # agents decide wiring; plasticity sets weights
@@ -490,13 +686,24 @@ class CheetahEnv(ScaleEnv):
             op_mask = op_mask.clone()
             op_mask[..., OP_SET_W] &= set_mask.any(-1)
             op_mask[..., OP_SET_B] = False
-        if getattr(self, "alive", None) is not None and self.cfg.upkeep > 0:
+        if getattr(self, "alive", None) is not None and self._life_on:
             bidx = torch.arange(self.B, device=self.device)[:, None, None]
             set_mask = set_mask & self.alive[bidx, self.nbr] & self.alive[..., None]
             op_mask = op_mask & self.alive[..., None]
             op_mask[..., OP_SET_W] &= set_mask.any(-1)
             op_mask[..., OP_NOOP] = True
+        if self.twins:                                                     # TWIN, APOPTOSE (at the verdict only)
+            ap = (self.tw_sib >= 0) & self.tw_verdict & self.alive if getattr(self, "tw_sib", None) is not None \
+                else torch.zeros_like(op_mask[..., 0])
+            op_mask = torch.cat([op_mask, self._twin_mask()[..., None], ap[..., None]], -1)
         return op_mask, set_mask, prune_mask, cut_mask
+
+    def _wake(self):
+        """Event-driven decisions; a twin at its verdict is woken (a local event) so it can choose APOPTOSE."""
+        w = super()._wake()
+        if self.twins and getattr(self, "tw_verdict", None) is not None:
+            w = w | self.tw_verdict
+        return w
 
     def observe(self) -> dict:
         obs = super().observe()
@@ -504,13 +711,18 @@ class CheetahEnv(ScaleEnv):
         e = self.earn_avg                                                  # what each own axon earned (slow average), scaled per env
         sav = torch.tanh(self.bank / self.cfg.div_bank) if self.cfg.upkeep > 0 else torch.zeros_like(self.bank)
         obs["own"] = torch.cat([obs["own"], sav[..., None], self.eta[..., None]], -1)
+        if self.twins:                                                     # own twin status and own pair pay trace
+            in_pair = (self.tw_sib >= 0).float()
+            tw = torch.stack([in_pair, self._twin_active().float(), (self.tw_t.float() / self.cfg.twin_window).clamp(max=1),
+                              torch.tanh(self.tw_trace), self.tw_verdict.float()], -1)
+            obs["own"] = torch.cat([obs["own"], tw], -1)
         obs["pooled"] = torch.cat([obs["own"].mean(1), obs["own"].amax(1)], -1)
         ed = self.earn_avg_d
         if self.cfg.lazy_cand:                                             # cand_obs() adds these for the deciders
             self._earn_obs = (e, ed)
         else:
             obs["cand"] = torch.cat([obs["cand"], torch.tanh(e)[..., None], torch.tanh(ed)[..., None], self.alive[bidx, self.nbr].float()[..., None]], -1)
-        if "awake" in obs and self.cfg.upkeep > 0:
+        if "awake" in obs and self._life_on:
             obs["awake"] = obs["awake"] & self.alive
             self.awake = obs["awake"]
         return obs
@@ -539,6 +751,8 @@ class CheetahEnv(ScaleEnv):
         return [torch.tanh(e[bb, ii])[..., None], torch.tanh(ed[bb, ii])[..., None], self.alive[bb[:, None], j].float()[..., None]]
 
     def step(self, op, target, value):
+        if self.twins:
+            self._twin_ops(op, value)
         obs, rG, rown, done, info = super().step(op, target, value)
         n = max(self.ep_n, 1)
         ret = torch.stack(self.done_rets).mean(0) if self.done_rets else self.ep_ret * self.cfg.body_steps / max(self.body_ctr, 1)

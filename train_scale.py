@@ -135,8 +135,16 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
+    ap.add_argument("--game", choices=["none", "twins"], default=e.game, help="cheetah: twins = germinal-centre twins (TWIN, APOPTOSE)")
+    ap.add_argument("--twin-period", type=int, default=e.twin_period, help="twins: control steps per turn")
+    ap.add_argument("--twin-window", type=int, default=e.twin_window, help="twins: control steps to the pair's verdict")
+    ap.add_argument("--max-agents", type=int, default=0, help=">0: preallocated agent slots; --n-agents of them start alive")
     a = ap.parse_args()
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
+    e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
+    if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
+        assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
+        e.n_agents, e.init_alive = a.max_agents, a.n_agents
     e.sensor_contrast, e.contrast_gain, e.food_sigma = a.sensor_contrast, a.contrast_gain, a.food_sigma
     e.init_out, e.init_w, e.value_scale = a.init_out, a.init_w, a.value_scale
     e.no_direct = a.no_direct
@@ -266,7 +274,10 @@ def main():
                 print(f"  cost/fwd  wall: hebb {rec['tr_hebb']:.3f} policy {rec['tr_policy']:.3f} ppo {rec['tr_ppo']:.3f} body {rec['tr_body']:.3f} apply {rec['tr_apply']:.3f} (fwd {rec['t_fwd']:.2f}s)"
                       f"  ops: hebb {rec['or_hebb']:.4f} (traces {rec['or_hebb_only']:.4f} credit {rec['or_credit']:.4f} corr {rec['or_corr']:.4f})"
                       f" policy {rec['or_policy']:.3f} (edit {rec['or_edit']:.4f} target {rec['or_target']:.4f}) ppo {rec['or_ppo']:.3f} (fwd {rec['fl_fwd']:.2e} flop)  dec {rec['n_dec']} train {rec['n_train']}x{cfg.ppo.epochs}ep/{cfg.ppo.minibatches}mb"
-                      f"  flop/dec {rec['fl_policy_dec']:.0f} (net {rec['pf_dec']:.0f})", flush=True)
+                      f"  flop/dec {rec['fl_policy_dec']:.0f} (net {rec['pf_dec']:.0f})"
+                      + (f"  twins ops {rec['or_twins']:.4f} wall {rec['tr_twins']:.3f}" if cfg.env.game == "twins" else ""), flush=True)
+            if cfg.env.game == "twins":
+                print(f"  twins: pairs {rec['pairs']:.1f}  twin births {rec['tw_births']}  apoptoses {rec['apoptoses']}", flush=True)
         if it % 50 == 0:
             save("model.pt", it)
             if len(recent) == 20 and sum(recent) / 20 > best:

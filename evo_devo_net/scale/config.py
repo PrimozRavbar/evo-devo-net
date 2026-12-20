@@ -165,6 +165,14 @@ class ScaleEnvConfig:
     corr_samples: int = 32       # activity samples used for candidate correlations
     lazy_cand: bool = False      # observe() leaves out per-candidate features; cand_obs(b, i) builds them for the deciders only
     timing: bool = False         # record per-part wall time and op counts (cost breakdown)
+    game: str = "none"           # "twins": germinal-centre twins (cheetah.py): op TWIN splits an agent into a pair with
+                                 # w + delta / w - delta (latent edit); the pair takes turns every twin_period control steps,
+                                 # is paid zero-sum by its dopamine difference over twin_window control steps, then may
+                                 # APOPTOSE (savings to the sibling); the pair then dissolves
+    twin_period: int = 5
+    twin_window: int = 200
+    init_alive: int = 0          # >0: only the first init_alive agent slots start alive (the rest: dormant places for
+                                 # births); n_agents is then the preallocated maximum (--max-agents)
 
 
 @dataclass

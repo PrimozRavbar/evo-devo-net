@@ -440,3 +440,116 @@ def test_latent_factors_match_candidates_and_ppo_runs():
     algo = ScaleMAPPO(cfg, torch.device("cpu"))
     hist = algo.train(2)
     assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist) and hist[-1]["or_edit"] >= 0
+
+
+# ---------------------------------------------------------------- game "twins"
+def _twin_env(**kw):
+    from evo_devo_net.scale.cheetah import CheetahEnv
+    a = dict(n_agents=96, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False, growth_steps=8,
+             seg_steps=10, init_out=8, no_direct=True, edit_all=True, w_delta=0.05, hidden_noise=0.1, local_stride=1,
+             k_near=32, k_far=8, game="twins", init_alive=64, twin_period=5, twin_window=20, continuous=True,
+             persist_episodes=100, local_post="noise")
+    a.update(kw)
+    env = CheetahEnv(ScaleEnvConfig(**a), 2, torch.device("cpu"), seed=0)
+    obs = env.reset(layout_seed=0)
+    return env, obs
+
+
+def _make_twin(env, obs, seed=0):
+    from evo_devo_net.scale.env import OP_TWIN
+    B, N, K = env.B, env.N, env.K
+    ok = obs["op_mask"][..., OP_TWIN]
+    assert obs["op_mask"].shape[-1] == 10 and ok.any()
+    assert not ok[:, : env.S + env.M].any() and not ok[~env.alive].any()   # body agents and dormant places cannot twin
+    # the parent with the most own axons that a free neighbour could copy
+    b, p = 0, int((ok[0].float() * (env.E[0].sum(-1) + 1)).argmax())
+    op = torch.full((B, N), 3)
+    op[b, p] = OP_TWIN
+    g = torch.Generator().manual_seed(seed)
+    value = torch.zeros(B, N, 1 + K)
+    value[..., 1:] = env.cfg.w_max * torch.empty(B, N, K).uniform_(-1, 1, generator=g)
+    return b, p, op, value
+
+
+def test_twin_creation_copies_axons_with_plus_minus_delta():
+    env, obs = _twin_env()
+    b, p, op, value = _make_twin(env, obs)
+    W0, E0 = env.W.clone(), env.E.clone()
+    n_alive = int(env.alive[b].sum())
+    env._twin_ops(op, value)
+    c = int(env.tw_sib[b, p])
+    assert c >= env.S + env.M and env.alive[b, c] and int(env.alive[b].sum()) == n_alive + 1
+    assert int(env.tw_sib[b, c]) == p and env.tw_role[b, p] == 0 and env.tw_role[b, c] == 1
+    lim = env.cfg.value_scale * env.cfg.w_max
+    delta = env.cfg.w_delta * value[b, p, 1:] * E0[b, p]
+    assert torch.allclose(env.W[b, p], (W0[b, p] + delta).clamp(-lim, lim) * E0[b, p])
+    n_out = 0
+    for k in env.E[b, c].nonzero().squeeze(1).tolist():                    # each daughter axon: the parent's to the same target
+        src = (env.nbr[b, p] == env.nbr[b, c, k]).nonzero().squeeze(1)
+        assert len(src) >= 1 and E0[b, p, src[0]]
+        assert torch.allclose(env.W[b, c, k], (W0[b, p, src[0]] - delta[src[0]]).clamp(-lim, lim))
+        n_out += 1
+    assert n_out > 0
+    n_in = 0
+    for j in range(env.N):                                                 # each axon into the daughter: a copy of j -> parent
+        for k in (env.E[b, j] & (env.nbr[b, j] == c)).nonzero().squeeze(1).tolist():
+            kp = ((env.nbr[b, j] == p) & E0[b, j]).nonzero().squeeze(1)      # (candidate lists may repeat a target)
+            assert len(kp) >= 1 and torch.isclose(W0[b, j, kp], env.W[b, j, k]).any()
+            n_in += 1
+    assert n_in > 0
+    _, indeg = env.degrees()
+    assert env.E.sum(-1).max() <= env.cfg.max_out and indeg.max() <= env.cfg.max_in
+
+
+def test_twin_turns_and_zero_sum_pay():
+    env, obs = _twin_env()
+    b, p, op, value = _make_twin(env, obs)
+    obs, *_ = env.step(op, torch.zeros_like(op), value)                   # creation, then one segment (10 steps)
+    c = int(env.tw_sib[b, p])
+    assert env.tw_n[b, p] == 5 and env.tw_n[b, c] == 5                     # period 5: one turn each
+    last_active = c if ((int(env.tw_t[b, p]) - 1) // 5) % 2 == 1 else p
+    assert env.x[b, p if last_active == c else c] == 0                     # the inactive twin outputs 0
+    assert not env.tw_verdict[b, p]
+    n = torch.full_like(op, 3)
+    obs, *_ = env.step(n, torch.zeros_like(n), torch.zeros_like(value))   # 20 steps: the verdict
+    assert env.tw_verdict[b, p] and env.tw_verdict[b, c]
+    pp, pc = env.tw_trace[b, p], env.tw_trace[b, c]
+    assert pp != 0 and torch.equal(pp, -pc)                                # zero-sum inside the pair
+    mp, mc = env.tw_dsum[b, p] / env.tw_n[b, p], env.tw_dsum[b, c] / env.tw_n[b, c]
+    assert torch.allclose(pp, mp - mc)
+    from evo_devo_net.scale.env import OP_APOPTOSE
+    am = obs["op_mask"][..., OP_APOPTOSE]
+    assert am[b, p] and am[b, c] and int(am.sum()) == int(env.tw_verdict.sum())
+    obs, *_ = env.step(n, torch.zeros_like(n), torch.zeros_like(value))   # nobody dies: both become normal agents
+    assert env.tw_sib[b, p] == -1 and env.tw_sib[b, c] == -1 and env.alive[b, p] and env.alive[b, c]
+
+
+def test_twin_apoptose_gives_savings_to_sibling():
+    from evo_devo_net.scale.env import OP_APOPTOSE
+    env, obs = _twin_env()
+    b, p, op, value = _make_twin(env, obs)
+    env.step(op, torch.zeros_like(op), value)
+    n = torch.full_like(op, 3)
+    env.step(n, torch.zeros_like(n), torch.zeros_like(value))
+    c = int(env.tw_sib[b, p])
+    assert env.tw_verdict[b, p]
+    env.bank[b, p], env.bank[b, c] = 0.7, 0.2
+    total = env.bank.sum()
+    op = n.clone(); op[b, p] = OP_APOPTOSE
+    env._twin_ops(op, torch.zeros_like(value))
+    assert not env.alive[b, p] and env.alive[b, c]
+    assert torch.isclose(env.bank[b, c], torch.tensor(0.9)) and env.bank[b, p] == 0
+    assert torch.isclose(env.bank.sum(), total)                            # nothing created or lost
+    assert env.tw_sib[b, c] == -1 and not env.E[b, p].any() and env.apoptoses == 1
+
+
+def test_twins_ppo_runs():
+    cfg = _local_cheetah_cfg(game="twins", init_alive=48, twin_window=20, twin_period=5)
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    assert algo.model.op_head.out_features == 10
+    hist = algo.train(2)
+    assert all(torch.isfinite(torch.tensor(h["G"])) for h in hist) and "pairs" in hist[-1] and hist[-1]["or_twins"] >= 0
+    cfg.model.edit_head = "linear"
+    with pytest.raises(ValueError):
+        ScaleMAPPO(cfg, torch.device("cpu"))

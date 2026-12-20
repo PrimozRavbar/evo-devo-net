@@ -73,7 +73,10 @@ class ScaleMAPPO:
         self.cfg, self.device = cfg, device
         self.env = make_env(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
         self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model,
-                                      fac_idx=getattr(self.env, "fac_idx", None)).to(device)
+                                      fac_idx=getattr(self.env, "fac_idx", None),
+                                      n_ops=getattr(self.env, "n_ops", N_OPS)).to(device)
+        if getattr(self.env, "twins", False) and not self.model.latent:
+            raise ValueError("game twins: needs --edit-head latent (TWIN's +-delta is the latent edit)")
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
         self.alpha = AlphaLearner(cfg.env.alpha, cfg.ppo.alpha_sigma).to(device)
         self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
@@ -142,7 +145,7 @@ class ScaleMAPPO:
         obs = env.reset()
         cont = (getattr(env, "age", None) or 0) > 0 and getattr(self, "_prev_G", None) is not None
         buf = {k: [] for k in AGENT_KEYS + ENV_KEYS + ("op", "target", "u", "logp", "values", "rG", "rown", "alpha")}
-        ops = torch.zeros(N_OPS, device=dev)
+        ops = torch.zeros(getattr(env, "n_ops", N_OPS), device=dev)
         self._n_awake = 0.0
         with torch.no_grad():
             for _ in range(T):
@@ -154,7 +157,7 @@ class ScaleMAPPO:
                     buf[k].append(ao[k][bi, keep])
                 for k, v in (("op", op), ("target", target), ("u", u), ("logp", logp), ("values", values)):
                     buf[k].append(v[bi, keep])
-                ops += torch.bincount(op.flatten(), minlength=N_OPS).float()
+                ops += torch.bincount(op.flatten(), minlength=ops.shape[0]).float()
                 obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
                 buf["rG"].append(rG[:, None].expand(B, keep.shape[1]))
                 buf["rown"].append(rown[bi, keep])
@@ -201,6 +204,9 @@ class ScaleMAPPO:
             "births": getattr(env, "births", 0), "deaths": getattr(env, "deaths", 0),
             "ops": (ops / ops.sum()).tolist(),
         }
+        if getattr(env, "twins", False):                                  # twins game: pairs now, twin births, apoptoses
+            stats["pairs"] = (env.tw_sib >= 0).sum().item() / 2 / env.B
+            stats["tw_births"], stats["apoptoses"] = env.twin_births, env.apoptoses
         M = env.M
         to_m = (env.nbr >= S) & (env.nbr < S + M)                         # axons whose target is a motor
         aw = (env.W * env.E).abs()
@@ -229,7 +235,7 @@ class ScaleMAPPO:
         dec_mask = torch.zeros(T, B, N, dtype=torch.bool, device=dev)
         Vd = torch.zeros(T, B, N, 2, device=dev)
         rGs, rowns, envs_pg = [], [], []
-        ops = torch.zeros(N_OPS, device=dev)
+        ops = torch.zeros(getattr(env, "n_ops", N_OPS), device=dev)
         self._n_awake, n_dec, t_pol = 0.0, 0, 0.0
         with torch.no_grad():
             for t in range(T):
@@ -273,7 +279,7 @@ class ScaleMAPPO:
                     for k, v in rec.items():
                         res[k][slot] = v
                 envs_pg.append((obs["pooled"], obs["glob"]))
-                ops += torch.bincount(op.flatten(), minlength=N_OPS).float()
+                ops += torch.bincount(op.flatten(), minlength=ops.shape[0]).float()
                 obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
                 rGs.append(rG), rowns.append(rown)
             boot = torch.zeros(B, N, 2, device=dev)
@@ -411,10 +417,10 @@ class ScaleMAPPO:
         pf = self.policy_flops()
         n_dec = self._n_dec if sampled else 0
         n_tr = self._n_train if sampled else 0
-        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"],
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
         ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
-        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"],
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"],
                  "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
                  "ppo": p.epochs * n_tr * 3 * pf + 3 * ex_ppo, "body": 0.0}
         out = {"t_fwd": wall["fwd"]}
@@ -425,6 +431,8 @@ class ScaleMAPPO:
         out["or_hebb_only"] = oc["hebb"] / max(oc["fwd"], 1.0)
         out["or_credit"] = oc["credit"] / max(oc["fwd"], 1.0)
         out["or_corr"] = oc["corr"] / max(oc["fwd"], 1.0)
+        out["or_twins"] = oc["twins"] / max(oc["fwd"], 1.0)                # twins game: gating, pair dopamine sums (O(N)/step)
+        out["tr_twins"] = tm["twins"] / max(wall["fwd"], 1e-9)
         out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr
         out["or_edit"] = ex_act["edit"] / max(flops["fwd"], 1.0)           # latent: per-axon clip(f_k . z) of the deciders

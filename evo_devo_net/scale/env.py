@@ -43,6 +43,8 @@ from .world import MultiPatchWorld
 
 OP_SET_W, OP_SET_B, OP_PRUNE, OP_NOOP, OP_CUT, OP_PRICE, OP_PLAST, OP_EDIT = 0, 1, 2, 3, 4, 5, 6, 7
 N_OPS = 8
+OP_TWIN, OP_APOPTOSE = 8, 9                                        # game "twins" only (cheetah.py)
+N_OPS_TWINS = 10
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]

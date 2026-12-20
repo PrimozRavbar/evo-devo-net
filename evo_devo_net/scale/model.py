@@ -8,14 +8,15 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal
 
 from .config import ScaleModelConfig
-from .env import N_OPS, OP_CUT, OP_EDIT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W
+from .env import N_OPS, OP_CUT, OP_EDIT, OP_PLAST, OP_PRICE, OP_PRUNE, OP_SET_W, OP_TWIN
 
 NEG = -1e9
 
 
 class LocalActorCritic(nn.Module):
-    def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None):
+    def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None, n_ops: int = N_OPS):
         super().__init__()
+        self.n_ops = n_ops                                                 # 10 with the twins game (TWIN, APOPTOSE)
         E, C = cfg.enc_hidden, cfg.cand_hidden
         self.trunk = nn.Sequential(nn.Linear(own_dim, E), nn.ReLU(), nn.Linear(E, E), nn.ReLU())
         self.linear = cfg.edit_head == "linear"
@@ -25,7 +26,7 @@ class LocalActorCritic(nn.Module):
         if self.latent:                                                    # policy design A: a low-rank latent edit
             r = self.r = cfg.latent_r
             self.register_buffer("fac_idx", torch.as_tensor(fac_idx if fac_idx is not None else [], dtype=torch.long))
-            self.op_head = nn.Linear(E, N_OPS)
+            self.op_head = nn.Linear(E, n_ops)
             self.mu_head = nn.Linear(E, r)                                 # mean of z (tanh-bounded)
             self.z_log_std = nn.Parameter(torch.full((r,), cfg.latent_init_log_std))   # state-independent
             self.z_log_std_range = cfg.latent_log_std_range
@@ -37,7 +38,7 @@ class LocalActorCritic(nn.Module):
         elif self.linear:                                                    # hypernetwork: the trunk writes P (cand_dim x 4);
             self.P_head = nn.Linear(E, cand_dim * 4)                       # per-candidate outputs = cand @ P + b
             self.P_bias = nn.Parameter(torch.zeros(4))
-            self.op_head = nn.Sequential(nn.Linear(E, E), nn.ReLU(), nn.Linear(E, N_OPS))   # own features only
+            self.op_head = nn.Sequential(nn.Linear(E, E), nn.ReLU(), nn.Linear(E, n_ops))   # own features only
             with torch.no_grad():
                 self.P_head.weight.mul_(0.1)
                 self.P_head.weight.view(cand_dim, 4, E)[:, 3].zero_()      # w mean starts at 0
@@ -46,7 +47,7 @@ class LocalActorCritic(nn.Module):
             self.cand_in = nn.Linear(cand_dim, C)
             self.cand_ctx = nn.Linear(E, C)
             self.cand_out = nn.Sequential(nn.ReLU(), nn.Linear(C, C), nn.ReLU(), nn.Linear(C, 4))  # set, prune, cut, w
-            self.op_head = nn.Sequential(nn.Linear(E + 2 * C, E), nn.ReLU(), nn.Linear(E, N_OPS))
+            self.op_head = nn.Sequential(nn.Linear(E + 2 * C, E), nn.ReLU(), nn.Linear(E, n_ops))
         self.bias_head = nn.Linear(E, 1)
         self.log_std = nn.Parameter(torch.full((2,), cfg.init_log_std))   # [weight, bias]
         self.ctx = nn.Sequential(nn.Linear(2 * own_dim + glob_dim, E), nn.ReLU())
@@ -183,7 +184,7 @@ class LocalActorCritic(nn.Module):
         v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
         u0 = v_d.mean if deterministic else v_d.sample()
         z = z_d.mean if deterministic else z_d.sample()
-        ue = op == OP_EDIT
+        ue = (op == OP_EDIT) | (op == OP_TWIN)                             # TWIN: the same latent edit (+delta / -delta)
         a = f.new_zeros(f.shape[:-1])                                      # per own axon: clip(f_k . z), edit deciders only
         e = (ue[..., None] & obs["prune_mask"]).nonzero(as_tuple=True)
         if e[0].numel():
@@ -203,7 +204,7 @@ class LocalActorCritic(nn.Module):
         mb = self.mean_bound
         v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), b_mean)
         z = u[..., u.shape[-1] - self.r:]
-        ue = (op == OP_EDIT).float()
+        ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
         ut, uv = ut.float(), uv.float()
         logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) + ue * z_d.log_prob(z).sum(-1)
         ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + ue * z_d.entropy().sum(-1)
