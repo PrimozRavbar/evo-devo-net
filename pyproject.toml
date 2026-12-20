@@ -7,7 +7,7 @@ name = "evo-devo-net"
 version = "0.1.0"
 description = "Hyper-neuron agents grow a network with MAPPO"
 requires-python = ">=3.9"
-dependencies = ["torch>=2.0", "matplotlib"]
+dependencies = ["torch>=2.0", "matplotlib", "numba>=0.60"]
 
 [project.optional-dependencies]
 test = ["pytest"]
