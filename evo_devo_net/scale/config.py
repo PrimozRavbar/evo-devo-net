@@ -38,6 +38,12 @@ class ScaleEnvConfig:
     local_trace_decay: float = 0.0  # money=local: decay of the local traces (0 = trace_decay)
     local_trace_reset: bool = False  # money=local: zero the local traces at each segment start
     edit_cost: float = 0.0       # money=local: cost per unit |edit| (scaled by w_delta*w_max), charged on own credit
+    value_port: bool = False     # cheetah, money=local: a 7th output HN (index S+M, motor noise, drives no body part);
+                                 # critic V = value_port_mix * V_lin + value_port_scale * x_port; dopamine = r + g V' - V
+    value_port_mix: float = 1.0  # weight of the linear critic V_lin in V (V_lin's own fit is unchanged)
+    value_port_scale: float = 1.0  # V_port = value_port_scale * the port's output (tanh, post-noise)
+    value_beta: float = 1.0      # agent evidence = z_r + value_beta * z_v (z_v from -(delta^2 - EMA delta^2))
+    value_ema: float = 0.01      # rate of the per-env EMA of delta^2
     local_stride: int = 5        # money=local: synapse statistics sampled once every local_stride steps
     local_post: str = "activity" # money=local: post signal = own activity deviation ("activity") or own injected noise ("noise")
     eff_noise: bool = False      # cheetah: dopamine x noise pay uses the output's actual wobble, not the injected noise

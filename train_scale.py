@@ -53,6 +53,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--timing", action="store_true", help="log a per-iteration cost breakdown (wall time and op counts)")
     ap.add_argument("--local-trace-reset", action="store_true")
     ap.add_argument("--edit-cost", type=float, default=0.0)
+    ap.add_argument("--value-port", action="store_true", help="cheetah: game B, a value-port output HN in the critic")
+    ap.add_argument("--value-port-mix", type=float, default=1.0, help="V = mix * V_lin + V_port")
+    ap.add_argument("--value-port-scale", type=float, default=1.0, help="V_port = scale * port output")
+    ap.add_argument("--value-beta", type=float, default=1.0, help="evidence = z_r + beta * z_v")
+    ap.add_argument("--value-ema", type=float, default=0.01, help="EMA rate of delta^2 (value port)")
     ap.add_argument("--corr-samples", type=int, default=32, help="steps sampled per segment for candidate activity correlations")
     ap.add_argument("--eff-noise", action="store_true", help="cheetah: pay dopamine x actual output wobble")
     ap.add_argument("--bias-cost", type=float, default=0.0, help="neurons pay this x |bias| per step")
@@ -209,6 +214,8 @@ def parse() -> ScaleConfig:
     e.local_stride = a.local_stride
     e.corr_samples = a.corr_samples
     e.local_trace_reset, e.edit_cost = a.local_trace_reset, a.edit_cost
+    e.value_port, e.value_port_mix, e.value_port_scale = a.value_port, a.value_port_mix, a.value_port_scale
+    e.value_beta, e.value_ema = a.value_beta, a.value_ema
     e.local_post = a.local_post
     cfg.model.edit_head = a.edit_head
     p.ppo_sample = a.ppo_sample
@@ -331,6 +338,8 @@ def main():
                       + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else "")
                       + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else "")
                       + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else ""), flush=True)
+            if cfg.env.value_port:
+                print(f"  value port: ev_v {rec['ev_v']:+.3f}  ev_lin {rec['ev_lin']:+.3f}  ev_port {rec['ev_port']:+.3f}  vp_std {rec['vp_std']:.3f}", flush=True)
             if cfg.env.task == "csc":
                 print(f"  csc {cfg.env.csc_variant}: ret fwd {rec['ret_fwd']:+7.1f}  bwd {rec['ret_bwd']:+7.1f}  f15 {rec['ret_f15']:+7.1f}"
                       f"  b15 {rec['ret_b15']:+7.1f}  switches {rec['csc_switches']}", flush=True)
