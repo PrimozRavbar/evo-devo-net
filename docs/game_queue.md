@@ -1,0 +1,25 @@
+# Game design queue (researcher designs, phase 9)
+
+Status: built+audited: twins, consolidate (running), policy-anchor. Building: castes, colonies.
+
+## Gap-junction ensembles (rank 1, new games batch)
+Agents open/close junctions to neighbours (per-candidate Bernoulli). Coupled HNs mix activity one hop per
+step (forward only) and share one noise sample; pay = dop x shared noise trace pooled among DIRECT partners only
+(star groups, no chains). Free riders get cut (policing). Junction upkeep cost. Learning cost < 0.05 fwd.
+
+## Oscillator HNs: --neuron osc --osc-frac f
+Hidden HN i: phase th, amplitude r; own params nu in [0.5,4] Hz, R in [0,1], kappa in [0,2]; dt 0.05.
+u = sum w x_in; th += dt(2 pi nu - kappa u sin th) + s_th eps; r += dt a (R - r); x = r cos th.
+Op TUNE: Gaussian steps (dnu, dR, dkappa). Evidence: q_th = l q_th + eps, q_r = l q_r + rho;
+z_nu += dop q_th; z_R += dop q_r; z_kappa += dop q_th (-u sin th); post for axon credit lq += eps(-kappa sin th)
+(--osc-raw-trace: eps only). Pay: dnu z_nu + dR z_R + dkappa z_kappa (per-neuron normalized). Obs: nu,R,kappa,sin,cos,EMA.
+Cost: forward ~ +30%. CONTROL (declared): frozen random-nu oscillators, no actions.
+
+## Clonal selection, frozen weights: --game clonal
+Ops NOOP, DIVIDE (bank > div_bank; child = parent w + w_delta w_max clip(f.z); bank split), DIE, CONTEST(k)
+(target full, max_in 4; challenger axon on probation one segment vs a random incumbent; both collect
+e = w zn; lower e loses its axon). Income per slot slot_pay tanh(EMA e); constant upkeep + axon cost; death if bank < 0.
+No edits. Exclusive with twins.
+
+## Earlier batch
+Twins (antithetic division), explorer/consolidator castes, clonal colonies with policing.
