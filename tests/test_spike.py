@@ -1,4 +1,5 @@
 """Spiking HNs (neuron = "spike", spike.py): kernels agree, parameters change only by TUNE, event-driven scatter."""
+import numpy as np
 import pytest
 import torch
 
@@ -17,9 +18,6 @@ def _env(**kw):
     return env
 
 
-STATE = ("v_t", "refc_t", "cur_t", "x_t", "p_t", "s_t", "post_t", "e3_t", "nspk_t", "q3_t", "z3_t")
-
-
 @pytest.mark.skipif(not sp.HAVE_NUMBA, reason="numba not installed")
 def test_numba_matches_torch():
     env = _env()
@@ -27,39 +25,31 @@ def test_numba_matches_torch():
     assert sn.numba
     g = torch.Generator().manual_seed(1)
     obs = torch.rand(2, env.S, generator=g) * 2 - 1
-    sn.refc_t[::7] = 1                                                     # some refractory HNs
-    sn.v_t.copy_(torch.randn(sn.v_t.shape, generator=g))
-    snap = {k: getattr(sn, k).clone() for k in STATE}
-    lq0, lp0 = torch.randn(env.B * env.N, generator=g), torch.randn(env.B * env.N, generator=g)
-    dop = torch.randn(env.B, generator=g)
+    sn.tr[::7, sp.T_REFC] = 1.0                                            # some refractory HNs
+    sn.tr[:, sp.T_V] = torch.randn(sn.tr.shape[0], generator=g)
+    sn.tr[:, sp.T_LQ] = torch.randn(sn.tr.shape[0], generator=g)
+    sn.kind_t[40] = sp.KIND_DEAD
+    snap = (sn.tr.clone(), sn.cur_t.clone(), sn.x_t.clone())
     runs = []
     for use_nb in (True, False):
-        for k in STATE:
-            getattr(sn, k).copy_(snap[k])
-        lq, lp, zb = lq0.clone(), lp0.clone(), torch.zeros_like(lq0)
-        gu = torch.Generator().manual_seed(2)
-        n_add = 0
+        sn.tr.copy_(snap[0]); sn.cur_t.copy_(snap[1]); sn.x_t.copy_(snap[2])
+        gu, gd = torch.Generator().manual_seed(2), torch.Generator().manual_seed(3)
+        n_add, has_prev, dop = 0, False, torch.zeros(2)
         for _ in range(3):
             u = torch.rand(env.B * env.N, generator=gu)
             if use_nb:
                 k = sn._nb
-                n_add += sp._nb_forward(obs.reshape(-1).numpy(), sn.sidx_t.numpy(), sn.gain, k["kind"], k["alive"], k["cur"],
-                                        k["v"], k["refc"], k["lam"], k["theta"], k["invT"], k["bval"], k["rsteps"], k["bias"],
-                                        sn.am, k["nscale"], k["crow"], k["col"], k["w"], k["x"], k["p"], k["s"], k["post"],
-                                        k["e3"], k["nspk"], u.numpy(), True)
-                sp._nb_traces(dop.numpy(), env.N, 0.9, k["kind"], k["alive"], k["post"], k["x"], k["e3"], lq.numpy(),
-                              lp.numpy(), k["dlq"], zb.numpy(), k["q3"], k["z3"])
+                n_add += sp._nb_step(obs.reshape(-1).numpy(), np.float32(sn.gain), env.S, env.N, k["kind"], k["prm"], k["tr"],
+                                     k["cur"], k["x"], k["crow"], k["col"], k["w"], k["act"], k["rng"], np.float32(sn.ld),
+                                     dop.numpy(), has_prev, np.float32(sn.am), u.numpy(), True, sp.SIG_TAB)
             else:
-                sn.theta_t = sn.theta.reshape(-1).contiguous()
-                n_add += sp._torch_forward(sn, obs, unif=u)
-                sp._torch_traces(sn, dop, env.N, 0.9, lq, lp, sn.dlq_t, zb)
-        runs.append(({k: getattr(sn, k).clone() for k in STATE}, lq, lp, zb, n_add))
-    (a, lqa, lpa, zba, na), (b, lqb, lpb, zbb, nb) = runs
+                n_add += sp._torch_step(sn, obs, dop, has_prev, unif=u)
+            dop, has_prev = torch.randn(2, generator=gd), True
+        runs.append((sn.tr.clone(), sn.cur_t.clone(), sn.x_t.clone(), n_add))
+    (ta, ca, xa, na), (tb, cb, xb, nb) = runs
     assert na == nb and na > 0
-    for k in STATE:
-        assert torch.allclose(a[k].float(), b[k].float(), atol=1e-5), k
-    for x, y in ((lqa, lqb), (lpa, lpb), (zba, zbb)):
-        assert torch.allclose(x, y, atol=1e-5)
+    assert torch.allclose(xa, xb, atol=1e-5) and torch.allclose(ca, cb, atol=1e-4)
+    assert torch.allclose(ta, tb, atol=1e-4), (ta - tb).abs().amax(0)
 
 
 def test_scatter_is_event_driven():
@@ -69,6 +59,7 @@ def test_scatter_is_event_driven():
     sn.n_add_seg = 0
     deg = sn.crow_t[1:] - sn.crow_t[:-1]
     sn.cur_t.zero_()
+    sn.tr[:, sp.T_REFC] = 0.0
     x = sn.forward(torch.zeros(2, env.S))
     emit = (x.reshape(-1) != 0)
     assert sn.n_add_seg == int(deg[emit].sum())

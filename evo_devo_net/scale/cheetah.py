@@ -644,7 +644,7 @@ class CheetahEnv(ScaleEnv):
         A, BN = live.shape[0], B * N
         spk_on = self.spike
         if spk_on:                                                     # spiking HNs: event-driven forward over the out-rows
-            self._spk.begin_segment(self, crow_s, dst, wf, bf, self.alive, cfg.local_trace_reset)
+            self._spk.begin_segment(self, crow_s, dst, wf, bf, self.alive, self.lq, self.lp, cfg.local_trace_reset)
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
             ops = self.op_count
             ops["fwd_rate" if spk_on else "fwd"] += self.seg * (2 * A + 3 * BN)   # gather x w, scatter-add, bias, tanh
@@ -734,11 +734,11 @@ class CheetahEnv(ScaleEnv):
                     self.r_base = r.clone()
                 self._s_next = self._obs()
                 dop = self._dopamine(s, r)
+                self._spk.set_dop(dop)                                     # into the traces in the next step's fused pass
                 if tm is not None:
                     t3 = clk(); tm["body_dop"] += t3 - t2
-                dlq = self._spk.traces(dop, cfg.local_trace_decay or cfg.trace_decay, self.lq, self.lp, zb_acc)
-                if step_i % cfg.local_stride == 0:
-                    P_s.append(self.lp.clone()); Q_s.append(dlq.clone())
+                if step_i % cfg.local_stride == 0:                         # synapse statistic samples: pre trace, dop x post trace
+                    P_s.append(self._spk.lp()); Q_s.append(self._spk.dlq(dop))
                 xa_l.append(x), us.append(u), rs.append(r)
                 if tm is not None:
                     tm["hebb"] += clk() - t3
@@ -863,6 +863,11 @@ class CheetahEnv(ScaleEnv):
             xa_l.append(x), us.append(u), rs.append(r)
             if tm is not None:
                 tm["hebb"] += clk() - t3
+        if spk_on:                                                         # the last step's dopamine; own traces out
+            te0 = clk()
+            self._spk.flush(self, zb_acc)
+            if tm is not None:
+                tm["hebb"] += clk() - te0
         self.x = x
         u, r, xa = torch.stack(us), torch.stack(rs), torch.stack(xa_l)
         self.score = r.mean(0)
@@ -907,7 +912,7 @@ class CheetahEnv(ScaleEnv):
                 tm["ext"] += clk() - te0
                 ns_, na_ = self._spk.n_spk_seg, self._spk.n_add_seg
                 ops["fwd"] += 2 * na_ + self.seg * (12 * B * (N - S) + 6 * B * S)   # scatter w x, neuron update, sensors
-                ops["ext"] += self.seg * 22 * B * (N - S - M) + 8 * A + 40 * BN     # TUNE eligibility + traces; burst in, pay
+                ops["ext"] += self.seg * 16 * B * (N - S - M) + 3 * A + self._spk.burst_ops + 40 * BN   # TUNE elig. traces; pay
         if osc_on:
             te0 = clk()
             self._osc_pay(z_osc.view(B, N, 3))
