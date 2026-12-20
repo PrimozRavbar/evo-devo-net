@@ -213,6 +213,9 @@ class ScaleMAPPO:
             "births": getattr(env, "births", 0), "deaths": getattr(env, "deaths", 0),
             "ops": (ops / ops.sum()).tolist(),
         }
+        for k in ("ret_fwd", "ret_bwd", "ret_f15", "ret_b15", "csc_switches"):   # task csc
+            if k in info:
+                stats[k] = float(info[k])
         if getattr(env, "twins", False):                                  # twins game: pairs now, twin births, apoptoses
             stats["pairs"] = (env.tw_sib >= 0).sum().item() / 2 / env.B
             stats["tw_births"], stats["apoptoses"] = env.twin_births, env.apoptoses

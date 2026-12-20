@@ -84,6 +84,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--wake-bg", type=float, default=e.wake_bg, help=">0: event-driven decisions (random wake rate)")
     ap.add_argument("--wake-z", type=float, default=e.wake_z)
     ap.add_argument("--growth-factor", type=float, default=e.growth_factor, help="cheetah: steady income per motor per step")
+    ap.add_argument("--task", choices=["cheetah", "csc"], default=e.task, help="cheetah world: run forward, or Cued-Switching Cheetah")
+    ap.add_argument("--csc-variant", choices=["A", "B"], default=e.csc_variant, help="csc: A cue always on, B cue after switches only")
+    ap.add_argument("--csc-mean", type=int, default=e.csc_mean, help="csc: mean control steps between task switches")
+    ap.add_argument("--csc-min", type=int, default=e.csc_min, help="csc: min control steps between task switches")
+    ap.add_argument("--csc-cue-steps", type=int, default=e.csc_cue_steps, help="csc B: cue on this many steps after a switch")
     ap.add_argument("--continuous", action="store_true", help="cheetah: continuous lives (persist-episodes = chunks per life)")
     ap.add_argument("--upkeep", type=float, default=0.0, help="cheetah: life (savings, death, division) with this upkeep")
     ap.add_argument("--alive-frac", type=float, default=0.5)
@@ -235,7 +240,8 @@ def parse() -> ScaleConfig:
     e.path_features = a.path_features
     e.alpha, e.eval_every, e.grad_features = a.alpha, a.eval_every, a.grad_features and not a.no_grad_features
     if e.world == "cheetah":                                               # 17 sensors, 6 motors; agents learn online
-        e.n_sensors, e.grad_features, e.learn_steps, e.eval_every = 17, False, 0, 1
+        e.n_sensors, e.grad_features, e.learn_steps, e.eval_every = 17 + 4 * (a.task == "csc"), False, 0, 1
+        e.task, e.csc_variant, e.csc_mean, e.csc_min, e.csc_cue_steps = a.task, a.csc_variant, a.csc_mean, a.csc_min, a.csc_cue_steps
     p.axon_fee, p.fee_start, p.fee_full = a.axon_fee, a.fee_start, a.fee_full
     p.n_envs, p.store_agents, p.iterations, p.lr, p.entropy_coef = a.n_envs, a.store_agents, a.iterations, a.lr, a.entropy_coef
     p.store_body = not a.no_store_body
@@ -318,6 +324,9 @@ def main():
                       + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else "")
                       + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else "")
                       + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else ""), flush=True)
+            if cfg.env.task == "csc":
+                print(f"  csc {cfg.env.csc_variant}: ret fwd {rec['ret_fwd']:+7.1f}  bwd {rec['ret_bwd']:+7.1f}  f15 {rec['ret_f15']:+7.1f}"
+                      f"  b15 {rec['ret_b15']:+7.1f}  switches {rec['csc_switches']}", flush=True)
             if cfg.env.game == "twins":
                 print(f"  twins: pairs {rec['pairs']:.1f}  twin births {rec['tw_births']}  apoptoses {rec['apoptoses']}", flush=True)
             if cfg.env.game == "castes":

@@ -24,6 +24,11 @@ class ScaleEnvConfig:
     continuous: bool = False     # cheetah: the net lives persist_episodes chunks of growth steps without stopping;
                                  # the body restarts every body_steps control steps; MAPPO bootstraps each chunk's end
     body_steps: int = 1000
+    task: str = "cheetah"        # cheetah: "cheetah" (run forward) or "csc" (Cued-Switching Cheetah, csc.py; 21 sensors)
+    csc_variant: str = "A"       # csc: A cue always on; B cue only csc_cue_steps control steps after a switch
+    csc_mean: int = 1000         # csc: mean control steps between switches (geometric, at least csc_min)
+    csc_min: int = 300
+    csc_cue_steps: int = 20
     upkeep: float = 0.0          # cheetah, >0: life. Hidden agents pay this per control step from savings; broke -> death;
     alive_frac: float = 0.5      # savings > div_bank -> division into a dormant place nearby. Hidden places alive at birth
     bank_init: float = 0.01

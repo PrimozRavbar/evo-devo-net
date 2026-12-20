@@ -69,6 +69,9 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   osc_frozen is a CONTROL (no TUNE / EDIT / SET_W / SET_B).
 * **slow_obs**: own output minus its slow mean; tonic dopamine = slow G minus its decayed running max. O(N).
 * **consolidate_choose**: with each tagging edit the agent picks the tag length from {2, 8, 32} segments (MAPPO categorical).
+* **task csc** (Cued-Switching Cheetah; csc.py): 4 tasks (fwd, bwd, fwd 1.5 m/s, bwd 1.5 m/s), 4 one-hot cue sensors (21 sensors,
+  scale 1, port kind 0.5); the task switches at segment boundaries (geometric intervals, mean csc_mean, min csc_min control
+  steps); variant B shows the cue only for csc_cue_steps control steps after a switch. Logged: ret_fwd/bwd/f15/b15.
 """
 from __future__ import annotations
 
@@ -80,6 +83,7 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
+from .csc import CueSchedule, TaskReturns, csc_reward
 from .env import (OP_APOPTOSE, OP_CAPTURE, OP_CONTEST, OP_DIE, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_NOOP, OP_POLICE, OP_SET_B,
                   OP_SET_ROLE, OP_SET_W, OP_TUNE, OP_TWIN, N_OPS, N_OPS_CLONAL, N_OPS_CONS, N_OPS_EXT, N_OPS_GAMES, N_OPS_TWINS,
                   ROLE_HID, ROLE_IN,
@@ -89,6 +93,7 @@ FRAME_SKIP = 5
 CTRL_COST = 0.1
 RESET_NOISE = 0.1
 N_OBS, N_ACT = 17, 6
+N_CUE = 4                                                                  # task csc: one-hot cue sensors
 
 
 def _model_path() -> str:
@@ -96,7 +101,7 @@ def _model_path() -> str:
     return os.path.join(os.path.dirname(gymnasium.__file__), "envs", "mujoco", "assets", "half_cheetah.xml")
 
 
-def _ports(device) -> torch.Tensor:
+def _ports(device, csc: bool = False) -> torch.Tensor:
     """What each sensor / motor means: (part, side, kind). part: torso x / z / pitch = -1 / -2/3 / -1/3,
     thigh / shin / foot = 1/3 / 2/3 / 1; side: back -1, front +1, torso 0; kind: position -1,
     velocity +1, torque 0."""
@@ -104,12 +109,18 @@ def _ports(device) -> torch.Tensor:
     pos = [(-2 / 3, 0), (-1 / 3, 0)] + joints                              # qpos[1:]: rootz, rooty, joints
     vel = [(-1.0, 0), (-2 / 3, 0), (-1 / 3, 0)] + joints                   # qvel: rootx, rootz, rooty, joints
     rows = [(p, s, -1.0) for p, s in pos] + [(p, s, 1.0) for p, s in vel] + [(p, s, 0.0) for p, s in joints]
+    if csc:                                                                # cue sensors (after the body sensors): kind 0.5,
+        cue = [(0.0, 1), (0.0, -1), (0.5, 1), (0.5, -1)]                   # part 0 run / 0.5 speed, side = direction
+        rows = rows[:N_OBS] + [(p, s, 0.5) for p, s in cue] + rows[N_OBS:]
     return torch.tensor(rows, dtype=torch.float32, device=device)
 
 
 class CheetahEnv(ScaleEnv):
     def __init__(self, cfg: ScaleEnvConfig, n_envs: int, device: torch.device, seed: int = 0):
-        S, M = N_OBS, N_ACT
+        self.csc = cfg.task == "csc"
+        if cfg.task not in ("cheetah", "csc"):
+            raise ValueError(f"cheetah: unknown task {cfg.task}")
+        S, M = N_OBS + (N_CUE if self.csc else 0), N_ACT
         assert cfg.n_sensors == S, f"cheetah: n_sensors must be {S}"
         assert cfg.n_agents >= S + M, "not enough agents for the sensors and motors"
         assert cfg.learn_steps == 0, "cheetah: no external learner"
@@ -136,7 +147,7 @@ class CheetahEnv(ScaleEnv):
         self.price_cap = cfg.price_max
         self.world = None
         port = torch.zeros(self.N, 3, device=device)
-        port[: S + M] = _ports(device)
+        port[: S + M] = _ports(device, self.csc)
         self.port = port
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
@@ -214,7 +225,14 @@ class CheetahEnv(ScaleEnv):
         self.data = [mujoco.MjData(self.mj) for _ in range(n_envs)]
         self.dt = self.mj.opt.timestep * FRAME_SKIP
         self.rng = np.random.default_rng(seed)
-        self.obs_scale = torch.as_tensor(self._obs_scale(), dtype=torch.float32, device=device)
+        osc_ = self._obs_scale()
+        if self.csc:                                                       # cue sensors: scale 1; their own schedule rng
+            osc_ = np.concatenate([osc_, np.ones(N_CUE)])
+            self.cue = CueSchedule(n_envs, np.random.default_rng(seed + 101), cfg.csc_variant, cfg.csc_mean, cfg.csc_min,
+                                   cfg.csc_cue_steps)
+            self.csc_k = 0                                                 # control steps (segment boundaries: multiples of seg)
+            self.csc_cur, self.csc_done = TaskReturns(), TaskReturns()
+        self.obs_scale = torch.as_tensor(osc_, dtype=torch.float32, device=device)
         self.x = torch.zeros(n_envs, self.N, device=device)                # network state (carried across segments)
         ns = torch.zeros(self.N, device=device)
         ns[self.out_slice] = cfg.motor_noise
@@ -248,23 +266,44 @@ class CheetahEnv(ScaleEnv):
         self.body_ctr = 0
         self._s_next = None
         self.ep_ret = torch.zeros(self.B, device=self.device)               # summed task reward (the usual return)
+        if self.csc:
+            self.csc_cur = TaskReturns()
+            self.cue.new_body()                                            # the net state was cleared: cue on again (B)
 
     def _reset_bodies(self, layout_seed=None):
         self._new_bodies(layout_seed)
         self.ep_sum = torch.zeros(self.B, device=self.device)               # summed G of the episode's segments
         self.ep_n = 0
         self.done_rets = []                                                # returns of the bodies' finished episodes
+        if self.csc:
+            self.csc_done = TaskReturns()
         self.phi_G = torch.zeros(self.B, device=self.device)
         self.phi_own = torch.zeros(self.B, self.N, device=self.device)
 
     def _obs(self):
         o = np.stack([np.concatenate([d.qpos[1:], d.qvel]) for d in self.data])
+        if self.csc:
+            o = np.concatenate([o, self.cue.cue()], -1)
         return torch.tanh(torch.as_tensor(o, dtype=torch.float32, device=self.device) / self.obs_scale)
 
     def _act(self, u):
         """Apply torques u (B, M), advance every body one control step; returns the rewards (B,)."""
         u = u.detach().cpu().numpy().astype(np.float64)
         r = np.empty(self.B)
+        if self.csc:                                                       # CSC: the current task's reward, then the schedule
+            for b, d in enumerate(self.data):
+                x0 = d.qpos[0]
+                d.ctrl[:] = u[b]
+                mujoco.mj_step(self.mj, d, FRAME_SKIP)
+                r[b] = (d.qpos[0] - x0) / self.dt
+            task = self.cue.task.copy()
+            r = csc_reward(task, r, u)
+            self.csc_cur.add(task, r)
+            self.cue.tick()
+            self.csc_k += 1
+            if self.csc_k % self.seg == 0:                                 # a segment boundary: due switches happen
+                self.cue.boundary()
+            return torch.as_tensor(r, dtype=torch.float32, device=self.device)
         for b, d in enumerate(self.data):
             x0 = d.qpos[0]
             d.ctrl[:] = u[b]
@@ -285,6 +324,8 @@ class CheetahEnv(ScaleEnv):
             self.age += 1
             self.t = 0
             self.ep_sum, self.ep_n, self.done_rets = torch.zeros_like(self.ep_sum), 0, []
+            if self.csc:
+                self.csc_done = TaskReturns()
             return self.observe()
         if self.cfg.continuous:
             self.age = None                                                # a new life: a full reset
@@ -870,6 +911,9 @@ class CheetahEnv(ScaleEnv):
         self.body_ctr += self.seg
         if self.cfg.continuous and self.body_ctr >= cfg.body_steps:       # the body's episode ends; the net lives on
             self.done_rets.append(self.ep_ret.clone())
+            if self.csc:
+                self.csc_done.s += self.csc_cur.s
+                self.csc_done.n += self.csc_cur.n
             self._new_bodies()
         # activity features
         t5 = clk()
@@ -2084,4 +2128,8 @@ class CheetahEnv(ScaleEnv):
         ret = torch.stack(self.done_rets).mean(0) if self.done_rets else self.ep_ret * self.cfg.body_steps / max(self.body_ctr, 1)
         info = {"G": self.ep_sum / n, "score": self.ep_sum / n, "found": self.found,
                 "cost": self.cost.sum(-1), "ret": ret, "u_rms": self.u_rms, "seg_G": self.G}
+        if self.csc:                                                       # per task, over the finished episodes of this chunk
+            w = self.csc_done if self.csc_done.n.sum() > 0 else self.csc_cur   # (or the running one)
+            info.update(w.result(self.cfg.body_steps))
+            info["csc_switches"] = self.cue.switches
         return obs, rG, rown, done, info
