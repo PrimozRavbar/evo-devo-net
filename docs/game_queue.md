@@ -37,3 +37,11 @@ Twins (antithetic division), explorer/consolidator castes, clonal colonies with 
 - Screen: seeds 0 and 1, 150 iterations, N=4096, LAT base command + the design's flags; two designs at a time. All reported.
 - Full: designs that reach ret > +250 in a screen seed get seeds 0,1,2,4 x 600 iterations. All reported.
 - Screen order: entropy 0.02; colonies; twins; policy anchor; castes; junctions; osc (+ osc-frozen CONTROL); slow-obs; consolidate-choose.
+
+## Engineering (researcher, phase 9) — no learning-rule change
+1. CSR forward over existing axons (10-20x forward). 2. Batched synapse statistic via sampled_addmm once per segment
+(20-40x). 3. Apply/observe for decider rows only (~20x apply). 4. OMP threads per run. 5. Fuse O(N) ops.
+Expected N=4096: ~2-3 s/it/core (now ~20). Scaling blocker: set_candidates allocates (B,N,N) int16 (16 GB at 64k).
+Plan: int32 indices, receiver-row layout with max_in capacity, preallocated N_max grown by agent DIVIDE.
+Task too small for large N (linear 17x6 policies competitive, ARS 1803.07055): later tasks = multi-task cheetah/Ant
+(target speed/direction inputs, switching mid-life), Ant/Humanoid with rangefinders, Meta-World MT10.
