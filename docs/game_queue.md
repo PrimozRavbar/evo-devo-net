@@ -85,3 +85,10 @@ Ranking: A, B, policy-h, C.
 R1 metabolic stochastic-spiking HN (`--neuron spike`): stochastic LIF, p=sigmoid((v-theta)/T), Bernoulli spike, reset+refractory; event-driven scatter forward (rho*N*K adds); sensors Bernoulli, motors continuous filtered current; burst b in {1,2,4}; post-signal eps=s-p replaces injected noise. Agents TUNE (theta, tau, T, burst, refractory) besides EDIT/CONNECT/CUT/DIVIDE; decide on own events (every 64-128 own spikes, bank move, max interval). With Game A: spike cost c_s*b per event, transmission cost c_syn*sum|w_out| per own spike. Est. learning ~0.25F (~0.12x backprop); needs fused numba kernel for wall-clock. Tests: (a) timing at 4096 and 65k, (b) LAT+spike screen, (c) Game A + spike.
 R2 dendritic branches (D=4 plateau subunits, agent BRANCH action, per-branch trophic split). R3 glia energy tiles (constant refill, territory; with Game C).
 Build order: fused event-driven kernel -> R1(a),(b) -> R1(c) -> R2 -> R3.
+
+## Games round 3 (researcher, 2026-12-20), all on Game A, each <=0.02F extra
+1. Harberger slot market `--tr-slots harberger`: holder sets price v_ij at EDIT/SET_W; pays tau*v_ij per segment to receiver (forward, one hop); op TAKE: candidate pays v_ij to incumbent and takes a full receiver's slot (weight from its latent edit). Predict b/d>0 by it 30, turnover 1-5%/segment. Falsify: prices ~0, no takes, no births. Auditor: rule tax + sideways price is not pass-on.
+2. Forecast-bond baseline `--tr-forecast`: HN posts forecast f of next-segment mean dop, paid by fixed Brier score; z uses (dop - mean local forecast). Predict forecast R2>20%, zc up. Falsify R2<5%. Auditor: agent-forecast baseline is a game rule, not external learner.
+3. COPY op `--tr-copy`: copy a neighbour's (shared-target) weights w <- (1-a)w + a w_k + delta, pay teaching fee c*T. Predict COPY 1-5% of decisions.
+4. Red Queen parasites `--tr-parasite`: child may choose parasite at DIVIDE; drains host bank, paid by -dop x contribution; hosts CUT (police). Riskiest.
+Ranking 1,2,3,4. Demurrage variant not recommended.
