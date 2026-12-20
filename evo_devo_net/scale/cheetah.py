@@ -1164,11 +1164,15 @@ class CheetahEnv(ScaleEnv):
             dW = dW.contiguous()
         if not self.z_obs.is_contiguous():
             self.z_obs = self.z_obs.contiguous()
-        ed = getattr(self, "earn_avg_d", None)                             # (overwritten in place: nothing keeps the old values)
-        ed = ed.reshape(-1) if ed is not None and ed.is_contiguous() and ed.numel() == B * N * K and ed.dtype == torch.float32 \
-            and ed.data_ptr() != self.z_obs.data_ptr() else None
-        cr_raw, znf, st = fastk.credit_rows(self.E, self._fcsr.dst, K, P.contiguous(), Q.contiguous(), dW,
-                                            self.z_obs, cfg.earn_rate, ed)  # (dW zeroed, z_obs updated in place)
+        ed = getattr(self, "earn_avg_d", None)                             # kept in place (zero off the axons): written on
+        if ed is None or not ed.is_contiguous() or ed.shape != (B, N, K) or ed.dtype != torch.float32 \
+                or ed.data_ptr() == self.z_obs.data_ptr() or getattr(self, "_ed_fast", None) is not ed:
+            ed = (self.earn_avg_d * self.E).contiguous() if ed is not None and ed.shape == (B, N, K) \
+                else torch.zeros(B, N, K, device=dev)                      # the existing axons only from here on
+        cr_raw, st = fastk.credit_rows(self._fcsr, P.contiguous(), Q.contiguous(), dW, self.z_obs, cfg.earn_rate,
+                                       ed.reshape(-1))                     # (dW zeroed, z_obs, ed updated in place)
+        znf = ed
+        self._ed_fast = ed
         zb = zb_acc.reshape(B, N)
         self.zb_sq = self.zb_sq + cfg.earn_rate * (zb.pow(2) - self.zb_sq)
         zbn = zb / (self.zb_sq.sqrt() + 1e-12)                            # scaled by its own running size
@@ -1192,7 +1196,7 @@ class CheetahEnv(ScaleEnv):
         else:
             self.zcorr = float("nan")
         self.zb_obs = self.zb_obs + cfg.earn_rate * (zbn - self.zb_obs)
-        self.earn_avg, self.earn_avg_d = self.z_obs, znf.view(B, N, K)    # (observation slots; read for deciders only)
+        self.earn_avg, self.earn_avg_d = self.z_obs, znf                  # (observation slots; read for deciders only)
         self.own_avg_d = self.zb_obs
 
     # ------------------------------------------------------------------ life
