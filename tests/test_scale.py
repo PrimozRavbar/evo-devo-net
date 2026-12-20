@@ -1301,13 +1301,15 @@ def test_clonal_divide_mask_rows_match_full():
     assert torch.equal(env._clonal_divide_mask((bb, ii)), full[bb, ii])
 
 
-def test_clonal_contest_lazy_invalid_is_noop():
+def test_clonal_clonal_lazy_invalid_is_noop():
     from evo_devo_net.scale.env import OP_CONTEST
-    env, obs = _clonal_env(contest_lazy=True)
+    env, obs = _clonal_env(clonal_lazy=True)
     assert obs["contest_mask"].all()
     ok = env._contest_mask()
     room = env.alive & env.hidden & (env.degrees()[0] < env.cfg.max_out + env.cfg.growth_cone)
     assert torch.equal(obs["op_mask"][..., OP_CONTEST], room)
+    from evo_devo_net.scale.env import OP_DIVIDE
+    assert torch.equal(obs["op_mask"][..., OP_DIVIDE], env.alive & env.hidden & (env.bank > env.cfg.div_bank))
     i = int((room[0] & ~ok[0].all(-1) & ok[0].any(-1)).float().argmax())
     kb = int((~ok[0, i]).float().argmax())                                  # an invalid slot: nothing happens
     op, tg, value = _noop_ops(env)

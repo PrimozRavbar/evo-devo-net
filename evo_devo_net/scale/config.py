@@ -198,8 +198,9 @@ class ScaleEnvConfig:
     trophic: float = 0.0         # clonal: >0 each live agent hands out trophic (1 + dop) per step to its input axons, split
                                  # by relu(w zn) (equally if all 0); replaces slot_pay tanh(L). One hop, fixed budget
     growth_cone: int = 0         # clonal: CONTEST allowed up to max_out + growth_cone own out axons (probation above max_out)
-    contest_lazy: bool = False   # clonal: no per-candidate CONTEST mask; any slot may be chosen, checked once at the op
-                                 # (an invalid target is a NOOP). O(1) per contester instead of O(K) per decider
+    clonal_lazy: bool = False    # clonal: no per-candidate masks: any CONTEST slot may be chosen and DIVIDE needs only
+                                 # bank > div_bank; target / free place checked once at the op (invalid: a NOOP).
+                                 # O(1) per decider instead of O(K)
     clonal_every: int = 1        # clonal: income (L, trophic shares) recomputed every k segments; paid each segment
     # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
     # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per

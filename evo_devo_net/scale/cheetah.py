@@ -1387,11 +1387,11 @@ class CheetahEnv(ScaleEnv):
         return m & self.alive[b, i] & self.hidden[i] & (outdeg[b, i] < cfg.max_out + cfg.growth_cone)
 
     def _contest_room(self, rows):
-        """CONTEST allowed (contest_lazy): a live hidden agent with room for an out axon. O(1) per row."""
+        """CONTEST allowed (clonal_lazy): a live hidden agent with room for an out axon. O(1) per row."""
         bb, ii = rows
         outdeg, _ = self.degrees()
         if self.cfg.timing:
-            self.op_count["clonal"] += 3 * bb.numel()
+            self.op_count["clonal"] += 6 * bb.numel()
         return self.alive[bb, ii] & self.hidden[ii] & (outdeg[bb, ii] < self.cfg.max_out + self.cfg.growth_cone)
 
     def _clonal_divide_mask(self, rows=None):
@@ -2194,19 +2194,22 @@ class CheetahEnv(ScaleEnv):
         if self.clonal:                                                    # frozen weights: NOOP, DIE, DIVIDE, CONTEST only
             m = torch.zeros(*op_mask.shape[:-1], N_OPS_CLONAL, dtype=torch.bool, device=self.device)
             m[..., OP_NOOP] = True
-            if self.cfg.contest_lazy:                                      # any slot; checked once at the op
+            if self.cfg.clonal_lazy:                                      # any slot; checked once at the op
                 self._cmask = torch.ones(*op_mask.shape[:-1], self.K, dtype=torch.bool, device=self.device)
             else:
                 self._cmask = self._contest_mask(rows)                     # (n,K) for the deciders' rows only
             if getattr(self, "cl_L", None) is not None:
                 if self.cfg.clonal_death == "choose":
                     m[..., OP_DIE] = R(self.alive & self.hidden)
-                m[..., OP_DIVIDE] = self._clonal_divide_mask(rows)         # (rows: already the rows)
-                if self.cfg.contest_lazy:
+                if self.cfg.clonal_lazy:                                   # O(1) per row: rich; room for an axon
                     rws = rows if rows is not None else tuple(t.reshape(-1) for t in torch.meshgrid(
                         torch.arange(self.B, device=self.device), torch.arange(self.N, device=self.device), indexing="ij"))
+                    bb_, ii_ = rws
+                    rich = self.alive[bb_, ii_] & self.hidden[ii_] & (self.bank[bb_, ii_] > self.cfg.div_bank)
+                    m[..., OP_DIVIDE] = rich.view(m.shape[:-1])
                     m[..., OP_CONTEST] = self._contest_room(rws).view(m.shape[:-1])
                 else:
+                    m[..., OP_DIVIDE] = self._clonal_divide_mask(rows)     # (rows: already the rows)
                     m[..., OP_CONTEST] = self._cmask.any(-1)               # (rows: already the rows)
             op_mask = m
         return op_mask, set_mask, prune_mask, cut_mask

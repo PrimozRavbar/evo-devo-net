@@ -151,7 +151,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--trophic", type=float, default=e.trophic,
                     help="clonal: >0 each live agent hands out T(1+dop) per step to its input axons by relu(w zn); replaces slot pay")
     ap.add_argument("--growth-cone", type=int, default=e.growth_cone, help="clonal: probation axons allowed above max_out")
-    ap.add_argument("--contest-lazy", action="store_true", help="clonal: no per-candidate CONTEST mask; target checked at the op")
+    ap.add_argument("--clonal-lazy", action="store_true", help="clonal: no per-candidate CONTEST / DIVIDE masks; checked at the op")
     ap.add_argument("--clonal-every", type=int, default=e.clonal_every, help="clonal: income recomputed every k segments")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
@@ -188,7 +188,7 @@ def parse() -> ScaleConfig:
     e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
     e.slot_pay, e.axon_cost = a.slot_pay, a.axon_cost
     e.clonal_death, e.die_gift, e.trophic, e.growth_cone = a.clonal_death, a.die_gift, a.trophic, a.growth_cone
-    e.contest_lazy, e.clonal_every = a.contest_lazy, a.clonal_every
+    e.clonal_lazy, e.clonal_every = a.clonal_lazy, a.clonal_every
     if a.game == "clonal":                                                 # latent factors + target full, own e
         cfg.model.latent_r = 7
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
