@@ -103,3 +103,10 @@ Ranking 1,2,3,4. Demurrage variant not recommended.
 - SC_ANCH s1: final -251.2 best -94.5 -> SC_ANCH FAILED screen.
 - Restart 2026-12-20 ~20:30 killed FULL_TWIN s0/s1 (it 325/335, no ckpt; logs a/killed4); rerun from scratch with ckpt. FULL_VP s0 resumed from ckpt at it 440; FULL_TWIN s2 resumes from ckpt.
 - fast-wall audit PASS (engineering only; same factors/obs/deciders/payments; logp=evaluate; numba fallback). Remaining screens (CAST..A1) run from /home/user/evo-fast2 at 66fb37b; FULL_TWIN stays on evo-clean 6c1aa16 for consistency across seeds.
+
+## Cheap-by-construction economies (researcher, 2026-12-21), cost fixed before runs
+Budget R = [h + E1:(2M+10)K/W + (P + E2:2KM + 4K)/D]/(2K+3) + 0.09(4096/N)(P/37.5k); K=128, M=16 ring samples (S=8), W=256 staggered settlement, D=1024 mean decision interval, C=8, P=18k. E1 0.20F (0.28 at wake cap), E2 0.14F (0.21). K>=100 is structural (h/(2K)=6/K).
+Shared: S1 fixed K=128 out-slots (ELL), REWIRE replaces CONNECT/CUT, w=0 = cut. S2 per-HN fee f + c_w*sum|w_out| (lazy). S3 wake on own timer (mean D) + own bank crossings only. S4 small policy (24->48->48, ~18k flops). S5 reward = own net income + 0.5 x living children's net income (one generation). Ring-buffer z replaces all-axon z every segment (touches learning; audit).
+E1 neurotrophic slot economy: target issues T/step (motors 8T), staggered settlement every W splits T*W by relu(w*zhat)/(s0+sum), unclaimed vanishes; T=2f; DIVIDE bank>200f, fee 20f, twin w+/-delta; bankruptcy death.
+E2 territorial saliency: 8x8 place tiles, pool R=32f/step split by relu(v_i)/(v0+sum), v_i = sum dop*lq_i*x_i (node perturbation lesion value); empty tiles pull division.
+Tests: T0 cost dry run (N=16k, 65k; drop if ops>0.30F), T1 30-it smoke, then screen. Round-3 games re-based (Harberger <0.003F, forecast +0.004F, COPY <0.005F).
