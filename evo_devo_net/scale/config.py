@@ -238,6 +238,8 @@ class ScaleEnvConfig:
     osc_dt: float = 0.05         # osc: integration step (s) = one control step
     spike_sensor_gain: float = 2.0  # neuron "spike" (spike.py): sensor spike probability sigmoid(gain * obs)
     spike_motor_tau: float = 2.5    # spike: motors' input-current filter time constant (control steps)
+    spike_wake: int = 0             # spike, >0: an agent decides after this many own spikes (+ dopamine surprise, max interval)
+    spike_wake_max: int = 200       # spike_wake: segments without a decision before an agent decides anyway
     slow_obs: bool = False       # observe own output - its slow mean, and tonic dopamine (slow G - its decayed max)
     slow_rate: float = 1e-3      # slow_obs: EMA rate per control step
     consolidate_choose: bool = False  # consolidate: the agent picks the tag length from {2, 8, 32} segments with each edit

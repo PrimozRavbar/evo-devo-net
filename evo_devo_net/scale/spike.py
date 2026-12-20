@@ -1,4 +1,4 @@
-"""Metabolic stochastic-spiking hyper-neurons (neuron = "spike"; cheetah.py hooks call into SpikeNet).
+"""Metabolic stochastic-spiking hyper-neurons (neuron = "spike"; cheetah.py calls SpikeNet.segment for each segment).
 
 Per control step (fixed dynamics of the neuron; nothing here changes a weight or a parameter):
 * sensors: s ~ Bernoulli(sigmoid(spike_sensor_gain * obs)) (obs: the squashed observation in [-1, 1]);
@@ -6,21 +6,25 @@ Per control step (fixed dynamics of the neuron; nothing here changes a weight or
   s ~ Bernoulli(p); on a spike v <- 0 and the HN is refractory (s = 0, v held at 0) for r steps;
 * motors: c <- a c + I + bias (a = exp(-1 / spike_motor_tau)), u = tanh(c + motor_noise eps) (continuous; their
   out-axons carry u every step).
-Forward is event-driven: only the spikers' (and the 6 motors') out-rows are scattered (rho N K adds, not N K).
-Post signal of a hidden HN for the existing synapse statistic: eps = s - p (motors: their injected noise).
+The neuron pass is the only per-step O(N) work. Everything else is event-driven:
+* forward: only the emitters' (spikers', the 12 motors') out-rows are scattered, straight from the slot table
+  (W, candidate index; no per-segment CSR build);
+* own traces: S = spike trace (lp = b S is the own pre trace), updated only on own spikes with lazy decay
+  (S *= l^(t - t_last)); the own post trace is lq = S - rbar c(t) (rbar: own rate, held for the segment; c(t): the
+  closed-form trace of a constant). Motors (12) keep dense traces of u and of their injected noise;
+* bias evidence zb = sum_t dop_t lq_t, exact and event-driven: on each own spike S l^(-t_last) (Q(t) - Q(t_last)) is
+  added, Q(t) = sum_{u<t} dop_u l^u a per-env prefix (O(B) per step); - rbar sum_t dop_t c(t) once at the end;
+* synapse statistic z_k = sum over sampled steps of dop lp_own lq_target: only for the scored agents (those whose
+  edits or TUNE are scored by this segment), on their own axons only (O(their axons) per sample);
+* credit, normalisation, observed evidence (z_obs), TUNE pay: the scored agents' rows only.
 
 Per-HN parameters theta, log tau, log T, burst b in {1, 2, 4}, refractory r in {1, 2, 4} change ONLY by the agent's
-op TUNE (3-d Gaussian steps on theta, log tau, log T; categorical b and r). TUNE pay (fixed game rule, like the
-osc TUNE pay): own continuous steps since the last segment x this segment's fresh local evidence
-z_c = sum_t dop_t q_c,t, q_c = l q_c + (s - p) dlogit/dc (likelihood-ratio eligibility of the own spike only; for theta
-dlogit/dtheta = -1/T, so z_theta = -zb / T from the own post trace already kept), plus the log2 b step x sum over own
-out-axons of w zn (own synapse evidence, already computed); each scaled by its running size. r has no evidence (its
-change is not paid directly). Nothing passes between neurons. Input burst fraction (observed) every BURST_EVERY segments.
-
-Kernels: numba, one fused pass per step (last step's dopamine into the traces, sensors, neuron update with a tabulated
-logistic, own traces, compaction of the emitters) + the event-driven scatter (uint16 local targets); else a vectorized
-torch version (same arithmetic, torch RNG). Timing note: the fused pass's wall time (forward + own traces) is
-booked as forward.
+op TUNE (3-d Gaussian steps; categorical b and r). TUNE pay (fixed game rule): own theta step x (-zb / T) (the
+likelihood-ratio evidence dlogit/dtheta = -1/T) + own log2 b step x sum over own axons of w zn, each scaled by its
+running size. log tau, log T and r steps are not paid directly. Nothing passes between neurons.
+Spike-count wake (spike_wake = n > 0): an agent decides after n own spikes, on a dopamine surprise (with prob.
+wake_dop), or after spike_wake_max segments without a decision (motors: the last two only).
+Needs numba (pip install numba).
 """
 from __future__ import annotations
 
@@ -30,8 +34,7 @@ import time
 import numpy as np
 import torch
 
-try:                                                                       # optional: pip install numba
-    import numba
+try:                                                                       # needed for neuron = "spike"
     from numba import njit
     HAVE_NUMBA = True
 except Exception:                                                          # pragma: no cover
@@ -41,13 +44,13 @@ BURSTS = (1.0, 2.0, 4.0)
 REFRAC = (1, 2, 4)
 TUNE_C = (0.2, 0.2, 0.2)                                                   # TUNE step sizes: dtheta, dlog tau, dlog T
 THETA_R, LTAU_R, LT_R = (-1.0, 5.0), (0.0, math.log(20.0)), (math.log(0.05), math.log(2.0))
-KIND_SENS, KIND_MOT, KIND_HID = 0, 1, 2
-
-# AoS layouts (float32): one row per place.  prm: per-segment constants; tr: per-step state and traces
-P_LAM, P_LAMTAU, P_THETA, P_INVT, P_B, P_BIAS, P_REF, P_NS = range(8)
-T_V, T_REFC, T_LQ, T_LP, T_ZB, T_Q, T_Z, T_NSPK = 0, 1, 2, 3, 4, 5, 8, 11       # T_Q, T_Z: 3 columns each
-KIND_DEAD = 3
+KIND_SENS, KIND_MOT, KIND_HID, KIND_DEAD = 0, 1, 2, 3
 BURST_EVERY = 10                                                           # segments between input burst fraction updates
+# per-place state (float32): v, refractory count, S (spike trace at t_last; motors: trace of u), t_last, own spikes this
+# segment, zb accumulator, motors' noise trace
+S_V, S_REF, S_S, S_TL, S_N, S_A, S_MQ = range(7)
+# per-segment constants: lambda, -, theta, 1/T, b, bias, r, own noise scale
+P_LAM, P_LAMTAU, P_THETA, P_INVT, P_B, P_BIAS, P_REF, P_NS = range(8)
 # the logistic, tabulated on [-16, 16) at 1/128 with linear interpolation (max error ~2e-7): no exp per neuron per step
 SIG_TAB = (1.0 / (1.0 + np.exp(-(np.arange(4098) / 128.0 - 16.0)))).astype(np.float32)
 
@@ -70,243 +73,197 @@ if HAVE_NUMBA:
         f = y - np.float32(k)
         return tab[k] + f * (tab[k + 1] - tab[k])
 
+    @njit(cache=True, fastmath=True, inline="always")
+    def _event(st, i, t, qt, Qb, ldp, ldi):
+        """Own spike at step t: the zb accumulator gets the decayed trace's dopamine sum since t_last; S jumps."""
+        tl = int(st[i, 3])
+        sv = st[i, 2]
+        st[i, 5] += sv * ldi[tl] * (qt - Qb[tl])
+        st[i, 2] = sv * ldp[t - tl] + np.float32(1.0)
+        st[i, 3] = t
+        st[i, 4] += np.float32(1.0)
+
     @njit(cache=True, fastmath=True)
-    def _nb_step(obs, gain, S, N, kind, prm, tr, cur, x, crow, col, w, act, rng, ld, dop, has_prev, am, unif, use_unif, tab,
-                 do_tr=True):
-        """One control step, fused in one pass over the places: (1) last step's traces get last step's dopamine
-        (zb += dop lq, z_c += dop q_c); (2) sensors spike and scatter now; (3) motors / hidden update, own traces
-        (lq = l lq + post, lp = l lp + x, q_c = l q_c + e_c), emitters compacted into act; (4) emitters' out-rows
-        scattered for the next step. Returns the number of scatter adds."""
+    def _nb_scatter_row(i, xi, base, K, W, nb, cur):
+        """One emitter's out-row from its slot table (branch-free: an empty slot has w = 0 and adds 0)."""
+        row = i * K
+        for k in range(K):
+            cur[base + nb[row + k]] += W[row + k] * xi
+        return K
+
+    @njit(cache=True, fastmath=True)
+    def _nb_step(obs, gain, S, N, K, t, kind, prm, st, cur, x, W, nb, act, rng, ldp, ldi, Qp, dop, has_prev, ld, am,
+                 unif, use_unif, tab):
+        """One control step: one pass over the places (sensors spike and scatter now; motors; hidden LIF with own
+        events), then the emitters' rows scattered for the next step. Returns (scatter adds, slots scanned, events)."""
         n_add = 0
+        n_scan = 0
+        n_ev = 0
         n_act = 0
         B = kind.shape[0] // N
-        st = rng[0]
+        rs = rng[0]
         for b in range(B):
             d = dop[b] if has_prev else np.float32(0.0)
+            Qb = Qp[b]
+            qt = Qb[t]
             for i in range(b * N, (b + 1) * N):
-                if has_prev and do_tr:
-                    tr[i, 4] += d * tr[i, 2]
-                    tr[i, 9] += d * tr[i, 6]
-                    tr[i, 10] += d * tr[i, 7]
                 kd = kind[i]
-                if kd == 0:                                                # sensor: Bernoulli, scattered now
+                if kd == 2:                                                # hidden: stochastic LIF
+                    if st[i, 1] > 0.0:
+                        st[i, 1] -= 1.0
+                        st[i, 0] = 0.0
+                        x[i] = 0.0
+                        cur[i] = 0.0
+                        continue
+                    vi = prm[i, 0] * st[i, 0] + cur[i] + prm[i, 5]
+                    cur[i] = 0.0
+                    pi = _fsig((vi - prm[i, 2]) * prm[i, 3], tab)
+                    if use_unif:
+                        u = unif[i]
+                    else:
+                        rs, u = _xs(rs)
+                    if u < pi:
+                        st[i, 0] = 0.0
+                        st[i, 1] = prm[i, 6]
+                        _event(st, i, t, qt, Qb, ldp, ldi)
+                        n_ev += 1
+                        x[i] = prm[i, 4]
+                        act[n_act] = i
+                        n_act += 1
+                    else:
+                        st[i, 0] = vi
+                        x[i] = 0.0
+                elif kd == 0:                                              # sensor: Bernoulli, scattered now
                     pk = _fsig(gain * obs[b * S + i - b * N], tab)
                     if use_unif:
                         u = unif[i]
                     else:
-                        st, u = _xs(st)
-                    sk = np.float32(1.0) if u < pk else np.float32(0.0)
-                    x[i] = sk
+                        rs, u = _xs(rs)
                     cur[i] = 0.0
-                    tr[i, 2] = ld * tr[i, 2]
-                    tr[i, 3] = ld * tr[i, 3] + sk
-                    if sk > 0.0:
-                        tr[i, 11] += 1.0
-                        for a in range(crow[i], crow[i + 1]):
-                            cur[b * N + col[a]] += w[a]
-                        n_add += crow[i + 1] - crow[i]
-                    continue
-                if kd == 3:                                                # dead place
-                    x[i] = 0.0
-                    cur[i] = 0.0
-                    tr[i, 2] = ld * tr[i, 2]
-                    tr[i, 3] = ld * tr[i, 3]
-                    tr[i, 6] = 0.0; tr[i, 7] = 0.0
-                    continue
-                if kd == 1:                                                # motor: leaky-filtered current, continuous
-                    c = am * tr[i, 0] + cur[i] + prm[i, 5]
-                    tr[i, 0] = c
+                    if u < pk:
+                        x[i] = 1.0
+                        _event(st, i, t, qt, Qb, ldp, ldi)
+                        n_ev += 1
+                        n_add += _nb_scatter_row(i, np.float32(1.0), b * N, K, W, nb, cur)
+                        n_scan += K
+                    else:
+                        x[i] = 0.0
+                elif kd == 1:                                              # motor: leaky-filtered current, continuous
+                    if has_prev:
+                        st[i, 5] += d * st[i, 6]
+                    c = am * st[i, 0] + cur[i] + prm[i, 5]
+                    st[i, 0] = c
                     cur[i] = 0.0
                     if use_unif:
                         g = unif[i]
                     else:
-                        st, u1 = _xs(st)
-                        st, u2 = _xs(st)
+                        rs, u1 = _xs(rs)
+                        rs, u2 = _xs(rs)
                         g = math.sqrt(-2.0 * math.log(1.0 - u1)) * math.cos(6.283185307179586 * u2)
                     nz = prm[i, 7] * g
                     xi = math.tanh(c + nz)
                     x[i] = xi
-                    tr[i, 2] = ld * tr[i, 2] + nz
-                    tr[i, 3] = ld * tr[i, 3] + xi
+                    st[i, 6] = ld * st[i, 6] + nz
+                    st[i, 2] = ld * st[i, 2] + xi
                     act[n_act] = i
                     n_act += 1
-                    continue
-                if tr[i, 1] > 0.0:                                         # hidden, refractory
-                    tr[i, 1] -= 1.0
-                    tr[i, 0] = 0.0
+                else:                                                      # dead place
                     x[i] = 0.0
                     cur[i] = 0.0
-                    tr[i, 2] = ld * tr[i, 2]
-                    tr[i, 3] = ld * tr[i, 3]
-                    tr[i, 6] = ld * tr[i, 6]; tr[i, 7] = ld * tr[i, 7]
-                    continue
-                v_old = tr[i, 0]                                           # hidden: stochastic LIF
-                vi = prm[i, 0] * v_old + cur[i] + prm[i, 5]
-                cur[i] = 0.0
-                it = prm[i, 3]
-                m = (vi - prm[i, 2]) * it
-                pi = _fsig(m, tab)
-                if use_unif:
-                    u = unif[i]
-                else:
-                    st, u = _xs(st)
-                if u < pi:
-                    dd = 1.0 - pi
-                    tr[i, 0] = 0.0
-                    tr[i, 1] = prm[i, 6]
-                    tr[i, 11] += 1.0
-                    xi = prm[i, 4]
-                    act[n_act] = i
-                    n_act += 1
-                else:
-                    dd = -pi
-                    tr[i, 0] = vi
-                    xi = 0.0
-                x[i] = xi
-                if do_tr:                                                  # (do_tr False: timing of the forward alone)
-                    tr[i, 2] = ld * tr[i, 2] + dd                          # post = s - p
-                    tr[i, 3] = ld * tr[i, 3] + xi
-                    # likelihood-ratio eligibility of the own spike: dlogit / dlog tau (one step), dlog T (dlogit / dtheta =
-                    # -1 / T: its evidence is -zb / T, from the own post trace already kept)
-                    tr[i, 6] = ld * tr[i, 6] + dd * it * v_old * prm[i, 1]
-                    tr[i, 7] = ld * tr[i, 7] - dd * m
-        rng[0] = st
-        return n_add + _nb_scatter(act, n_act, crow, col, w, x, cur, N)    # scatter (event-driven)
+        rng[0] = rs
+        for j in range(n_act):                                             # scatter (event-driven, for the next step)
+            i = act[j]
+            n_add += _nb_scatter_row(i, x[i], (i // N) * N, K, W, nb, cur)
+            n_scan += K
+        return n_add, n_scan, n_ev
 
     @njit(cache=True, fastmath=True)
-    def _nb_scatter(act, n_act, crow, col, w, x, cur, N):
-        """The emitters' out-rows into the next step's input current. col: targets local to the env (uint16 when
-        N <= 65536: fewer bytes per event)."""
-        n_add = 0
-        for j in range(n_act):
-            i = act[j]
-            xi = x[i]
-            base = (i // N) * N
-            for a in range(crow[i], crow[i + 1]):
-                cur[base + col[a]] += w[a] * xi
-            n_add += crow[i + 1] - crow[i]
-        return n_add
-
-    @njit(cache=True)
-    def _nb_flush(dop, N, tr):
-        """The last step's dopamine into the evidence (end of segment)."""
-        for i in range(tr.shape[0]):
-            d = dop[i // N]
-            tr[i, 4] += d * tr[i, 2]
-            tr[i, 9] += d * tr[i, 6]
-            tr[i, 10] += d * tr[i, 7]
+    def _nb_flush(N, seg, kind, st, ldi, Qp, dop, has_prev):
+        """End of segment: the zb accumulators get the dopamine since each own last spike (motors: the last step)."""
+        for i in range(kind.shape[0]):
+            b = i // N
+            kd = kind[i]
+            if kd == 1:
+                if has_prev:
+                    st[i, 5] += dop[b] * st[i, 6]
+            elif kd != 3:
+                tl = int(st[i, 3])
+                st[i, 5] += st[i, 2] * ldi[tl] * (Qp[b, seg] - Qp[b, tl])
 
 
-def _torch_step(k, obs, dop, has_prev, unif=None):
-    """Vectorized torch version of _nb_step (same arithmetic; torch RNG). unif: (BN,) uniforms (also the motors'
-    normals) for tests."""
-    tr, prm, kind, cur, x = k.tr, k.prm, k.kind_t, k.cur_t, k.x_t
-    B, N, S, ld = k.B, k.N, k.env.S, k.ld
-    BN = B * N
-    if unif is None:
-        unif, nrm = torch.rand(BN, generator=k.gen), torch.randn(BN, generator=k.gen)
-    else:
-        nrm = unif
-    if has_prev:
-        d = dop.repeat_interleave(N)
-        tr[:, T_ZB] += d * tr[:, T_LQ]
-        tr[:, T_Z:T_Z + 3] += d[:, None] * tr[:, T_Q:T_Q + 3]
-    sen, mot, hid, dead = (kind == KIND_SENS), (kind == KIND_MOT), (kind == KIND_HID), (kind == KIND_DEAD)
-    n_add = 0
-    # sensors
-    ps = torch.sigmoid(k.gain * obs.reshape(-1))
-    si = k.sidx_t
-    ss = (unif[si] < ps).float()
-    x[si] = ss
-    tr[si, T_LQ] *= ld
-    tr[si, T_LP] = ld * tr[si, T_LP] + ss
-    tr[si, T_NSPK] += ss
-    cur[si] = 0.0
-    if ss.any():
-        n_add += _torch_scatter(k, si[ss > 0], ss[ss > 0], cur)
-    lq, lp = tr[:, T_LQ].clone(), tr[:, T_LP].clone()
-    v_old = tr[:, T_V].clone()
-    # motors
-    c = k.am * v_old + cur + prm[:, P_BIAS]
-    nz = prm[:, P_NS] * nrm
-    xm = torch.tanh(c + nz)
-    # hidden
-    ref = hid & (tr[:, T_REFC] > 0)
-    run = hid & ~ref
-    vi = prm[:, P_LAM] * v_old + cur + prm[:, P_BIAS]
-    it = prm[:, P_INVT]
-    m = (vi - prm[:, P_THETA]) * it
-    pi = torch.sigmoid(m)
-    spk = run & (unif < pi)
-    dd = spk.float() - pi
-    xh = torch.where(spk, prm[:, P_B], 0.0)
-    e = torch.stack([torch.zeros_like(dd), dd * it * v_old * prm[:, P_LAMTAU], -dd * m], -1)
-    q = tr[:, T_Q:T_Q + 3]
-    tr[:, T_Q:T_Q + 3] = torch.where(run[:, None], ld * q + e, torch.where(ref[:, None], ld * q, torch.where(dead[:, None], 0.0, q)))
-    tr[:, T_V] = torch.where(mot, c, torch.where(run, torch.where(spk, 0.0, vi), torch.where(ref, 0.0, v_old)))
-    tr[:, T_REFC] = torch.where(spk, prm[:, P_REF], torch.where(ref, tr[:, T_REFC] - 1, tr[:, T_REFC]))
-    tr[:, T_NSPK] += spk.float()
-    post = torch.where(mot, nz, torch.where(run, dd, 0.0))
-    xn = torch.where(mot, xm, torch.where(run, xh, 0.0))
-    ns = ~sen
-    tr[ns, T_LQ] = (ld * lq + post)[ns]
-    tr[ns, T_LP] = (ld * lp + xn)[ns]
-    x[ns] = xn[ns]
-    cur.zero_()
-    actv = (ns & (xn != 0)).nonzero().squeeze(1)
-    if actv.numel():
-        n_add += _torch_scatter(k, actv, x[actv], cur)
-    return n_add
-
-
-def _torch_scatter(k, rows, val, cur):
-    lo, n = k.crow_t[rows], k.crow_t[rows + 1] - k.crow_t[rows]
-    tot = int(n.sum())
-    if tot == 0:
-        return 0
-    off = torch.arange(tot) - torch.repeat_interleave(torch.cumsum(n, 0) - n, n)
-    idx = torch.repeat_interleave(lo, n) + off
-    cur.index_add_(0, k.col_t[idx].long() + (torch.repeat_interleave(rows, n) // k.N) * k.N,
-                   k.w_t[idx] * torch.repeat_interleave(val, n))
-    return tot
+    @njit(cache=True, fastmath=True)
+    def _nb_post(t, d, Qp, ldp, Cacc, c, dop, samp, zr, rows, kr, jfl, kj, st, bval, rbar, K):
+        """After step t's dopamine d (B,): the prefix Qp and the C sum, and (on sample steps) the scored agents'
+        synapse statistic d * own pre trace * target post trace, all lazy (O(B) + O(scored axons))."""
+        B = d.shape[0]
+        for b in range(B):
+            Qp[b, t + 1] = Qp[b, t] + d[b] * ldp[t]
+            Cacc[b] += d[b] * c
+            dop[b] = d[b]
+        if samp:
+            N = st.shape[0] // B
+            for r in range(rows.shape[0]):
+                i = rows[r]
+                if kr[r] == 1:
+                    lp = st[i, 2]
+                else:
+                    lp = bval[i] * st[i, 2] * ldp[max(t - int(st[i, 3]), 0)]
+                f = d[i // N] * lp
+                if f == 0.0:
+                    continue
+                for k in range(K):
+                    j = jfl[r * K + k]
+                    kd = kj[r * K + k]
+                    if kd == 1:
+                        lq = st[j, 6]
+                    elif kd == 0:
+                        lq = np.float32(0.0)
+                    else:
+                        lq = st[j, 2] * ldp[max(t - int(st[j, 3]), 0)] - rbar[j] * c
+                    zr[r, k] += f * lq
 
 
 class SpikeNet:
     """State and kernels of the spiking HNs of one CheetahEnv (B envs x N places, flat B*N)."""
 
-    def __init__(self, env, use_numba: bool | None = None):
+    def __init__(self, env):
+        if not HAVE_NUMBA:
+            raise ImportError("neuron spike needs numba (pip install numba)")
         cfg, B, N = env.cfg, env.B, env.N
         self.env, self.B, self.N = env, B, N
-        self.numba = HAVE_NUMBA if use_numba is None else (use_numba and HAVE_NUMBA)
         self.gain = cfg.spike_sensor_gain
         self.am = math.exp(-1.0 / cfg.spike_motor_tau)
         kind = torch.full((N,), KIND_HID, dtype=torch.int8)
         kind[:env.S] = KIND_SENS
         kind[env.out_slice] = KIND_MOT
         self.kind0 = kind.repeat(B).contiguous()
-        self.kind_t = self.kind0.clone()
-        self.sidx_t = (torch.arange(B)[:, None] * N + torch.arange(env.S)[None]).reshape(-1).contiguous()
         self.hid = torch.zeros(N, dtype=torch.bool)
         self.hid[env.S + env.M:] = True
         self.c = torch.tensor(TUNE_C)
         self.tune_cats = (len(BURSTS), len(REFRAC))
-        if self.numba:
-            self._warmup()
+        self._nbr_key = None
+        self._warmup()
 
     def _warmup(self):
         """JIT-compile (or load the cache) outside any timed region."""
         f32 = np.float32
         kind = np.array([0, 1, 2, 3], np.int8)
-        prm, tr = np.full((4, 8), 0.5, f32), np.zeros((4, 12), f32)
-        _nb_step(np.zeros(1, f32), f32(1.0), 1, 4, kind, prm, tr, np.zeros(4, f32), np.zeros(4, f32), np.zeros(5, np.int64),
-                 np.zeros(0, np.uint16), np.zeros(0, f32), np.zeros(4, np.int64), np.ones(1, np.uint64), f32(0.9),
-                 np.zeros(1, f32), True, f32(0.5), np.zeros(4, f32), False, SIG_TAB)
-        _nb_flush(np.zeros(1, f32), 4, tr)
+        st, prm = np.zeros((4, 7), f32), np.full((4, 8), 0.5, f32)
+        ldp = np.ones(4, f32)
+        Qp = np.zeros((1, 4), f32)
+        _nb_step(np.zeros(1, f32), f32(1.0), 1, 4, 2, 0, kind, prm, st, np.zeros(4, f32), np.zeros(4, f32), np.zeros(8, f32),
+                 np.zeros(8, np.uint16), np.zeros(4, np.int64), np.ones(1, np.uint64), ldp, ldp, Qp, np.zeros(1, f32), True,
+                 f32(0.9), f32(0.5), np.zeros(4, f32), False, SIG_TAB)
+        _nb_flush(4, 2, kind, st, ldp, Qp, np.zeros(1, f32), True)
+        i64 = np.zeros(1, np.int64)
+        _nb_post(0, np.zeros(1, f32), Qp, ldp, np.zeros(1, f32), f32(1.0), np.zeros(1, f32), True, np.zeros((1, 2), f32),
+                 i64, np.zeros(1, np.int8), np.zeros(2, np.int64), np.zeros(2, np.int8), st, np.ones(4, f32),
+                 np.zeros(4, f32), 2)
 
     # ------------------------------------------------------------------ state
     def init_state(self, gen):
         """A new net: per-HN parameters drawn so the net is active (rho ~ 2-8 %), membrane state at rest."""
-        B, N = self.B, self.N
+        env, B, N = self.env, self.B, self.N
         BN = B * N
         self.gen = gen
         self.theta = torch.zeros(B, N)
@@ -315,23 +272,28 @@ class SpikeNet:
         self.bi = torch.zeros(B, N, dtype=torch.long)
         self.ri = torch.zeros(B, N, dtype=torch.long)
         self._fresh(torch.ones(B, N, dtype=torch.bool))
-        self.tr = torch.zeros(BN, 12)
-        self.prm = torch.zeros(BN, 8)
+        self.st = torch.zeros(BN, 7)
         self.cur_t = torch.zeros(BN)
         self.x_t = torch.zeros(BN)
         self.act = torch.zeros(BN, dtype=torch.int64)
         self.rng = torch.zeros(1, dtype=torch.int64)
         self.unif_t = torch.zeros(1)
-        self.rate = torch.full((B, N), 0.05)                               # own spike rate, slow average (observed)
+        self.rate = torch.full((B, N), 0.05)                               # own spikes per step, slow average (observed)
         self.burst_in = torch.zeros(B, N)                                  # fraction of own input events from bursts
-        self.z_sq = torch.full((B, N, 4), 1e-8)                            # running size of own TUNE evidence
+        self.lq_obs = torch.zeros(B, N)                                    # own post trace at the segment's end (observed)
+        self.z_sq = torch.full((B, N, 2), 1e-8)                            # running size of own TUNE evidence (theta, b)
         self.tune_acc = torch.zeros(B, N, 4)                               # own TUNE steps to score (theta, ltau, lT, log2 b)
         self.tune_ema = torch.zeros(B, N)
-        self.pay = torch.zeros(B, N)
+        self.sdW = torch.zeros(B, N, env.K)                                # own edits since the last segment (rows only)
+        self.sdb = torch.zeros(B, N)
+        self.scored = torch.zeros(B, N, dtype=torch.bool)                  # edited / tuned since the last segment
+        self.znf = torch.zeros(B, N, env.K)                                # own axons' last scaled evidence (observed)
+        self.since = torch.zeros(B, N)                                     # own spikes since the last decision (wake)
+        self.idle = torch.zeros(B, N)                                      # segments since the last decision (wake)
         self.n_tune = 0
+        self.n_seg = 0
         self.n_spk_seg = 0.0
-        self.n_add_seg = 0.0
-        self.lq_obs = torch.zeros(B, N)
+        self._wk = None
 
     def _fresh(self, m):
         """Fresh random parameters at places m (B, N): theta ~ 1.5 + 0.25 N(0,1), tau ~ 5 exp(0.2 N(0,1)), T = 0.5,
@@ -349,116 +311,326 @@ class SpikeNet:
         m = torch.zeros(self.B, self.N, dtype=torch.bool)
         m[b, c] = True
         self._fresh(m)
-        self.tr[m.reshape(-1), :T_ZB] = 0.0
-        self.tr[m.reshape(-1), T_Q:T_Q + 3] = 0.0
+        f = m.reshape(-1)
+        self.st[f] = 0.0
         self.tune_acc[m] = 0.0
+        self.sdW[m] = 0.0
+        self.sdb[m] = 0.0
+        self.scored[m] = False
 
     def kill(self, dead):
         self.tune_acc = torch.where(dead[..., None], 0.0, self.tune_acc)
-        self.tr[dead.reshape(-1), T_V:T_REFC + 1] = 0.0
+        self.st[dead.reshape(-1)] = 0.0
+        self.scored = self.scored & ~dead
+
+    # ------------------------------------------------------------------ the agents' edits (rows only)
+    def pre_step(self, env, op):
+        """Before the decisions are applied: the SET_B deciders' biases (their rows only)."""
+        from .env import OP_SET_B
+        self._brow = (op == OP_SET_B).nonzero(as_tuple=True)
+        self._b0 = env.bias[self._brow].clone()
+
+    def post_edit(self, env, op, W_before):
+        """After the decisions are applied (before the segment): own edits of the weight / bias deciders, their rows
+        only (O(deciders x K)); they will be scored by the coming segment's evidence."""
+        from .env import OP_EDIT, OP_PRUNE, OP_SET_W
+        bw, iw = ((op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_EDIT)).nonzero(as_tuple=True)
+        if bw.numel():
+            self.sdW[bw, iw] += env.W[bw, iw] - W_before[bw, iw]
+            self.scored[bw, iw] = True
+        bb, ib = getattr(self, "_brow", (bw[:0], iw[:0]))
+        if bb.numel():
+            self.sdb[bb, ib] += env.bias[bb, ib] - self._b0
+            self.scored[bb, ib] = True
+        self._brow = (bw[:0], iw[:0])
+        self.n_rows_edit = bw.numel() + bb.numel()
+
+    def _layout(self, env):
+        if self._nbr_key is not env.nbr:                                   # candidates changed (new layout)
+            self.nb_np = (env.nbr.reshape(-1) % self.N).to(torch.int32).numpy().astype(
+                np.uint16 if self.N <= 65536 else np.int32)
+            self._nbr_key = env.nbr
 
     # ------------------------------------------------------------------ one segment
-    def begin_segment(self, env, crow, col, w, bias, alive, lq, lp, trace_reset: bool):
-        """Per segment: the out-row CSR (by owner) of the existing axons, per-HN constants (prm), own traces in."""
-        self.crow_t = crow.contiguous()
-        self.col_t = (col % self.N).to(torch.int32).contiguous()          # targets local to their env (same env as the owner)
-        self.col_np = self.col_t.numpy().astype(np.uint16) if self.N <= 65536 else self.col_t.numpy()
-        self.w_t = w.contiguous().float()
+    def segment(self, env, final=False, rewards=True):
+        """Run the body seg control steps on the current net; set G, own credit (scored agents), features."""
+        from .cheetah import CTRL_COST
+        cfg, B, N, S, M, K, seg = env.cfg, self.B, self.N, env.S, env.M, env.K, env.seg
+        tm = env.tm if cfg.timing else None
+        clk = time.perf_counter
+        if env.t == 0 and env.age == 0:
+            env._hebb_init()
+        env._local_init_check()
+        BN = B * N
+        t_set = clk()
+        self._layout(env)
         lt = torch.exp(-self.ltau).reshape(-1)
         lam = torch.exp(-lt)
-        self.prm = torch.stack([lam, lam * lt, self.theta.reshape(-1), torch.exp(-self.lT).reshape(-1),
-                                torch.tensor(BURSTS)[self.bi].reshape(-1), bias.reshape(-1).float(),
-                                torch.tensor(REFRAC, dtype=torch.float32)[self.ri].reshape(-1),
-                                env.noise_scale[None].expand(self.B, -1).reshape(-1)], -1).contiguous()
-        self.kind_t = torch.where(alive.reshape(-1) | (self.kind0 == KIND_SENS), self.kind0, KIND_DEAD).contiguous()
-        self.ld = float(env.cfg.local_trace_decay or env.cfg.trace_decay)
-        tr = self.tr
-        tr[:, T_LQ], tr[:, T_LP] = lq, lp
-        tr[:, T_ZB] = 0.0
-        tr[:, T_Z:T_Z + 3] = 0.0
-        tr[:, T_NSPK] = 0.0
-        if trace_reset:
-            tr[:, T_Q:T_Q + 3] = 0.0
-        self.dop_prev = torch.zeros(self.B)
-        self.has_prev = False
-        self.n_spk_seg = 0.0
-        self.n_add_seg = 0.0
+        bval = torch.tensor(BURSTS)[self.bi].reshape(-1)
+        prm = torch.stack([lam, lam * lt, self.theta.reshape(-1), torch.exp(-self.lT).reshape(-1), bval,
+                           env.bias.reshape(-1).float(), torch.tensor(REFRAC, dtype=torch.float32)[self.ri].reshape(-1),
+                           env.noise_scale[None].expand(B, -1).reshape(-1)], -1).contiguous()
+        kind = torch.where(env.alive.reshape(-1) | (self.kind0 == KIND_SENS), self.kind0, KIND_DEAD).contiguous()
+        ld = float(cfg.local_trace_decay or cfg.trace_decay)
+        ar = torch.arange(seg + 2, dtype=torch.float64)
+        ldp, ldi = (ld ** ar).float(), (ld ** -ar).float()
+        st = self.st
+        mot = kind == KIND_MOT
+        if cfg.local_trace_reset:                                          # fresh, independent evidence each segment
+            st[:, S_S] = 0.0
+            st[:, S_MQ] = 0.0
+        else:                                                              # carry the traces: S at the new t = 0
+            st[:, S_S] = torch.where(mot, st[:, S_S], st[:, S_S] * ldp[(seg - st[:, S_TL]).long().clamp(0, seg + 1)])
+        st[:, S_TL] = 0.0
+        st[:, S_N] = 0.0
+        st[:, S_A] = 0.0
+        cfun = (1 - ldp[1:seg + 1]) / (1 - ld) if cfg.local_trace_reset else torch.full((seg,), 1.0 / (1 - ld))
+        Qp = torch.zeros(B, seg + 1)
+        Cacc = torch.zeros(B)
+        rbar = self.rate.reshape(-1).clone()
+        rb, ri = self.scored.nonzero(as_tuple=True)                        # the scored agents' own axons
+        n = rb.numel()
+        if n:
+            rows = rb * N + ri
+            Er = env.E[rb, ri]
+            jfl = (rb[:, None] * N + env.nbr[rb, ri]).reshape(-1)
+            zr = torch.zeros(n, K)
+            kr, kj = kind[rows], kind[jfl]
+        ks = min(cfg.corr_samples, seg)
+        snap_at = set(torch.linspace(0, seg - 1, ks).long().tolist())
+        snaps, us, rs = [], [], []
+        W_np = env.W.reshape(-1).contiguous().numpy()
+        k_np = dict(kind=kind.numpy(), prm=prm.numpy(), st=st.numpy(), cur=self.cur_t.numpy(), x=self.x_t.numpy(),
+                    act=self.act.numpy(), rng=self.rng.numpy().view(np.uint64), ldp=ldp.numpy(), ldi=ldi.numpy(),
+                    Qp=Qp.numpy(), unif=self.unif_t.numpy())
         self.rng[0] = int(torch.randint(1, 2 ** 62, (1,), generator=self.gen))
-        if self.numba:
-            self._nb = dict(kind=self.kind_t.numpy(), prm=self.prm.numpy(), tr=tr.numpy(), cur=self.cur_t.numpy(),
-                            x=self.x_t.numpy(), crow=self.crow_t.numpy(), col=self.col_np, w=self.w_t.numpy(),
-                            act=self.act.numpy(), rng=self.rng.numpy().view(np.uint64), unif=self.unif_t.numpy())
-            k = self._nb
-            self._dop_np = np.zeros(self.B, np.float32)
-            self._pre = (np.float32(self.gain), self.env.S, self.N, k["kind"], k["prm"], k["tr"], k["cur"], k["x"], k["crow"],
-                         k["col"], k["w"], k["act"], k["rng"], np.float32(self.ld), self._dop_np)
-            self._post = (np.float32(self.am), k["unif"], False, SIG_TAB)
-
-    def forward(self, obs):
-        """One control step (and the last step's dopamine into the traces): x (B, N) (sensors / hidden: spikes x b,
-        motors: u), a fresh tensor."""
-        if self.numba:                                                     # (pre-bound arguments: little call overhead)
-            n_add = _nb_step(obs.numpy().reshape(-1), *self._pre, self.has_prev, *self._post)
-            self.n_add_seg += n_add
-            return torch.from_numpy(self._nb["x"].copy()).view(self.B, self.N)
-        n_add = _torch_step(self, obs, self.dop_prev, self.has_prev)
-        self.n_add_seg += n_add
-        return self.x_t.view(self.B, self.N).clone()
-
-    def set_dop(self, dop):
-        """This step's dopamine (used by the next step's pass, or by flush)."""
-        self.dop_prev = dop.float().contiguous()
-        if self.numba:
-            self._dop_np[:] = self.dop_prev.numpy()
-        self.has_prev = True
-
-    def lp(self):
-        return self.tr[:, T_LP].clone()
-
-    def dlq(self, dop):
-        return dop.repeat_interleave(self.N) * self.tr[:, T_LQ]
-
-    def flush(self, env, zb_acc):
-        """End of segment: the last dopamine into the evidence; own traces out (env.lq, env.lp); zb_acc += zb."""
-        if self.has_prev:
-            if self.numba:
-                _nb_flush(self._dop_np, self.N, self._nb["tr"])
-            else:
-                d = self.dop_prev.repeat_interleave(self.N)
-                self.tr[:, T_ZB] += d * self.tr[:, T_LQ]
-                self.tr[:, T_Z:T_Z + 3] += d[:, None] * self.tr[:, T_Q:T_Q + 3]
-        self.has_prev = False
-        env.lq, env.lp = self.tr[:, T_LQ].clone(), self.tr[:, T_LP].clone()
-        self.lq_obs = env.lq.view(self.B, self.N)
-        zb_acc += self.tr[:, T_ZB]
-
-    def end_segment(self, env, live, src_live, w_live, zn_live, seg):
-        """Once per segment: own rate, input burst fraction (observed), TUNE pay (added to own credit). O(N + A)."""
-        B, N = self.B, self.N
-        nf = self.tr[:, T_NSPK].clone()
-        cnt = nf.view(B, N)
+        Cacc_np, cfun_np, rbar_np, bval_np = Cacc.numpy(), cfun.numpy(), rbar.numpy(), bval.float().contiguous().numpy()
+        if n:
+            zr_np, rows_np, kr_np, jfl_np, kj_np = (zr.numpy(), rows.numpy(), kr.numpy(), jfl.contiguous().numpy(),
+                                                    kj.contiguous().numpy())
+        else:
+            zr_np = np.zeros((1, K), np.float32)
+            rows_np, jfl_np = np.zeros(0, np.int64), np.zeros(0, np.int64)
+            kr_np, kj_np = np.zeros(0, np.int8), np.zeros(0, np.int8)
+        dop_np = np.zeros(B, np.float32)
+        has_prev = False
+        n_add = n_scan = n_ev = 0
+        n_samp = 0
+        tw = {"fwd": 0.0, "body": 0.0, "hebb": clk() - t_set}
+        for t in range(seg):
+            ta = clk()
+            s = env._s_next if getattr(env, "_s_next", None) is not None else env._obs()
+            a_, sc_, ev_ = _nb_step(s.numpy().reshape(-1), np.float32(self.gain), S, N, K, t, k_np["kind"], k_np["prm"],
+                                    k_np["st"], k_np["cur"], k_np["x"], W_np, self.nb_np, k_np["act"], k_np["rng"],
+                                    k_np["ldp"], k_np["ldi"], k_np["Qp"], dop_np, has_prev, np.float32(ld),
+                                    np.float32(self.am), k_np["unif"], False, SIG_TAB)
+            n_add += a_; n_scan += sc_; n_ev += ev_
+            x = self.x_t.view(B, N)
+            u = x[:, env.out_slice].clone()
+            tb = clk()
+            r = env._act(u)
+            if env.r_base is None:
+                env.r_base = r.clone()
+            env._s_next = env._obs()
+            dop = env._dopamine(s, r)
+            tc = clk()
+            samp = bool(n) and t % cfg.local_stride == 0                   # synapse statistic: scored agents' axons only
+            _nb_post(t, dop.float().numpy(), k_np["Qp"], k_np["ldp"], Cacc_np, np.float32(cfun_np[t]), dop_np, samp,
+                     zr_np, rows_np, kr_np, jfl_np, kj_np, k_np["st"], bval_np, rbar_np, K)
+            has_prev = True
+            n_samp += samp
+            if t in snap_at:
+                snaps.append(x.clone())
+            us.append(u), rs.append(r)
+            td = clk()
+            tw["fwd"] += tb - ta; tw["body"] += tc - tb; tw["hebb"] += td - tc
+        te = clk()
+        _nb_flush(N, seg, k_np["kind"], k_np["st"], k_np["ldi"], k_np["Qp"], dop_np, has_prev)
+        cnt = st[:, S_N].view(B, N).clone()
         self.n_spk_seg = float(cnt[:, self.hid].sum())
+        nonmot = (~mot).float()
+        zb = (st[:, S_A] - nonmot * rbar * Cacc.repeat_interleave(N)).view(B, N)
+        # own post trace at the end (observed), own rate
+        tlast = st[:, S_TL].long()
+        self.lq_obs = torch.where(mot, st[:, S_MQ], st[:, S_S] * ldp[(seg - 1 - tlast).clamp(min=0)] - rbar * cfun[-1]).view(B, N)
         self.rate = self.rate + 0.05 * (cnt / seg - self.rate)
-        self.n_seg = getattr(self, "n_seg", 0) + 1
-        self.burst_ops = 0
-        if self.n_seg % BURST_EVERY == 1:                                  # input burst fraction: a slow observation
-            bf = (self.prm[:, P_B] > 1).float() * nf
-            dst_live = self.col_t.long() + (src_live // N) * N             # events received / burst events received
-            ev = torch.zeros(B * N).index_add_(0, dst_live, nf[src_live])
-            eb = torch.zeros(B * N).index_add_(0, dst_live, bf[src_live])
+        self.since += cnt
+        self.idle += 1
+        tf = clk()
+        # ---- credit: the scored agents only
+        credit = torch.zeros(B, N)
+        n_tu = 0
+        if n:
+            z = zr * Er
+            cntk = Er.sum(-1).clamp(min=1).float()
+            rms = ((z * z).sum(-1) / cntk).sqrt()
+            zn = z / (rms[:, None] + 1e-12)
+            scale = cfg.w_delta * cfg.w_max if cfg.w_delta > 0 else 1.0
+            zbr = zb[rb, ri]
+            zsq = env.zb_sq[rb, ri]
+            zsq = zsq + cfg.earn_rate * (zbr * zbr - zsq)
+            env.zb_sq[rb, ri] = zsq
+            zbn = zbr / (zsq.sqrt() + 1e-12)
+            dW, db = self.sdW[rb, ri], self.sdb[rb, ri]
+            cr = (dW * zn).sum(-1) / scale + db * zbn / scale
+            if cfg.edit_cost > 0:
+                cr = cr - cfg.edit_cost * (dW.abs().sum(-1) + db.abs()) / scale
+            cr = cr / seg
+            # TUNE pay (fixed game rule): own theta step x (-zb / T), own log2 b step x sum over own axons of w zn
+            ta_ = self.tune_acc[rb, ri]
+            tu = (ta_.abs().sum(-1) > 0)
+            n_tu = int(tu.sum())
+            if n_tu:
+                zt = torch.stack([-prm[rows, P_INVT] * zbr, (env.W[rb, ri] * zn).sum(-1)], -1)
+                zq = self.z_sq[rb, ri]
+                zq = torch.where(tu[:, None], zq + cfg.earn_rate * (zt * zt - zq), zq)
+                self.z_sq[rb, ri] = zq
+                ztn = zt / (zq.sqrt() + 1e-12)
+                pay = (ta_[:, 0] * ztn[:, 0] + ta_[:, 3] * ztn[:, 1]) * self.hid[ri].float() * tu.float() / seg
+                self.tune_ema[rb, ri] = torch.where(tu, self.tune_ema[rb, ri] + cfg.earn_rate * (pay - self.tune_ema[rb, ri]),
+                                                    self.tune_ema[rb, ri])
+                cr = cr + pay
+            credit[rb, ri] = cr
+            a = env.z_obs[rb, ri]                                          # what each scored agent observes of its axons
+            if n > 1:
+                aa, bb_ = a[Er], zn[Er]
+                env.zcorr = float(((aa - aa.mean()) * (bb_ - bb_.mean())).mean() / (aa.std() * bb_.std() + 1e-12))
+            env.z_obs[rb, ri] = (a + cfg.earn_rate * (zn - a)) * Er
+            self.znf[rb, ri] = zn
+            zo = env.zb_obs[rb, ri]
+            env.zb_obs[rb, ri] = zo + cfg.earn_rate * (zbn - zo)
+            self.sdW[rb, ri] = 0.0
+            self.sdb[rb, ri] = 0.0
+            self.tune_acc[rb, ri] = 0.0
+            self.scored[rb, ri] = False
+        env.credit = credit
+        env.credit_dop = credit
+        env.earn_avg, env.earn_avg_d, env.own_avg_d = env.z_obs, self.znf, env.zb_obs
+        tg = clk()
+        # ---- input burst fraction (slow observation)
+        self.n_seg += 1
+        burst_ops = 0
+        if self.n_seg % BURST_EVERY == 1:
+            nf = st[:, S_N]
+            Ef = (env.W.reshape(-1) != 0)
+            src_n = nf.view(B, N, 1).expand(B, N, K).reshape(-1)
+            src_b = (src_n * (bval.view(B, N, 1).expand(B, N, K).reshape(-1) > 1).float())
+            ev = torch.zeros(BN).index_add_(0, env.dst, src_n * Ef)
+            eb = torch.zeros(BN).index_add_(0, env.dst, src_b * Ef)
             self.burst_in = (eb / ev.clamp(min=1)).view(B, N)
-            self.burst_ops = 5 * src_live.numel()
-        zb_ = torch.zeros(B * N).index_add_(0, src_live, w_live * zn_live).view(B, N)   # sum over own axons of w zn
-        zt = -self.prm[:, P_INVT] * self.tr[:, T_ZB]                       # theta: dlogit / dtheta = -1 / T
-        z = torch.cat([zt.view(B, N, 1), self.tr[:, T_Z + 1:T_Z + 3].view(B, N, 2), zb_[..., None]], -1)
-        self.z_sq = self.z_sq + env.cfg.earn_rate * (z.pow(2) - self.z_sq)
-        zn = z / (self.z_sq.sqrt() + 1e-12)
-        h = (self.hid[None] & env.alive).float()
-        pay = (self.tune_acc * zn).sum(-1) * h / seg
-        self.tune_acc = torch.zeros_like(self.tune_acc)
-        self.tune_ema = self.tune_ema + env.cfg.earn_rate * (pay - self.tune_ema)
-        self.pay = pay
-        return pay
+            burst_ops = 6 * BN * K
+        th = clk()
+        # ---- the body's results, costs, G, flows (the cheetah tail, for this neuron model)
+        env.x = self.x_t.view(B, N).clone()
+        u, r = torch.stack(us), torch.stack(rs)
+        env.score = r.mean(0)
+        env.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)
+        env.u_rms = u.pow(2).mean((0, 2)).sqrt()
+        cost = env.own_cost()
+        if cfg.upkeep > 0:
+            cost = cost + cfg.upkeep * (env.alive & env.hidden)
+        env.cost = cost
+        env.G = env.score - cost.sum(-1)
+        env.phi_G = env.phi_G + env.G
+        env.phi_own = env.phi_own + env.credit - env.cost
+        if cfg.upkeep > 0 and rewards:
+            env.bank = torch.where(env.alive & env.hidden, env.bank + seg * (env.credit - env.cost), 0.0)
+            env._life()
+        if env.ep_n == 0:
+            env._first_G = env.G
+        env.ep_sum, env.ep_ret, env.ep_n = env.ep_sum + env.G, env.ep_ret + r.sum(0), env.ep_n + 1
+        env.body_ctr += seg
+        if cfg.continuous and env.body_ctr >= cfg.body_steps:             # the body's episode ends; the net lives on
+            env.done_rets.append(env.ep_ret.clone())
+            if env.csc:
+                env.csc_done.s += env.csc_cur.s
+                env.csc_done.n += env.csc_cur.n
+            env._new_bodies()
+        ti = clk()
+        # ---- activity features from own spike counts (hidden, sensors) and the motors' torques; 4 snapshots for corr
+        m_ = cnt / seg
+        bv = bval.view(B, N)
+        am_ = bv * m_
+        as_ = bv * (m_ * (1 - m_)).clamp(min=0).sqrt()
+        am_[:, env.out_slice] = u.mean(0)
+        as_[:, env.out_slice] = u.std(0)
+        env.act_mean, env.act_std = am_, as_
+        zz = torch.stack(snaps, -1)
+        env.act_z = (zz - zz.mean(-1, keepdim=True)) / (zz.std(-1, keepdim=True) + 1e-4)
+        env.gW = env.gb = None
+        tj = clk()
+        if tm is not None:
+            oc = env.op_count
+            tm["fwd"] += tw["fwd"]
+            tm["body_dop"] += tw["body"]
+            tm["hebb"] += tw["hebb"] + (tf - te)
+            tm["credit"] += (tg - tf) + (ti - th)
+            tm["ext"] += th - tg
+            tm["corr"] += tj - ti
+            oc["fwd"] += seg * (12 * B * (N - S) + 6 * B * S) + 2 * n_add   # neuron pass, scatter (K slots per emitter)
+            outdeg, _ = env.degrees()
+            oc["fwd_rate"] += seg * (2 * float(outdeg.sum()) + 3 * BN)           # the rate forward on the same wiring
+            oc["hebb"] += 12 * n_ev + seg * (8 * B * M + 6 * B) + 10 * BN + n_samp * n * K * 12   # events, motors, flush, samples
+            oc["credit"] += 16 * n * K + 40 * n + 12 * BN                  # scored rows; zb, rate, lq obs
+            oc["corr"] += ks * BN * 7 + 10 * BN
+            oc["ext"] += burst_ops + 6 * n_tu * K + 30 * n_tu
+            self.ops_seg = dict(n_add=n_add, n_scan=n_scan, n_ev=n_ev, n_scored=n)
+
+    def _lp(self, rows, kr, t, bval, ldp):
+        """Own pre trace of the scored agents at step t (lazy): b S l^(t - t_last); motors: trace of u."""
+        st = self.st[rows]
+        lazy = bval[rows] * st[:, S_S] * ldp[(t - st[:, S_TL]).long().clamp(min=0)]
+        return torch.where(kr == KIND_MOT, st[:, S_S], lazy)
+
+    def _lq(self, j, kj, t, rbar, c, ldp):
+        """Targets' post trace at step t (lazy): S l^(t - t_last) - rbar c(t); motors: their noise trace; sensors: 0."""
+        st = self.st[j]
+        lazy = st[:, S_S] * ldp[(t - st[:, S_TL]).long().clamp(min=0)] - rbar[j] * c
+        return torch.where(kj == KIND_MOT, st[:, S_MQ], torch.where(kj == KIND_SENS, 0.0, lazy))
+
+    def out_price(self, env, p):
+        """(B,N) the game's axon fee: each priced target's price added to the senders of its existing incoming axons
+        (only the priced targets' candidate slots are read; the slots-by-target index is built once per candidate set)."""
+        BN, K = self.B * self.N, env.K
+        if getattr(self, "_bt_key", None) is not env.dst:
+            order = torch.argsort(env.dst, stable=True)
+            crow = torch.zeros(BN + 1, dtype=torch.int64)
+            crow[1:] = torch.cumsum(torch.bincount(env.dst, minlength=BN), 0)
+            self._bt, self._bt_key = (order, crow), env.dst
+        order, crow = self._bt
+        pf = p.reshape(-1).float()
+        t = pf.nonzero().squeeze(1)
+        out = torch.zeros(BN)
+        if t.numel():
+            lo, n = crow[t], crow[t + 1] - crow[t]
+            off = torch.arange(int(n.sum())) - torch.repeat_interleave(torch.cumsum(n, 0) - n, n)
+            sl = order[torch.repeat_interleave(lo, n) + off]               # the candidate slots into the priced targets
+            ok = env.E.reshape(-1)[sl]
+            out.index_add_(0, sl[ok] // K, torch.repeat_interleave(pf[t], n)[ok])
+        return out.view(self.B, self.N)
+
+    # ------------------------------------------------------------------ spike-count wake
+    def wake(self, env):
+        """(B, N): decide after spike_wake own spikes, on a dopamine surprise (prob. wake_dop), or after spike_wake_max
+        segments without a decision. Everyone decides at the start of a new net."""
+        cfg = env.cfg
+        if self._wk is None or (env.t == 0 and env.age == 0):
+            self._wk = {"g_mean": env.G.clone(), "g_var": torch.full_like(env.G, 1e-6)}
+            self.since.zero_(); self.idle.zero_()
+            return torch.ones(self.B, self.N, dtype=torch.bool)
+        st_ = self._wk
+        zg = (env.G - st_["g_mean"]) / (st_["g_var"].sqrt() + 1e-6)
+        w = (self.since >= cfg.spike_wake) | (self.idle >= cfg.spike_wake_max)
+        dop = (zg.abs() > cfg.wake_z)[:, None]
+        w |= dop & (torch.rand(self.B, self.N, generator=env.trial_gen) < cfg.wake_dop)
+        r = cfg.wake_rate
+        dg = env.G - st_["g_mean"]
+        st_["g_mean"], st_["g_var"] = st_["g_mean"] + r * dg, (1 - r) * (st_["g_var"] + r * dg * dg)
+        self.since = torch.where(w, 0.0, self.since)
+        self.idle = torch.where(w, 0.0, self.idle)
+        if cfg.timing:
+            env.op_count["cand_obs"] += 8 * self.B * self.N                # (wake rule: counted with the decisions)
+        return w
 
     # ------------------------------------------------------------------ the agent's op
     def tune_mask(self, alive):
@@ -479,11 +651,12 @@ class SpikeNet:
         db = (bi_new - self.bi).float()                                    # log2 b step
         self.bi = bi_new
         self.tune_acc = self.tune_acc + torch.cat([(new - old) / self.c, db[..., None]], -1)
+        self.scored = self.scored | m
         self.n_tune += int(m.sum())
 
     # ------------------------------------------------------------------ observation
     def obs(self, alive, gs, N):
-        """theta, log tau, log T (scaled), b, r (index / 2), tanh(10 rate), tanh(own (s - p) trace), burst input
+        """theta, log tau, log T (scaled), b, r (index / 2), tanh(10 rate), tanh(own post trace), burst input
         fraction, tanh(TUNE pay EMA). Parameters: hidden places only."""
         h = (self.hid[None] & alive).float()
         lq = self.lq_obs

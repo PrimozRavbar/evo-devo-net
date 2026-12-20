@@ -165,6 +165,8 @@ def parse() -> ScaleConfig:
                     help="osc: a fraction --osc-frac of hidden places are oscillators; spike: stochastic spiking HNs (spike.py)")
     ap.add_argument("--spike-sensor-gain", type=float, default=e.spike_sensor_gain, help="spike: sensor p = sigmoid(gain obs)")
     ap.add_argument("--spike-motor-tau", type=float, default=e.spike_motor_tau, help="spike: motor current filter (steps)")
+    ap.add_argument("--spike-wake", type=int, default=e.spike_wake, help="spike, >0: decide after this many own spikes")
+    ap.add_argument("--spike-wake-max", type=int, default=e.spike_wake_max, help="spike-wake: max segments between decisions")
     ap.add_argument("--osc-frac", type=float, default=e.osc_frac)
     ap.add_argument("--osc-raw-trace", action="store_true", help="osc: axon post signal = raw phase noise")
     ap.add_argument("--osc-frozen", action="store_true", help="CONTROL: frozen random oscillators (no TUNE / EDIT / SET_W / SET_B)")
@@ -191,6 +193,7 @@ def parse() -> ScaleConfig:
     e.neuron, e.osc_frac, e.osc_raw_trace, e.osc_frozen = a.neuron, a.osc_frac, a.osc_raw_trace, a.osc_frozen
     e.osc_a, e.osc_r_noise = a.osc_a, a.osc_r_noise
     e.spike_sensor_gain, e.spike_motor_tau = a.spike_sensor_gain, a.spike_motor_tau
+    e.spike_wake, e.spike_wake_max = a.spike_wake, a.spike_wake_max
     e.slow_obs, e.slow_rate, e.consolidate_choose = a.slow_obs, a.slow_rate, a.consolidate_choose
     p.policy_anchor, p.anchor_tau, p.target_kl = a.policy_anchor, a.anchor_tau, a.target_kl
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius

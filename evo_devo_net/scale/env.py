@@ -177,7 +177,11 @@ class ScaleEnv:
         self.pos = pos
         self.markers = torch.randn(B, N, cfg.n_markers, generator=g, device=dev)
         # candidates: k_near nearest (self first) + k_far random
-        near = torch.cdist(pos, pos).topk(cfg.k_near, dim=-1, largest=False).indices
+        if N <= 8192:
+            near = torch.cdist(pos, pos).topk(cfg.k_near, dim=-1, largest=False).indices
+        else:                                                              # large N: rows in blocks (no dense N x N matrix)
+            near = torch.cat([torch.cdist(pos[:, i:i + 2048], pos).topk(cfg.k_near, dim=-1, largest=False).indices
+                              for i in range(0, N, 2048)], 1)
         far = torch.randint(0, N, (B, N, cfg.k_far), generator=g, device=dev)
         nbr = torch.cat([near, far], -1)
         if cfg.no_direct:                                                  # sensors may not reach motors directly:

@@ -18,53 +18,66 @@ def _env(**kw):
     return env
 
 
-@pytest.mark.skipif(not sp.HAVE_NUMBA, reason="numba not installed")
-def test_numba_matches_torch():
-    env = _env()
-    sn = env._spk
-    assert sn.numba
-    g = torch.Generator().manual_seed(1)
-    obs = torch.rand(2, env.S, generator=g) * 2 - 1
-    sn.tr[::7, sp.T_REFC] = 1.0                                            # some refractory HNs
-    sn.tr[:, sp.T_V] = torch.randn(sn.tr.shape[0], generator=g)
-    sn.tr[:, sp.T_LQ] = torch.randn(sn.tr.shape[0], generator=g)
-    sn.kind_t[40] = sp.KIND_DEAD
-    snap = (sn.tr.clone(), sn.cur_t.clone(), sn.x_t.clone())
-    runs = []
-    for use_nb in (True, False):
-        sn.tr.copy_(snap[0]); sn.cur_t.copy_(snap[1]); sn.x_t.copy_(snap[2])
-        gu, gd = torch.Generator().manual_seed(2), torch.Generator().manual_seed(3)
-        n_add, has_prev, dop = 0, False, torch.zeros(2)
-        for _ in range(3):
-            u = torch.rand(env.B * env.N, generator=gu)
-            if use_nb:
-                k = sn._nb
-                n_add += sp._nb_step(obs.reshape(-1).numpy(), np.float32(sn.gain), env.S, env.N, k["kind"], k["prm"], k["tr"],
-                                     k["cur"], k["x"], k["crow"], k["col"], k["w"], k["act"], k["rng"], np.float32(sn.ld),
-                                     dop.numpy(), has_prev, np.float32(sn.am), u.numpy(), True, sp.SIG_TAB)
-            else:
-                n_add += sp._torch_step(sn, obs, dop, has_prev, unif=u)
-            dop, has_prev = torch.randn(2, generator=gd), True
-        runs.append((sn.tr.clone(), sn.cur_t.clone(), sn.x_t.clone(), n_add))
-    (ta, ca, xa, na), (tb, cb, xb, nb) = runs
-    assert na == nb and na > 0
-    assert torch.allclose(xa, xb, atol=1e-5) and torch.allclose(ca, cb, atol=1e-4)
-    assert torch.allclose(ta, tb, atol=1e-4), (ta - tb).abs().amax(0)
+def _record(monkeypatch):
+    """Wrap the kernels: per step, the own spike counts after the neuron pass, the emitters, the scatter adds, and d."""
+    rec = {"cnt": [], "d": [], "emit": [], "add": []}
+    step0, post0 = sp._nb_step, sp._nb_post
+
+    def step(*a):
+        out = step0(*a)
+        rec["cnt"].append(a[8][:, sp.S_N].copy())
+        rec["emit"].append(int((a[10] != 0).sum()))
+        rec["add"].append(out[0])
+        return out
+
+    def post(*a):
+        rec["d"].append(a[1].copy())
+        return post0(*a)
+
+    monkeypatch.setattr(sp, "_nb_step", step)
+    monkeypatch.setattr(sp, "_nb_post", post)
+    return rec
 
 
-def test_scatter_is_event_driven():
-    """Scatter adds = out-degree of the HNs that emitted (spikers, sensors that spiked, motors)."""
-    env = _env()
+def test_lazy_traces_match_dense(monkeypatch):
+    """The event-driven zb accumulator (own spikes only, lazy decay, end flush) equals the dense sum_t d_t S_t."""
+    env = _env(local_trace_reset=True)
     sn = env._spk
-    sn.n_add_seg = 0
-    deg = sn.crow_t[1:] - sn.crow_t[:-1]
-    sn.cur_t.zero_()
-    sn.tr[:, sp.T_REFC] = 0.0
-    x = sn.forward(torch.zeros(2, env.S))
-    emit = (x.reshape(-1) != 0)
-    assert sn.n_add_seg == int(deg[emit].sum())
-    hid = sn.kind_t == sp.KIND_HID
-    assert ((x.reshape(-1)[hid] == 0) | (x.reshape(-1)[hid] >= 1)).all()   # hidden outputs: 0 or the burst size
+    rec = _record(monkeypatch)
+    n = torch.zeros(2, env.N, dtype=torch.long)
+    env.step(n + OP_NOOP, n, torch.zeros(2, env.N, 1 + env.K + env.n_extra))
+    cnt = np.stack(rec["cnt"])                                             # (seg, BN) cumulative own spikes
+    spk = np.diff(np.concatenate([np.zeros((1, cnt.shape[1]), np.float32), cnt]), axis=0)
+    d = np.stack(rec["d"])                                                 # (seg, B)
+    ld = env.cfg.local_trace_decay or env.cfg.trace_decay
+    Sd, A = np.zeros(cnt.shape[1]), np.zeros(cnt.shape[1])
+    b = np.arange(cnt.shape[1]) // env.N
+    for t in range(cnt.shape[0]):
+        Sd = ld * Sd + spk[t]
+        A += d[t, b] * Sd
+    kind = sn.kind0.numpy()
+    m = (kind == sp.KIND_HID) | (kind == sp.KIND_SENS)
+    assert spk[:, m].sum() > 10
+    np.testing.assert_allclose(sn.st[:, sp.S_A].numpy()[m], A[m], rtol=1e-3, atol=1e-5)
+
+
+def test_scatter_is_event_driven(monkeypatch):
+    """Scatter work = K slots per emitter (spikers, sensors that spiked, motors) only."""
+    env = _env()
+    rec = _record(monkeypatch)
+    n = torch.zeros(2, env.N, dtype=torch.long)
+    env.step(n + OP_NOOP, n, torch.zeros(2, env.N, 1 + env.K + env.n_extra))
+    assert rec["add"] == [env.K * e for e in rec["emit"]]
+    assert sum(rec["emit"]) < 0.5 * len(rec["emit"]) * env.B * env.N
+
+
+def test_out_price_matches_dense():
+    from evo_devo_net.scale.env import ScaleEnv
+    env = _env()
+    g = torch.Generator().manual_seed(0)
+    p = torch.rand(2, env.N, generator=g) * (torch.rand(2, env.N, generator=g) < 0.2)
+    np.testing.assert_allclose(env._spk.out_price(env, p).numpy(), ScaleEnv._out_price(env, p).numpy(), rtol=1e-5,
+                               atol=1e-7)
 
 
 def test_params_change_only_by_tune():
@@ -104,11 +117,3 @@ def test_spike_mappo_smoke():
     assert algo.model.n_extra == 5
     h = algo.train(iterations=1)
     assert torch.isfinite(torch.tensor(h[-1]["G"]))
-
-
-def test_torch_fallback_runs():
-    env = _env()
-    env._spk.numba = False                                                 # the vectorized torch kernels
-    n = torch.zeros(2, env.N, dtype=torch.long)
-    env.step(n + OP_NOOP, n, torch.zeros(2, env.N, 1 + env.K + env.n_extra))
-    assert torch.isfinite(env.G).all() and env._spk.rate[:, env.S + env.M:].mean() > 0.005

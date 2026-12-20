@@ -181,9 +181,9 @@ class CheetahEnv(ScaleEnv):
             raise ValueError("neuron osc: needs local_post noise (post = phase noise), no eff_noise, no castes")
         self.spike = cfg.neuron == "spike"                                 # metabolic stochastic-spiking HNs (spike.py)
         if self.spike and (cfg.local_post != "noise" or cfg.eff_noise or cfg.motor_noise_out or cfg.game != "none" or self.cons
-                           or cfg.plast_rate > 0 or cfg.slow_obs):
+                           or cfg.plast_rate > 0 or cfg.slow_obs or cfg.act_cost > 0):
             raise ValueError("neuron spike: needs local_post noise (post = s - p); not with eff_noise, motor_noise_out, games, "
-                             "consolidate, plasticity or slow_obs (yet)")
+                             "consolidate, plasticity, slow_obs or act_cost (yet)")
         if cfg.consolidate_choose and not self.cons:
             raise ValueError("consolidate_choose: needs consolidate > 0")
         self.cons_lens = (2, 8, 32) if cfg.consolidate_choose else ()
@@ -538,6 +538,8 @@ class CheetahEnv(ScaleEnv):
         """Tagging and capture, once per decision step (before the segment runs). The edits are already in W
         (and in _dW_acc, the edit scored by the agent's own credit). All on the tagged-axon list and the edit
         deciders' rows: O(tagged + deciders x K), no dense pass over the net."""
+        if self.spike and getattr(self._spk, "sdW", None) is not None:      # spiking HNs: own edits, deciders' rows only
+            self._spk.post_edit(self, op, W_before)
         if not self.cons or getattr(self, "tag_start", None) is None:
             return
         cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
@@ -618,6 +620,8 @@ class CheetahEnv(ScaleEnv):
         each agent's income and the activity features.
 
         Payments are strictly local (no backward pass, nothing passed between neurons): see _local_credit."""
+        if self.spike:                                                     # spiking HNs: event-driven segment (spike.py)
+            return self._spk.segment(self, final, rewards)
         cfg, B, N, S, M = self.cfg, self.B, self.N, self.S, self.M
         if self.t == 0 and self.age == 0:
             self._hebb_init()
@@ -642,12 +646,9 @@ class CheetahEnv(ScaleEnv):
         P_s, Q_s = [], []                                              # sampled pre / dopamine x post
         noise_post = cfg.local_post == "noise"
         A, BN = live.shape[0], B * N
-        spk_on = self.spike
-        if spk_on:                                                     # spiking HNs: event-driven forward over the out-rows
-            self._spk.begin_segment(self, crow_s, dst, wf, bf, self.alive, self.lq, self.lp, cfg.local_trace_reset)
         if tm is not None:                                             # analytic op counts (multiply-adds count 2)
             ops = self.op_count
-            ops["fwd_rate" if spk_on else "fwd"] += self.seg * (2 * A + 3 * BN)   # gather x w, scatter-add, bias, tanh
+            ops["fwd"] += self.seg * (2 * A + 3 * BN)                  # gather x w, scatter-add, bias, tanh
             ops["hebb"] += self.seg * ((6 if noise_post else 9) * BN + 2 * BN) \
                 + len(range(0, self.seg, cfg.local_stride)) * 4 * A    # noise, traces, bias stat; sampled synapse stat
         tw_on = self.twins and bool((self.tw_sib >= 0).any())             # twins: turn-taking and pair pay sums, O(N)/step
@@ -724,25 +725,6 @@ class CheetahEnv(ScaleEnv):
         for step_i in range(self.seg):
             t0 = clk() if tm is not None else 0.0
             s = self._s_next if getattr(self, "_s_next", None) is not None else self._obs()
-            if spk_on:                                                     # spiking HNs (spike.py): fused kernels
-                x = self._spk.forward(s)
-                u = x[:, self.out_slice]
-                if tm is not None:
-                    t2 = clk(); tm["fwd"] += t2 - t0
-                r = self._act(u)
-                if self.r_base is None:
-                    self.r_base = r.clone()
-                self._s_next = self._obs()
-                dop = self._dopamine(s, r)
-                self._spk.set_dop(dop)                                     # into the traces in the next step's fused pass
-                if tm is not None:
-                    t3 = clk(); tm["body_dop"] += t3 - t2
-                if step_i % cfg.local_stride == 0:                         # synapse statistic samples: pre trace, dop x post trace
-                    P_s.append(self._spk.lp()); Q_s.append(self._spk.dlq(dop))
-                xa_l.append(x), us.append(u), rs.append(r)
-                if tm is not None:
-                    tm["hebb"] += clk() - t3
-                continue
             xh = torch.cat([s, x[:, S:]], -1)
             pre = torch.mv(Mw, xh.reshape(-1)) + bf                    # sum over own existing incoming axons
             drive = pre.view(B, N)                                     # (pre is fresh: no copy)
@@ -863,11 +845,6 @@ class CheetahEnv(ScaleEnv):
             xa_l.append(x), us.append(u), rs.append(r)
             if tm is not None:
                 tm["hebb"] += clk() - t3
-        if spk_on:                                                         # the last step's dopamine; own traces out
-            te0 = clk()
-            self._spk.flush(self, zb_acc)
-            if tm is not None:
-                tm["hebb"] += clk() - te0
         self.x = x
         u, r, xa = torch.stack(us), torch.stack(rs), torch.stack(xa_l)
         self.score = r.mean(0)
@@ -903,16 +880,6 @@ class CheetahEnv(ScaleEnv):
             tr_up = self._tr_pay(live)
             if tm is not None:
                 tm["clonal"] += clk() - tc0
-        if spk_on:                                                         # spiking HNs: rate, burst input, TUNE pay
-            te0 = clk()
-            pay = self._spk.end_segment(self, live, src, wf, self.earn_avg_d.reshape(-1).index_select(0, live), self.seg)
-            self.credit = self.credit + pay
-            self.credit_dop = self.credit
-            if tm is not None:
-                tm["ext"] += clk() - te0
-                ns_, na_ = self._spk.n_spk_seg, self._spk.n_add_seg
-                ops["fwd"] += 2 * na_ + self.seg * (12 * B * (N - S) + 6 * B * S)   # scatter w x, neuron update, sensors
-                ops["ext"] += self.seg * 16 * B * (N - S - M) + 3 * A + self._spk.burst_ops + 40 * BN   # TUNE elig. traces; pay
         if osc_on:
             te0 = clk()
             self._osc_pay(z_osc.view(B, N, 3))
@@ -1101,6 +1068,8 @@ class CheetahEnv(ScaleEnv):
     def _out_price(self, p):
         """Sum of the targets' posted prices over each agent's existing axons: only the priced targets' incoming axons
         (from the CSR by target, when it matches the current wiring), else the dense pass."""
+        if self.spike:
+            return self._spk.out_price(self, p)
         c = getattr(self, "_csr_cache", None)
         if c is None or not self.same_wiring(c["wk"]):
             return super()._out_price(p)
@@ -2561,6 +2530,8 @@ class CheetahEnv(ScaleEnv):
         """Event-driven decisions; a twin at its verdict is woken (a local event) so it can choose APOPTOSE."""
         if self.tgame:
             return self._tr_wake()
+        if self.spike and self.cfg.spike_wake > 0:                         # spiking HNs: own spike count, dopamine, max interval
+            return self._spk.wake(self)
         w = super()._wake()
         if self.twins and getattr(self, "tw_verdict", None) is not None:
             w = w | self.tw_verdict
@@ -2674,6 +2645,8 @@ class CheetahEnv(ScaleEnv):
                 self._cons_choice = ext[..., -1].round().long().clamp(0, len(self.cons_lens) - 1)
         elif self.cons_lens:
             self._cons_choice = None
+        if self.spike and getattr(self._spk, "sdW", None) is not None:
+            self._spk.pre_step(self, op)
         if self.twins:
             self._twin_ops(op, value)
         if self.clonal:                                                    # frozen weights: any other op is a NOOP
