@@ -261,6 +261,7 @@ class ScaleMAPPO:
         rGs, rowns, envs_pg = [], [], []
         ops = torch.zeros(getattr(env, "n_ops", N_OPS), device=dev)
         self._n_awake, n_dec, t_pol = 0.0, 0, 0.0
+        fast_dec = self.model.latent and not getattr(self.model, "n_extra", 0) and getattr(env, "_fast_apply_ok", lambda: False)()
         with torch.no_grad():
             for t in range(T):
                 awake = obs.get("awake")
@@ -290,8 +291,10 @@ class ScaleMAPPO:
                 t_pol += time.perf_counter() - t0
                 op = torch.full((B, N), OP_NOOP, dtype=op_s.dtype, device=dev)
                 target = torch.zeros((B, N), dtype=tg_s.dtype, device=dev)
-                u = torch.zeros((B, N, *u_s.shape[1:]), dtype=u_s.dtype, device=dev)
-                op[bi, ai], target[bi, ai], u[bi, ai] = op_s, tg_s, u_s
+                op[bi, ai], target[bi, ai] = op_s, tg_s
+                if not fast_dec:
+                    u = torch.zeros((B, N, *u_s.shape[1:]), dtype=u_s.dtype, device=dev)
+                    u[bi, ai] = u_s
                 dec_mask[t, bi, ai] = True
                 Vd[t, bi, ai] = v_s
                 self._n_awake += awake.float().mean().item()
@@ -315,7 +318,12 @@ class ScaleMAPPO:
                         res[k][slot] = v
                 envs_pg.append((obs["pooled"], obs["glob"]))
                 ops += torch.bincount(op.flatten(), minlength=ops.shape[0]).float()
-                obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
+                if fast_dec:                                               # (the same values, written for the deciders only)
+                    value = self._fast_decode(bi, ai, u_s, B, N, env.cfg.w_max)
+                    obs, rG, rown, done, info = env.step(op, target, value)
+                    value[bi, ai] = 0.0                                    # (kept buffer: back to zero)
+                else:
+                    obs, rG, rown, done, info = env.step(op, target, self.model.decode(u, env.cfg.w_max))
                 rGs.append(rG), rowns.append(rown)
             boot = torch.zeros(B, N, 2, device=dev)
             if getattr(env, "life_goes_on", lambda: False)():              # continuous life: the critic at the chunk's end
@@ -361,6 +369,24 @@ class ScaleMAPPO:
         self._prev_G = info["G"].detach().clone()
         self._t_policy, self._n_dec, self._n_train = t_pol, n_dec, ns
         return batch, self._stats(info, ops, T)
+
+    def _fast_decode(self, bi, ai, u_s, B, N, w_max):
+        """model.decode of the scattered actions (latent head, no extras), built in kept buffers: column 0 is decoded
+        over the same strided (B, N, 1) view as decode() reads (tanh), the per-axon values only for the deciders' rows
+        (the rest stay 0, as decode of the zero rows gives). The caller zeroes the deciders' rows after the step."""
+        uw = u_s.shape[1]
+        kk = uw - self.model.r
+        ub, vb = getattr(self, "_ubuf", None), getattr(self, "_vbuf", None)
+        if ub is None or ub.shape != (B, N, uw):
+            ub = self._ubuf = torch.zeros(B, N, uw)
+        if vb is None or vb.shape != (B, N, kk):
+            vb = self._vbuf = torch.zeros(B, N, kk)
+        c0 = ub[..., :1]
+        c0.zero_()
+        c0[bi, ai] = u_s[:, :1]
+        vb[..., :1] = w_max * torch.tanh(c0)
+        vb[bi, ai, 1:] = w_max * u_s[:, 1:kk]
+        return vb
 
     def update_flat(self, flat):
         """PPO on a flat batch of decisions (from rollout_sampled)."""
@@ -538,6 +564,10 @@ class ScaleMAPPO:
             rec = {"iter": self.iteration, **stats, **logs, "t_rollout": t1 - t0, "t_update": t2 - t1}
             if self.env.cfg.timing:
                 rec.update(self._cost_breakdown(t2 - t1, sampled))
+                f = max(rec["t_fwd"], 1e-9)                                # untimed rest of the iteration (rollout loop,
+                parts = sum(rec[f"tr_{k}"] for k in ("hebb", "policy", "ppo", "body", "apply"))   # GAE, stats): counted too
+                rec["tr_other"] = max((t2 - t0) / f - 1.0 - parts, 0.0)
+                rec["tr_learn"] = rec["tr_hebb"] + rec["tr_policy"] + rec["tr_ppo"] + rec["tr_apply"] + rec["tr_other"]
             history.append(rec)
             if callback is not None:
                 callback(rec)

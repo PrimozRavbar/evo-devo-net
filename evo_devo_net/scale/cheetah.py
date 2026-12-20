@@ -992,11 +992,14 @@ class CheetahEnv(ScaleEnv):
             self._new_bodies()
         # activity features
         t5 = clk()
-        self.act_mean, self.act_std = xa.mean(0), xa.std(0)
-        z = xa.permute(1, 2, 0)                                            # (B,N,k)
-        ks = min(cfg.corr_samples, z.shape[-1])                            # few sampled steps: corr costs << forward
-        z = z[..., torch.linspace(0, z.shape[-1] - 1, ks, device=z.device).long()]
-        self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
+        ks = min(cfg.corr_samples, xa.shape[0])                            # few sampled steps: corr costs << forward
+        ix = torch.linspace(0, xa.shape[0] - 1, ks, device=xa.device).long()
+        if ks <= 4:                                                        # (one pass, the same numbers)
+            self.act_mean, self.act_std, self.act_z = fastk.act_stats(xa, ix)
+        else:
+            self.act_mean, self.act_std = xa.mean(0), xa.std(0)
+            z = xa.permute(1, 2, 0)[..., ix]                               # (B,N,k)
+            self.act_z = (z - z.mean(-1, keepdim=True)) / (z.std(-1, keepdim=True) + 1e-4)
         if tm is not None:
             tm["corr"] += clk() - t5
             self.op_count["corr"] += 4 * B * N * self.seg + 6 * B * N * ks  # activity mean/std, normalized samples

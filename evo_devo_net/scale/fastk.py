@@ -335,6 +335,85 @@ def fac_rows(az, am, nbr, bb, ii, N, K):
     return corr, amj
 
 
+@nb.njit(cache=True, nogil=True, boundscheck=False)
+def _act_stats(xa, idx, mean, std, az, eps):
+    """Per column of xa (T, C): mean (torch's cascade sum over rows / T), std (Welford in float64, unbiased, rounded),
+    and the normalized samples az (C, ks) of rows idx: (z - mean_ks) / (std_ks + eps) (sum over ks sequential / ks;
+    std in float64)."""
+    T, C = xa.shape
+    lp = 4
+    cl = 0
+    while (1 << cl) < T:
+        cl += 1
+    if cl // 4 > lp:
+        lp = cl // 4
+    step = 1 << lp
+    mask = step - 1
+    ks = idx.shape[0]
+    fT = F32(T)
+    fk = F32(ks)
+    for c in range(C):
+        a0 = F32(0.0)
+        a1 = F32(0.0)
+        a2 = F32(0.0)
+        a3 = F32(0.0)
+        i = 0
+        while i + step <= T:
+            for j in range(step):
+                a0 = a0 + xa[i, c]
+                i += 1
+            a1 = a1 + a0
+            a0 = F32(0.0)
+            if (i & (mask << lp)) != 0:
+                continue
+            a2 = a2 + a1
+            a1 = F32(0.0)
+            if (i & (mask << (2 * lp))) != 0:
+                continue
+            a3 = a3 + a2
+            a2 = F32(0.0)
+        while i < T:
+            a0 = a0 + xa[i, c]
+            i += 1
+        a0 = a0 + a1
+        a0 = a0 + a2
+        a0 = a0 + a3
+        mean[c] = a0 / fT
+        m = 0.0
+        m2 = 0.0
+        for t in range(T):
+            x = np.float64(xa[t, c])
+            d = x - m
+            m += d / (t + 1)
+            m2 += d * (x - m)
+        std[c] = F32(np.sqrt(m2 / (T - 1))) if T > 1 else F32(np.nan)
+        s = xa[idx[0], c]
+        for q in range(1, ks):
+            s = s + xa[idx[q], c]
+        zm = s / fk
+        m = 0.0
+        m2 = 0.0
+        for q in range(ks):
+            x = np.float64(xa[idx[q], c])
+            d = x - m
+            m += d / (q + 1)
+            m2 += d * (x - m)
+        zs = (F32(np.sqrt(m2 / (ks - 1))) if ks > 1 else F32(np.nan)) + eps
+        for q in range(ks):
+            az[c, q] = (xa[idx[q], c] - zm) / zs
+
+
+def act_stats(xa, idx):
+    """xa (T, B, N): (mean (B,N), std (B,N), act_z (B,N,ks)) as xa.mean(0), xa.std(0) and the normalized samples."""
+    T, B, N = xa.shape
+    x2 = xa.reshape(T, B * N).contiguous()
+    mean = torch.empty(B * N, dtype=torch.float32)
+    std = torch.empty(B * N, dtype=torch.float32)
+    az = torch.empty(B * N, idx.shape[0], dtype=torch.float32)
+    _act_stats(x2.numpy(), idx.numpy(), mean.numpy(), std.numpy(), az.numpy(), F32(1e-4))
+    return mean.view(B, N), std.view(B, N), az.view(B, N, -1)
+
+
 def np_of(t):
     """numpy view of a contiguous CPU tensor (bool as uint8)."""
     if t.dtype == torch.bool:
