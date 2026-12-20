@@ -77,3 +77,4 @@ Ranking: A, B, policy-h, C.
 - Clonal at N=4096 (e07f58b, 4668134; --clonal-lazy --clonal-every 4): hebb+clonal 0.66-1.10x fwd, policy 4.3-8.5x (100k deciders/it from churn wakes). 30-it smoke s0: live/env 4096->5042->4604, ent 3.07->0.14, NOOP 1.00 by it 30. FAILED (cost + NOOP collapse). Superseded by Game A.
 - Value port (bd6ff54, branch value-port): audit PASS; +0.10F. SC_VP screen queued from its worktree.
 - FULL_TWIN at it ~130: s0 -577.5, s1 +267.1, s2 -473.9, s4 -223.4; b/d 0/0 (no divisions occur).
+- User rule (2026-12-20): total learning cost must be well below backprop for every game; games whose rules need backprop-like cost are not tested. FULL_COL dropped: measured cost ~1.9x fwd (hebb 0.70 + policy 1.03 from ~39k deciders/it, SC_COL log). Auditor instructions updated.
