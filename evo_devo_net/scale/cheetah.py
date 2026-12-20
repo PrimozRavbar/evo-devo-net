@@ -1923,6 +1923,8 @@ class CheetahEnv(ScaleEnv):
         cause = [z.abs() > cfg.wake_z, outdeg < st["outdeg"], (self.bank > thr) & (st["bank"] <= thr), self.tr_born,
                  (zg.abs() > cfg.wake_z)[:, None] & (rnd < cfg.wake_dop),
                  torch.rand(B, N, generator=self.trial_gen, device=dev) < cfg.wake_bg]
+        if cfg.tr_wake == "lean":                                          # no income-surprise / axon-lost wakes
+            cause[0], cause[1] = torch.zeros_like(cause[0]), torch.zeros_like(cause[1])
         wake = cause[0]
         for c_ in cause[1:]:
             wake = wake | c_

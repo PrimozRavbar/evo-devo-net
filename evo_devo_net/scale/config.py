@@ -220,6 +220,8 @@ class ScaleEnvConfig:
     tr_div_bank: float = 200.0
     tr_bank0: float = 100.0      # initial bank of the live hidden HNs, in units of T
     tr_plus_edit: bool = False   # variant: income + T x the edit x z pay (the local game's credit)
+    tr_wake: str = "full"        # "full": + own income surprise and own out axon lost; "lean": own bank crossing the
+                                 # division threshold, own birth, dopamine surprise, chance only (no churn-driven wakes)
     # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
     # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per
     # control step). Coupled HNs mix activity one hop per step (x += junction_g (mean partner x - x)), share noise (own

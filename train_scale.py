@@ -158,6 +158,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--trophic-release", type=float, default=e.tr_release, help="trophic: stock fraction paid out per claimed segment")
     ap.add_argument("--trophic-bank0", type=float, default=e.tr_bank0, help="trophic: initial bank (units of T)")
     ap.add_argument("--trophic-plus-edit", action="store_true", help="trophic: income + T x the edit x z pay")
+    ap.add_argument("--trophic-wake", choices=["full", "lean"], default=e.tr_wake, help="trophic: wake events (lean: no churn wakes)")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
     ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
@@ -198,6 +199,7 @@ def parse() -> ScaleConfig:
         cfg.model.latent_r = 7
     e.tr_T, e.tr_theta, e.tr_release, e.tr_bank0, e.tr_plus_edit = (a.trophic_T, a.trophic_theta, a.trophic_release,
                                                                     a.trophic_bank0, a.trophic_plus_edit)
+    e.tr_wake = a.trophic_wake
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
