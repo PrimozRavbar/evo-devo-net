@@ -904,3 +904,6 @@ Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
   explorer axons with incremental role updates; exact closed-form held trace). Games ops/fwd at ~140 axons/HN, explorer
   frac 0.48: 0.501 -> 0.032 (0.040 with a role change every segment). Junctions: masks for deciders only, sparse channel
   list, activity mixing counted as forward: ext ops/fwd 0.122 -> 0.030 (0.045 with 2.5% deciders per segment).
+- CON (--consolidate 2, on LAT), 600 it, final / best: s0 -223.7/-119.3; s1 -215.8/+119.6; s2 -194.4 (it 565)/-82.3;
+  s4 -480.6/-73.7. FAILED: weights bounded but no learning; reverts ~8x captures; policy collapses to NOOP.
+- Screening protocol and design queue: docs/game_queue.md.
