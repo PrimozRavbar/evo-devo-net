@@ -74,7 +74,9 @@ class ScaleMAPPO:
         self.env = make_env(cfg.env, cfg.ppo.n_envs, device, seed=cfg.seed)
         self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model,
                                       fac_idx=getattr(self.env, "fac_idx", None),
-                                      n_ops=getattr(self.env, "n_ops", N_OPS)).to(device)
+                                      n_ops=getattr(self.env, "n_ops", N_OPS), junc=getattr(self.env, "junc", False),
+                                      n_tune=3 if getattr(self.env, "osc", False) else 0,
+                                      cons_choices=len(getattr(self.env, "cons_lens", ()))).to(device)
         if getattr(self.env, "twins", False) and not self.model.latent:
             raise ValueError("game twins: needs --edit-head latent (TWIN's +-delta is the latent edit)")
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
@@ -339,6 +341,9 @@ class ScaleMAPPO:
         f = lin(m.trunk) + lin(m.op_head) + lin(m.bias_head) + lin(m.ctx) + lin(m.critic)
         if hasattr(m, "role_head"):                                        # games castes / colonies
             f += lin(m.role_head)
+        for k in ("tune_head", "cons_head"):                               # osc TUNE; consolidate-choose (junc_head: per use)
+            if hasattr(m, k):
+                f += lin(getattr(m, k))
         if m.latent:                                                       # z head; per-axon expansion and candidate scores
             return float(f + lin(m.mu_head))                               # are counted per use (model.op_count)
         if m.linear:
@@ -435,7 +440,7 @@ class ScaleMAPPO:
         pf = self.policy_flops()
         n_dec = self._n_dec if sampled else 0
         n_tr = self._n_train if sampled else 0
-        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"],
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"] + tm["ext"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
         ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
         n_proc = getattr(self, "_ppo_samples", p.epochs * n_tr) if sampled else 0   # samples trained on (target-kl may stop early)
@@ -444,7 +449,7 @@ class ScaleMAPPO:
         if p.policy_anchor > 0:                                            # pi_slow forward (no backward) + KL terms; EMA of params
             n_par = sum(q.numel() for q in self.model.parameters())
             anc = n_proc * (pf + 10 * (self.model.n_ops + 2 * env.K)) + (4 * n_par if sampled else 0)
-        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"],
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"] + oc["ext"],
                  "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
                  "ppo": ppo_fl + anc, "body": 0.0}
         out = {"t_fwd": wall["fwd"]}
@@ -461,6 +466,8 @@ class ScaleMAPPO:
         out["tr_cons"] = tm["cons"] / max(wall["fwd"], 1e-9)
         out["or_games"] = oc["games"] / max(oc["fwd"], 1.0)                # castes / colonies: noise, traces, pooling, ops
         out["tr_games"] = tm["games"] / max(wall["fwd"], 1e-9)
+        out["or_ext"] = oc["ext"] / max(oc["fwd"], 1.0)                    # junctions / osc / slow obs / tag choice (new rules)
+        out["tr_ext"] = tm["ext"] / max(wall["fwd"], 1e-9)
         out["or_anchor"] = anc / max(flops["fwd"], 1.0)                    # policy anchor: pi_slow forward, KL, EMA (in ppo)
         out["tr_apply"] = tm["apply"] / max(wall["fwd"], 1e-9)
         out["n_dec"], out["n_train"] = n_dec, n_tr

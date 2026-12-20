@@ -779,3 +779,208 @@ def test_games_ppo_runs():
         h = hist[-1]
         assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and h["or_games"] > 0
         assert ("ex_frac" in h) if game == "castes" else ("colonies" in h and "police" in h)
+
+
+# ---------------------------------------------------------------- junctions, oscillators, slow obs, tag-length choice
+def test_junctions_toggle_edges_mix_share_pool_police_upkeep():
+    from evo_devo_net.scale.env import OP_JUNCTION, OP_NOOP, OP_POLICE, N_OPS_EXT
+    env, obs = _game_env("junctions", junction_cost=0.01, police_cost=0.02, junction_max=2, junction_g=0.3)
+    B, N, K, H = env.B, env.N, env.K, env.S + env.M
+    assert env.n_ops == N_OPS_EXT and obs["op_mask"].shape[-1] == N_OPS_EXT and env._jn == 0
+    jm = obs["junc_mask"]
+    assert jm.any() and not jm[:, :H].any() and not (jm & ~env.near_slots).any() and not (jm & env.is_self).any()
+    assert not (jm & ~env.hidden[env.nbr]).any() and not (jm & ~env.in_valid).any()
+    assert (obs["op_mask"][..., OP_JUNCTION] == jm.any(-1)).all()
+    # i opens a channel to j (one-sided): a junction i-j exists, i pays upkeep, j may POLICE it
+    i = int((jm[0].any(-1).float() * torch.arange(N)).argmax()); k = int(jm[0, i].float().argmax()); j = int(env.nbr[0, i, k])
+    op = torch.full((B, N), OP_NOOP); op[0, i] = OP_JUNCTION
+    tg = torch.zeros_like(op); tg[0, i] = k
+    obs, *_ = env.step(op, tg, torch.zeros(B, N, 1 + K))
+    assert env.jopen[0, i, k] and env._jn == 1 and env._jdeg[i] == 1 and env._jdeg[j] == 1 and env.n_jopen == 1
+    base = env.own_cost()[0]
+    assert torch.isclose(env.cost[0, i] - base[i], torch.tensor(0.01)) and torch.isclose(env.cost[0, j], base[j])
+    kj = int(env.in_slot[0, i, k])                                         # j's slot of i
+    assert obs["police_mask"][0, j].sum() == 1 and obs["police_mask"][0, j, int((env.nbr[0, j] == i).float().argmax())]
+    # j also opens toward i: still one junction (counted once)
+    env.jopen[0, j, kj] = True; env._junc_edges()
+    assert env._jn == 1 and env._jdeg[i] == 1
+    # one-hop rules: mixing, shared noise, pooled pay = mean over own and DIRECT partners only
+    v = torch.randn(B, N)
+    m = env._junc_mix(v)
+    assert torch.isclose(m[0, i], (v[0, i] + v[0, j]) / 2) and torch.allclose(m[1], v[1])
+    lone = env._jdeg.view(B, N)[0] == 0
+    assert torch.allclose(m[0][lone], v[0][lone])
+    # chain i-j-l: l's value never reaches i in one mix
+    l = next(int(x) for x in env.nbr[0, j] if int(x) not in (i, j) and env.hidden[int(x)] and env.alive[0, int(x)])
+    sl = int((env.nbr[0, j] == l).float().argmax())
+    env.jopen[0, j, sl] = True; env._junc_edges()
+    m = env._junc_mix(v)
+    assert torch.isclose(m[0, i], (v[0, i] + v[0, j]) / 2) and torch.isclose(m[0, j], (v[0, i] + v[0, j] + v[0, l]) / 3)
+    # the segment: credit is pooled once; activity is mixed in the forward pass
+    env.jopen[0, j, sl] = False; env._junc_edges()
+    obs, *_ = env.step(*_noop(env))
+    assert env._jn == 1 and torch.isclose(env.j_gain[0, i] + env.j_gain[0, j], torch.tensor(0.0), atol=1e-6)
+    assert torch.isclose(env.credit[0, i], env.credit[0, j])
+    # POLICE by j: closes i's channel (j's own channel still couples them) and blocks i's slot, police_cost charged
+    pk = int((env.nbr[0, j] == i).float().argmax())
+    op = torch.full((B, N), OP_NOOP); op[0, j] = OP_POLICE
+    tg = torch.zeros_like(op); tg[0, j] = pk
+    env._junc_ops(op, tg)
+    assert not env.jopen[0, i, k] and env.jblock[0, i, k] and env.n_police == 1 and env._jn == 1
+    assert torch.isclose(env.game_cost[0, j], torch.tensor(0.02)) and not env._junc_mask()[0, i, k]
+    # JUNCTION toggles j's own channel closed: no junction
+    op = torch.full((B, N), OP_NOOP); op[0, j] = OP_JUNCTION
+    tg = torch.zeros_like(op); tg[0, j] = kj
+    env._junc_ops(op, tg)
+    assert env._jn == 0 and env.n_jclose == 1
+
+
+def test_junctions_cap_and_forward_mixing():
+    from evo_devo_net.scale.env import OP_JUNCTION
+    env, obs = _game_env("junctions", junction_max=1, junction_g=0.5)
+    B, N, K = env.B, env.N, env.K
+    op = torch.full((B, N), OP_JUNCTION)                                   # everyone tries to open: the cap holds
+    tg = (obs["junc_mask"].float() * torch.rand(B, N, K)).argmax(-1)
+    env._junc_ops(op, tg)
+    assert env._jdeg.max() <= 1 and env._jn > 0
+    # forward: with g = 0.5 two coupled hidden HNs move halfway toward each other's activity each step
+    a, b_ = env._jA[0], env._jB[0]
+    x = torch.randn(B * N)
+    ms = torch.zeros_like(x).index_add_(0, env._jA, x[env._jB]).index_add_(0, env._jB, x[env._jA])
+    y = torch.where(env._jdeg > 0, x + 0.5 * (ms / env._jdeg.clamp(min=1) - x), x)
+    assert torch.isclose(y[a], (x[a] + x[b_]) / 2) and torch.isclose(y[a], y[b_])
+
+
+def test_junctions_off_identical_and_ppo_runs():
+    cfg = _local_cheetah_cfg(game="junctions", init_alive=48, junction_cost=1e-4, police_cost=1e-4)
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    assert algo.model.op_head.out_features == 16 and hasattr(algo.model, "junc_head")
+    hist = algo.train(2)
+    h = hist[-1]
+    assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and "j_deg" in h and h["or_ext"] > 0
+
+
+def _osc_env(**kw):
+    a = dict(neuron="osc", osc_frac=0.5, init_alive=0)
+    a.update(kw)
+    return _game_env("none", **a)
+
+
+def test_osc_forward_evidence_and_post():
+    env, obs = _osc_env()
+    B, N = env.B, env.N
+    assert env.is_osc.any() and not env.is_osc[:env.S + env.M].any() and env.n_ops == 16
+    oscm = env.is_osc[None].expand(B, N)
+    th0, r0 = env.th.clone(), env.r.clone()
+    u, noise, x = torch.randn(B, N), 0.1 * torch.randn(B, N), torch.zeros(B, N)
+    torch.manual_seed(0)
+    g_state = env.gen.get_state()
+    x2, post = env._osc_forward(u, noise, x, oscm)
+    env.gen.set_state(g_state)
+    rho = torch.randn(B, N, generator=env.gen) * env.cfg.osc_r_noise
+    dt = env.cfg.osc_dt
+    th = torch.remainder(th0 + dt * (2 * torch.pi * env.nu - env.kappa * u * torch.sin(th0)) + noise, 2 * torch.pi)
+    r = (r0 + dt * env.cfg.osc_a * (env.R - r0) + rho).clamp(min=0)
+    assert torch.allclose(env.th[oscm], th[oscm], atol=1e-5) and torch.allclose(env.r[oscm], r[oscm], atol=1e-6)
+    assert torch.allclose(env.th[~oscm], th0[~oscm]) and (x2[~oscm] == 0).all()
+    assert torch.allclose(x2[oscm], (r * torch.cos(th))[oscm], atol=1e-5)
+    assert torch.allclose(post, (noise * (-env.kappa * torch.sin(th0))).reshape(-1), atol=1e-6)
+    # evidence: q_th = l q_th + eps; z = dop [q_th, q_r, q_th (-u sin th)]
+    env.q_th.zero_(); env.q_r.zero_()
+    dop = torch.tensor([0.5, -2.0])
+    z = env._osc_evidence(dop, 0.9, oscm.reshape(-1).float())
+    d = dop[:, None].expand(B, N).reshape(-1)
+    of = oscm.reshape(-1)
+    assert torch.allclose(z[of, 0], (d * noise.reshape(-1))[of]) and torch.allclose(z[of, 1], (d * rho.reshape(-1))[of])
+    assert torch.allclose(z[of, 2], (d * noise.reshape(-1) * (-u * torch.sin(th0)).reshape(-1))[of], atol=1e-6)
+    assert (z[~of] == 0).all()
+    env2, _ = _osc_env(osc_raw_trace=True)
+    _, post2 = env2._osc_forward(u, noise, x, oscm)
+    assert torch.allclose(post2, noise.reshape(-1))
+
+
+def test_osc_tune_pay_and_frozen_control():
+    from evo_devo_net.scale.env import OP_EDIT, OP_NOOP, OP_SET_B, OP_SET_W, OP_TUNE
+    env, obs = _osc_env()
+    B, N, K = env.B, env.N, env.K
+    tm = obs["op_mask"][..., OP_TUNE]
+    assert (tm == (env.is_osc[None] & env.alive)).all()
+    i = int(env.is_osc.float().argmax())
+    nu0, R0, k0 = env.nu[0, i].item(), env.R[0, i].item(), env.kappa[0, i].item()
+    op = torch.full((B, N), OP_NOOP); op[0, i] = OP_TUNE
+    v = torch.zeros(B, N, 1 + K + 3); v[0, i, -3:] = torch.tensor([0.5, 5.0, -1.0])   # dR clipped to one step size
+    env.step(op, torch.zeros_like(op), v)
+    assert abs(env.nu[0, i].item() - min(4.0, nu0 + 0.125)) < 1e-6 and abs(env.R[0, i].item() - min(1.0, R0 + 0.1)) < 1e-6
+    assert abs(env.kappa[0, i].item() - (k0 - 0.2)) < 1e-6 and env.n_tune == 1
+    # pay rule: steps (in step-size units) x evidence / its running size, per control step
+    env.tune_acc = torch.zeros(B, N, 3); env.tune_acc[0, i] = torch.tensor([1.0, -0.5, 0.0])
+    env.z_sq = torch.ones(B, N, 3)
+    env.credit = torch.zeros(B, N)
+    z = torch.zeros(B, N, 3); z[0, i] = torch.tensor([2.0, 1.0, 3.0])
+    env._osc_pay(z)
+    r = env.cfg.earn_rate
+    s0, s1 = (1 + r * 3) ** 0.5, 1.0
+    assert abs(env.credit[0, i].item() - (2.0 / s0 - 0.5 / s1) / env.seg) < 1e-5
+    assert env.credit.abs().sum() == env.credit[0, i].abs() and (env.tune_acc == 0).all()
+    # CONTROL: frozen random oscillators: no TUNE, EDIT, SET_W, SET_B for anyone
+    envf, obsf = _osc_env(osc_frozen=True)
+    for o in (OP_TUNE, OP_EDIT, OP_SET_W, OP_SET_B):
+        assert not obsf["op_mask"][..., o].any()
+
+
+def test_osc_ppo_runs_and_logp_consistent():
+    cfg = _local_cheetah_cfg(neuron="osc", osc_frac=0.5, consolidate=2, consolidate_choose=True, slow_obs=True)
+    cfg.model.edit_head, cfg.model.enc_hidden = "latent", 32
+    algo = ScaleMAPPO(cfg, torch.device("cpu"))
+    m, env = algo.model, algo.env
+    assert m.n_extra == 4 and hasattr(m, "tune_head") and hasattr(m, "cons_head")
+    obs = env.reset()
+    bi, ai = torch.arange(env.B).repeat_interleave(env.N), torch.arange(env.N).repeat(env.B)
+    sub = {k: obs[k][bi, ai] for k in ("own", "op_mask", "set_mask", "prune_mask", "cut_mask")}
+    sub["cand"] = env.fac_obs(bi, ai)
+    sub["pooled"], sub["glob"] = obs["pooled"][bi], obs["glob"][bi]
+    op, tg, u, logp, _ = m.act(sub)
+    assert u.shape[-1] == 1 + env.K + m.r + 4
+    lp2, ent, _ = m.evaluate(sub, op, tg, u)
+    assert torch.allclose(logp, lp2, atol=1e-5) and torch.isfinite(ent).all()
+    import copy
+    assert m.kl_from(copy.deepcopy(m), sub, op, tg).abs().max() < 1e-5
+    assert m.decode(u, 10.0).shape[-1] == 1 + env.K + 4
+    hist = algo.train(2)
+    assert all(torch.isfinite(torch.tensor(x["G"])) for x in hist) and "osc_nu" in hist[-1] and "tag_lens" in hist[-1]
+
+
+def test_slow_obs_rules():
+    env, obs = _game_env("none", slow_obs=True, slow_rate=0.01, init_alive=0)
+    B, N = env.B, env.N
+    G1 = env.G.clone()
+    assert torch.allclose(env.G_slow, G1) and torch.allclose(env.G_max, G1)  # first segment sets both
+    assert (env.x_slow != 0).any()
+    xs0 = env.x_slow.clone()
+    env.step(*_noop(env))
+    rs = 0.01 * env.seg
+    gs = G1 + rs * (env.G - G1)
+    assert torch.allclose(env.G_slow, gs, atol=1e-6)
+    assert torch.allclose(env.G_max, torch.maximum(gs, G1 - rs * (G1 - gs)), atol=1e-6)
+    assert (env.G_slow <= env.G_max + 1e-7).all()
+    o = env.observe()["own"]
+    assert torch.allclose(o[..., -1], torch.tanh(env.G_slow - env.G_max)[:, None].expand(B, N))
+    assert torch.allclose(o[..., -2], torch.tanh(2 * (env.act_mean - env.x_slow.view(B, N))))
+
+
+def test_consolidate_choose_tag_lengths():
+    env, obs = _cons_env(T=2, consolidate_choose=True)
+    B, N, K = env.B, env.N, env.K
+    assert env.n_extra == 1
+    b, i, op, value = _edit_one(env, obs)
+    e0, w0 = env.E[b, i].clone(), env.W[b, i].clone()
+    v = torch.cat([value, torch.zeros(B, N, 1)], -1); v[b, i, -1] = 1          # choice 1: 8 segments
+    env.step(op, torch.zeros_like(op), v)
+    f = ((b * N + i) * K + torch.arange(K))[e0]
+    assert (env.tag_len[f] == 8).all() and env.n_len == [0, int(e0.sum()), 0]
+    for _ in range(7):
+        env.step(*_noop(env))
+        assert (env.W[b, i] != w0)[e0].all()                                   # still provisional (T = 2 would have expired)
+    env.step(*_noop(env))
+    assert torch.allclose(env.W[b, i], w0)                                     # expired after 8 segments

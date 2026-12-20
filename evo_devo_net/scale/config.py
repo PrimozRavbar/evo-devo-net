@@ -185,6 +185,25 @@ class ScaleEnvConfig:
     # axon neighbours
     police_cost: float = 0.0     # colonies: cost of one POLICE action (charged over the next segment, leaves the system)
     divide_cost: float = 0.0     # colonies: cost of one DIVIDE action (same)
+    # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
+    # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per
+    # control step). Coupled HNs mix activity one hop per step (x += junction_g (mean partner x - x)), share noise (own
+    # noise = mean of own and direct partners' raw eps), and pool pay over direct partners. POLICE closes and blocks a
+    # channel a neighbour holds to the agent.
+    junction_g: float = 0.2
+    junction_cost: float = 0.0
+    junction_max: int = 4        # junction partners per agent (cap)
+    # oscillator HNs (neuron = "osc"; cheetah.py _osc_*): a fraction osc_frac of hidden places are phase oscillators
+    neuron: str = "tanh"
+    osc_frac: float = 0.0
+    osc_raw_trace: bool = False  # osc: axon post signal = raw phase noise eps (else eps * (-kappa sin th))
+    osc_frozen: bool = False     # CONTROL: frozen random oscillators: TUNE, EDIT, SET_W, SET_B masked for every agent
+    osc_a: float = 2.0           # osc: amplitude relaxation rate (1/s)
+    osc_r_noise: float = 0.05    # osc: amplitude noise scale (rho ~ N(0,1)); phase noise scale = hidden_noise
+    osc_dt: float = 0.05         # osc: integration step (s) = one control step
+    slow_obs: bool = False       # observe own output - its slow mean, and tonic dopamine (slow G - its decayed max)
+    slow_rate: float = 1e-3      # slow_obs: EMA rate per control step
+    consolidate_choose: bool = False  # consolidate: the agent picks the tag length from {2, 8, 32} segments with each edit
 
 
 @dataclass

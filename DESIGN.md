@@ -891,3 +891,12 @@ Cost/fwd (ops): hebb 0.25, policy 0.45, ppo 0.29 (wall ppo 0.02). Backprop ~2x.
   var of e)/seg, e = sum dop x own eps trace; --explorer-cost x a^2; explorers: no EDIT/SET_B, SET_W new axons only) and
   --game colonies (colony ids, op DIVIDE keeps the id, own credit pooled over same-colony axon neighbours one hop, op POLICE
   cuts a foreign incoming axon at --police-cost; no queen sign vector). Old configs bit-identical (checked).
+- Built (not yet audited), all flags default off, old configs bit-identical (5 seeded smokes, every non-timing log column):
+  --game junctions (op JUNCTION toggles the agent's own channel to one near hidden candidate that lists it too; ONE-SIDED:
+  i-j coupled if either holds a channel, holder pays --junction-cost per step, cap --junction-max partners; scores
+  [f_k, 1, open_k].q_j(h); coupled HNs mix x += g (mean partner x - x) one hop per step, noise = mean of own and direct
+  partners' raw eps, credit pooled once per segment over direct partners; POLICE closes and blocks a neighbour's channel to me).
+  --neuron osc --osc-frac f (phase/amplitude oscillators, op TUNE: 3 Gaussian steps, pay = steps x own normalized evidence
+  z_nu, z_R, z_kappa; post for axon credit eps (-kappa sin th), --osc-raw-trace: eps); --osc-frozen is a CONTROL.
+  --slow-obs (own output - EMA, tonic dopamine slow G - decayed max). --consolidate-choose (tag length {2,8,32}, categorical
+  in the edit decision, logp included).

@@ -54,6 +54,19 @@ forward velocity - 0.1 * sum(torque^2)), stepped with raw MuJoCo, one body per e
   id; computed once per segment from the raw credits (not iterated, nothing chained). Op POLICE (target: an incoming
   axon from a sender of another colony): cuts it (and blocks that sender's slot, as CUT), at police_cost. DIVIDE costs
   divide_cost. Simplification: no queen-chosen shared perturbation (too entangled with the latent edit).
+* **Game "junctions"** (gap-junction ensembles; see _junc_*). Op JUNCTION (target: a near, live hidden candidate that also
+  lists the agent) toggles the agent's own channel to it. One-sided: i and j are coupled if either holds a channel (counted
+  once); the holder pays junction_cost per control step; at most junction_max partners each. Coupled HNs (fixed rules): output
+  x_i += junction_g (mean of direct partners' x - x_i) each step (one hop, forward only); own noise = mean of own and direct
+  partners' raw eps; own credit -> mean of own and direct partners' credits, once per segment from the raw credits. Op POLICE
+  (target: a neighbour holding a channel to me) closes and blocks that channel, at police_cost.
+* **Oscillator HNs** (neuron = "osc", osc_frac of hidden places; see _osc_*). th += dt (2 pi nu - kappa u sin th) + s_th eps,
+  r += dt a (R - r) + s_r rho, x = r cos th (u: own drive). Op TUNE: Gaussian steps (dnu, dR, dkappa) x step sizes. Pay: own
+  steps x fresh evidence z_nu = sum dop q_th, z_R = sum dop q_r, z_kappa = sum dop q_th (-u sin th) (q: own noise traces),
+  each scaled by its running size. Post for axon credit: s_th eps (-kappa sin th) (osc_raw_trace: s_th eps).
+  osc_frozen is a CONTROL (no TUNE / EDIT / SET_W / SET_B).
+* **slow_obs**: own output minus its slow mean; tonic dopamine = slow G minus its decayed running max. O(N).
+* **consolidate_choose**: with each tagging edit the agent picks the tag length from {2, 8, 32} segments (MAPPO categorical).
 """
 from __future__ import annotations
 
@@ -65,8 +78,9 @@ import numpy as np
 import torch
 
 from .config import ScaleEnvConfig
-from .env import (OP_APOPTOSE, OP_CAPTURE, OP_DIVIDE, OP_EDIT, OP_NOOP, OP_POLICE, OP_SET_B, OP_SET_ROLE, OP_SET_W,
-                  OP_TWIN, N_OPS, N_OPS_CONS, N_OPS_GAMES, N_OPS_TWINS, ROLE_HID, ROLE_IN, ROLE_OUT, GLOB_DIM, ScaleEnv)
+from .env import (OP_APOPTOSE, OP_CAPTURE, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_NOOP, OP_POLICE, OP_SET_B, OP_SET_ROLE,
+                  OP_SET_W, OP_TUNE, OP_TWIN, N_OPS, N_OPS_CONS, N_OPS_EXT, N_OPS_GAMES, N_OPS_TWINS, ROLE_HID, ROLE_IN,
+                  ROLE_OUT, GLOB_DIM, ScaleEnv)
 
 FRAME_SKIP = 5
 CTRL_COST = 0.1
@@ -124,7 +138,7 @@ class CheetahEnv(ScaleEnv):
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 3   # + what the axon earned (all, dopamine), target alive
-        if cfg.game not in ("none", "twins", "castes", "colonies"):
+        if cfg.game not in ("none", "twins", "castes", "colonies", "junctions"):
             raise ValueError(f"cheetah: unknown game {cfg.game}")
         self.castes, self.colonies = cfg.game == "castes", cfg.game == "colonies"
         self.games2 = self.castes or self.colonies                         # ops SET_ROLE, DIVIDE, POLICE (11..13)
@@ -144,6 +158,34 @@ class CheetahEnv(ScaleEnv):
             self.n_ops = N_OPS_GAMES                                       # ops 8..10 masked unless twins / consolidate
             self.own_dim += 4 if self.castes else 3                        # castes: role, amplitude, stimulus, explorer nbrs
         self.extra_agent_keys = ("police_mask",) if self.colonies else ()  # colonies: founder, colony nbrs, foreign inputs
+        # game "junctions", oscillator HNs, slow observations, agent-chosen tag length (all off by default)
+        self.junc = cfg.game == "junctions"
+        if cfg.neuron not in ("tanh", "osc"):
+            raise ValueError(f"cheetah: unknown neuron {cfg.neuron}")
+        self.osc = cfg.neuron == "osc" and cfg.osc_frac > 0
+        if self.osc and (cfg.local_post != "noise" or cfg.eff_noise or self.castes):
+            raise ValueError("neuron osc: needs local_post noise (post = phase noise), no eff_noise, no castes")
+        if cfg.consolidate_choose and not self.cons:
+            raise ValueError("consolidate_choose: needs consolidate > 0")
+        self.cons_lens = (2, 8, 32) if cfg.consolidate_choose else ()
+        self.n_extra = (3 if self.osc else 0) + (1 if self.cons_lens else 0)   # TUNE steps, tag choice (after the latent u)
+        if self.junc or self.osc:
+            self.n_ops = N_OPS_EXT                                         # ops JUNCTION (14), TUNE (15)
+            if self.junc:
+                self.own_dim += 2                                          # junction degree, pay change from pooling
+                self.extra_agent_keys = ("police_mask", "junc_mask", "junc_open")
+            if self.osc:
+                self.own_dim += 7                                          # is osc, nu, R, kappa, sin th, cos th, tune pay EMA
+        if cfg.slow_obs:
+            self.own_dim += 2                                              # own output - slow mean, tonic dopamine
+        if self.osc:                                                       # which places are oscillators (fixed, hidden only)
+            g = torch.Generator(device=device); g.manual_seed(seed + 11)
+            r_ = torch.rand(self.N, generator=g, device=device)
+            self.is_osc = (role == ROLE_HID) & (r_ < cfg.osc_frac)
+            self.osc_c = torch.tensor([0.25, 0.1, 0.2], device=device)     # TUNE step sizes: dnu (Hz), dR, dkappa
+        near = torch.zeros(self.K, dtype=torch.bool, device=device)
+        near[1:cfg.k_near] = True
+        self.near_slots = near                                             # junction candidates: near slots (physical contact)
         self._life_on = cfg.upkeep > 0 or self.twins or cfg.init_alive > 0   # alive / dormant places in use
         # latent edit factors in the candidate vector: [z_obs (tanh), own w / (value_scale w_max), target act mean, corr]
         self.fac_idx = [self.cand_dim - 3, 10, 16, 18]
@@ -295,18 +337,60 @@ class CheetahEnv(ScaleEnv):
             self.pay_since = torch.zeros(B * N, device=dev)                # own pay summed since the last tagging
             self.pay_n = torch.zeros(B * N, device=dev)
             self.n_captures = self.n_reverts = self.n_tags = 0
+            if self.cons_lens:                                             # per tagged axon: its chosen tag length
+                self.tag_len = torch.full((B * N * self.K,), cfg.consolidate, dtype=torch.long, device=dev)
+                self.n_len = [0] * len(self.cons_lens)                     # tags made with each length
+        if self.junc:                                                      # no channels at the start
+            self.jopen = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
+            self.jblock = torch.zeros(B, N, self.K, dtype=torch.bool, device=dev)
+            self.j_gain = torch.zeros(B, N, device=dev)                    # pooled minus raw credit (observed)
+            self.game_cost = torch.zeros(B, N, device=dev)
+            self.n_police = self.n_jopen = self.n_jclose = 0
+            self._junc_edges()
+        if self.osc:                                                       # random oscillators (also the frozen CONTROL)
+            g = self.gen
+            self.nu = 0.5 + 3.5 * torch.rand(B, N, generator=g, device=dev)
+            self.R = torch.full((B, N), 0.5, device=dev)
+            self.kappa = torch.ones(B, N, device=dev)
+            self.th = 2 * np.pi * torch.rand(B, N, generator=g, device=dev)
+            self.r = self.R.clone()
+            self.q_th = torch.zeros(B * N, device=dev)                     # own phase-noise / amplitude-noise traces
+            self.q_r = torch.zeros(B * N, device=dev)
+            self.z_sq = torch.full((B, N, 3), 1e-8, device=dev)            # running size of own evidence (z_nu, z_R, z_kappa)
+            self.tune_acc = torch.zeros(B, N, 3, device=dev)               # own TUNE steps (in units of the step size) to score
+            self.tune_ema = torch.zeros(B, N, device=dev)                  # own TUNE pay, slow average (observed)
+        if cfg.slow_obs:
+            self.x_slow = torch.zeros(B * N, device=dev)                   # own output, slow mean
+            self.G_slow = None                                             # per env: slow G and its decayed running max
+            self.G_max = None
 
     # ------------------------------------------------------------------ tagging and capture (consolidate > 0)
-    def _cons_tag(self, f, start=None, snap=True):
+    def _cons_tag(self, f, start=None, snap=True, length=None):
         """Tag the axons at flat indices f (start: their tag segments, default now); snapshot the owners' pay
-        (snap: the owners chose the edit)."""
+        (snap: the owners chose the edit). consolidate_choose: length (per f) the tag lengths, default each owner's
+        choice with this decision (cons_lens[choice])."""
         if f.numel() == 0:
             return
+        if self.cons_lens:
+            if length is None:
+                ch = getattr(self, "_cons_choice", None)
+                lens = torch.as_tensor(self.cons_lens, device=self.device)
+                length = lens[ch.reshape(-1)[f // self.K]] if ch is not None else torch.full_like(f, self.cfg.consolidate)
+            for i, L in enumerate(self.cons_lens):
+                self.n_len[i] += int((length == L).sum())
         if start is None:
-            f = f.unique()
+            if self.cons_lens:
+                f, inv = f.unique(return_inverse=True)
+                length = torch.empty_like(f).scatter_(0, inv, length)
+            else:
+                f = f.unique()
         else:
             f, inv = f.unique(return_inverse=True)
             start = torch.empty_like(f).scatter_(0, inv, start)
+            if self.cons_lens:
+                length = torch.empty_like(f).scatter_(0, inv, length)
+        if self.cons_lens:
+            self.tag_len[f] = length
         self.tag_start[f] = self.cons_clock if start is None else start
         new = f[~self.tag_in[f]]
         self.tag_in[new] = True
@@ -364,7 +448,7 @@ class CheetahEnv(ScaleEnv):
             n_ch = 0
         # 5) expiry: uncaptured tags T segments old revert W to w_c
         lst = self.tag_list
-        ex = (self.cons_clock - self.tag_start[lst]) >= T
+        ex = (self.cons_clock - self.tag_start[lst]) >= (self.tag_len[lst] if self.cons_lens else T)
         fe = lst[ex]
         Wf[fe] = Wcf[fe]
         self.tag_start[fe], self.tag_in[fe] = -1, False
@@ -388,11 +472,13 @@ class CheetahEnv(ScaleEnv):
         own = lst // K
         n = torch.zeros(B * N, device=dev).index_add(0, own, torch.ones(own.shape[0], device=dev))
         age = (self.cons_clock - self.tag_start[lst]).float()
+        if self.cons_lens:                                                 # chosen lengths: age as a fraction of own length
+            age = age / self.tag_len[lst].float()
         old = torch.zeros(B * N, device=dev).scatter_reduce(0, own, age, "amax", include_self=True)
         frac = n.view(B, N) / self.E.sum(-1).clamp(min=1)
         gs = self.cfg.grad_scale
         dpay = torch.where(n > 0, self.pay_since / self.pay_n.clamp(min=1) - self.pay_snap, 0.0).view(B, N)
-        return torch.stack([frac.clamp(max=1), (old.view(B, N) / self.cfg.consolidate).clamp(max=1),
+        return torch.stack([frac.clamp(max=1), (old.view(B, N) / (1 if self.cons_lens else self.cfg.consolidate)).clamp(max=1),
                             torch.tanh(gs * N / 16 * dpay)], -1)
 
     def _evaluate(self, final: bool = False, rewards: bool = True):
@@ -429,6 +515,29 @@ class CheetahEnv(ScaleEnv):
             in_pair, tw_k = self.tw_sib >= 0, cfg.twin_period
             if tm is not None:
                 ops["twins"] += self.seg * 8 * BN                          # turn (div, mod, compare), gate x and noise, sums
+        junc_on = self.junc and getattr(self, "jopen", None) is not None
+        if junc_on:                                                        # junctions fixed within a segment
+            te0 = clk()
+            self._junc_edges()
+            junc_on = self._jn > 0
+            if tm is not None:
+                J = self._jn
+                ops["ext"] += B * N * cfg.k_near + (self.seg * (8 * J + 8 * BN) if junc_on else 0)   # scan; share, mix
+                tm["ext"] += clk() - te0
+        osc_on = self.osc and getattr(self, "nu", None) is not None
+        if osc_on:
+            oscm = self.is_osc[None].expand(B, N)
+            oscf = oscm.reshape(-1).float()
+            z_osc = torch.zeros(B * N, 3, device=self.device)              # this segment's evidence z_nu, z_R, z_kappa
+            if cfg.local_trace_reset:
+                self.q_th, self.q_r = torch.zeros_like(self.q_th), torch.zeros_like(self.q_r)
+            if tm is not None:
+                n_o = B * int(self.is_osc.sum())
+                ops["fwd"] += self.seg * 20 * n_o                          # phase / amplitude update, sin, cos, r cos th
+                ops["ext"] += self.seg * 14 * n_o + 30 * n_o               # traces, evidence; pay once per segment
+        slow_on = cfg.slow_obs and getattr(self, "x_slow", None) is not None
+        if slow_on and tm is not None:
+            ops["ext"] += self.seg * 3 * BN
         if self.castes:                                                    # explorers (roles fixed within a segment)
             tg0 = clk()
             ex = self.explorer & self.alive
@@ -451,10 +560,27 @@ class CheetahEnv(ScaleEnv):
             drive = pre.reshape(B, N).clone()
             if tm is not None:
                 t1 = clk(); tm["fwd"] += t1 - t0
-            noise = torch.randn(B, N, generator=self.gen, device=self.device) * self.noise_scale
+            eps0 = torch.randn(B, N, generator=self.gen, device=self.device)
+            if junc_on:                                                    # shared noise: mean of own and partners' raw eps
+                eps0 = self._junc_mix(eps0)
+            noise = eps0 * self.noise_scale
             clean = torch.tanh(drive)
+            u_in = drive
             drive = drive + noise                                          # noisy neurons: motors make the body explore
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
+            if osc_on:                                                     # oscillators: x = r cos th (own phase noise)
+                te0 = clk()
+                x, post_osc = self._osc_forward(u_in, noise, x, oscm)
+                if tm is not None:
+                    tm["ext"] += clk() - te0
+            if junc_on:                                                    # gap junctions: one hop of activity per step
+                te0 = clk()
+                xf_ = x.reshape(-1)
+                ms = torch.zeros_like(xf_).index_add_(0, self._jA, xf_[self._jB]).index_add_(0, self._jB, xf_[self._jA])
+                dg = self._jdeg
+                x = torch.where(dg > 0, xf_ + cfg.junction_g * (ms / dg.clamp(min=1) - xf_), xf_).view(B, N)
+                if tm is not None:
+                    tm["ext"] += clk() - te0
             if cfg.motor_noise_out:                                        # muscle noise: on the torque, not the drive, so a
                 xm = (clean + noise)[:, self.out_slice].clamp(-1, 1)       # pinned motor's noise still moves it (inward)
                 x = torch.cat([x[:, :S], xm, x[:, S + self.M:]], -1)
@@ -516,11 +642,20 @@ class CheetahEnv(ScaleEnv):
                     tm["games"] += clk() - tg0
             elif noise_post:                                     # post = the neuron's own injected noise
                 post = noise.reshape(-1)                                   # (it knows it: local); no running mean needed
+                if osc_on:                                                 # oscillators: phase noise x d(th)/du (or raw)
+                    post = torch.where(oscm.reshape(-1), post_osc, post)
             else:
                 dev_post = xf - self.x_mean
                 self.x_mean = self.x_mean + cfg.mean_rate * dev_post
                 post = dev_post
             ld = cfg.local_trace_decay or cfg.trace_decay
+            if osc_on:                                                     # oscillators' own evidence for TUNE
+                te0 = clk()
+                z_osc = z_osc + self._osc_evidence(dop, ld, oscf)
+                if tm is not None:
+                    tm["ext"] += clk() - te0
+            if slow_on:
+                self.x_slow = self.x_slow + cfg.slow_rate * (xf - self.x_slow)
             self.lq = ld * self.lq + post                              # own post signal trace, O(N)
             self.lp = ld * self.lp + xf                   # own output (pre side of own axons), O(N)
             dflat = dop[:, None].expand(B, N).reshape(-1)
@@ -540,6 +675,22 @@ class CheetahEnv(ScaleEnv):
         if tm is not None:
             tm["credit"] += clk() - t4
             self.op_count["credit"] += 12 * A + 10 * BN                    # per existing axon: normalize, score, observe
+        if osc_on:
+            te0 = clk()
+            self._osc_pay(z_osc.view(B, N, 3))
+            if tm is not None:
+                tm["ext"] += clk() - te0
+        if junc_on:                                                        # pay pooled over direct partners (once, raw credits)
+            te0 = clk()
+            raw = self.credit
+            self.credit = self._junc_mix(raw)
+            self.credit_dop = self.credit
+            self.j_gain = self.credit - raw
+            if tm is not None:
+                tm["ext"] += clk() - te0
+                self.op_count["ext"] += 4 * self._jn + 4 * BN
+        elif self.junc and getattr(self, "j_gain", None) is not None:
+            self.j_gain = torch.zeros_like(self.j_gain)
         if self.castes:
             tg0 = clk()
             self.stim = (stim / self.seg).view(B, N)
@@ -591,7 +742,19 @@ class CheetahEnv(ScaleEnv):
         if self.colonies:                                                  # POLICE / DIVIDE costs, spread over the segment
             self.cost = self.cost + self.game_cost / self.seg
             self.game_cost = torch.zeros_like(self.game_cost)
+        if self.junc and getattr(self, "jopen", None) is not None:          # channel upkeep (holder pays), POLICE costs
+            bidx = torch.arange(B, device=self.device)[:, None, None]
+            held = self.jopen & self.alive[..., None] & self.alive[bidx, self.nbr]
+            self.cost = self.cost + cfg.junction_cost * held.sum(-1) + self.game_cost / self.seg
+            self.game_cost = torch.zeros_like(self.game_cost)
         self.G = self.score - self.cost.sum(-1)
+        if slow_on:                                                        # tonic dopamine: slow G minus its decayed max
+            rs = min(1.0, cfg.slow_rate * self.seg)
+            if self.G_slow is None:
+                self.G_slow, self.G_max = self.G.clone(), self.G.clone()
+            else:
+                self.G_slow = self.G_slow + rs * (self.G - self.G_slow)
+                self.G_max = torch.maximum(self.G_slow, self.G_max - rs * (self.G_max - self.G_slow))
         self.phi_G = self.phi_G + self.G                                   # flows: the base step's differences
         self.phi_own = self.phi_own + self.credit - self.cost
         if (cfg.upkeep > 0 or self.twins) and rewards:                    # savings (twins: they go to the sibling on apoptosis)
@@ -599,6 +762,8 @@ class CheetahEnv(ScaleEnv):
             self.bank = torch.where(self.alive & self.hidden, self.bank + self.seg * (inc - self.cost), 0.0)
             if cfg.upkeep > 0:
                 self._life()
+                if self.junc:
+                    self._junc_edges()                                     # deaths / births change the junctions
                 if self.twins:
                     self._twin_dissolve(self._twin_broken())               # a twin died broke: its pair ends, unpaid
         if self.ep_n == 0:
@@ -695,6 +860,10 @@ class CheetahEnv(ScaleEnv):
         if self.castes and getattr(self, "explorer", None) is not None:
             self.explorer = self.explorer & ~dead
             self.amp = torch.where(dead, 0.0, self.amp)
+        if self.junc and getattr(self, "jopen", None) is not None:          # channels of and to the dead go
+            self.jopen = self.jopen & self.alive[..., None] & self.alive[bidx, self.nbr]
+        if self.osc and getattr(self, "tune_acc", None) is not None:
+            self.tune_acc = torch.where(dead[..., None], 0.0, self.tune_acc)
 
     def _life(self):
         """Death when broke; division when rich. A rich agent divides into a dormant place next to it:
@@ -758,6 +927,17 @@ class CheetahEnv(ScaleEnv):
         if self.castes:                                                    # a newborn is a consolidator
             self.explorer[b, c] = False
             self.amp[b, c] = 0.0
+        if self.junc and getattr(self, "jopen", None) is not None:          # a newborn holds no channels
+            self.jopen[b, c] = False
+            self.jblock[b, c] = False
+        if self.osc and getattr(self, "nu", None) is not None:              # an oscillator place starts a fresh random oscillator
+            n = len(c)
+            self.nu[b, c] = 0.5 + 3.5 * torch.rand(n, generator=self.gen, device=dev)
+            self.R[b, c], self.kappa[b, c], self.r[b, c] = 0.5, 1.0, 0.5
+            self.th[b, c] = 2 * np.pi * torch.rand(n, generator=self.gen, device=dev)
+            self.q_th.view(B, N)[b, c] = 0.0
+            self.q_r.view(B, N)[b, c] = 0.0
+            self.tune_acc[b, c] = 0.0
 
     def _free_near(self):
         """(B,N,K): candidate k of agent i is a dormant hidden place among its neighbours (slot 0 is self)."""
@@ -914,11 +1094,16 @@ class CheetahEnv(ScaleEnv):
                 self.Wc.view(-1)[fi] = self.Wc.view(-1)[ax]
                 tg = self.tag_start[ax] >= 0
                 self.tag_start[fi] = -1
-                self._cons_tag(fi[tg], self.tag_start[ax[tg]], snap=False)
+                self._cons_tag(fi[tg], self.tag_start[ax[tg]], snap=False,
+                               length=self.tag_len[ax[tg]] if self.cons_lens else None)
             bk = torch.arange(K, device=dev)
             fp = ((b * N + p)[:, None] * K + bk)[Ep]
             fcd = ((b * N + c)[:, None] * K + bk)[self.E[b, c]]
-            self._cons_tag(torch.cat([fp, fcd]))
+            ln = None
+            if self.cons_lens and getattr(self, "_cons_choice", None) is not None:   # both twins: the parent's choice
+                lens = torch.as_tensor(self.cons_lens, device=dev)[self._cons_choice[b, p]]
+                ln = torch.cat([lens[:, None].expand(-1, K)[Ep], lens[:, None].expand(-1, K)[self.E[b, c]]])
+            self._cons_tag(torch.cat([fp, fcd]), length=ln)
         self.twin_births += len(c)
         if cfg.timing:
             self.tm["apply"] += time.perf_counter() - t0
@@ -1051,7 +1236,200 @@ class CheetahEnv(ScaleEnv):
             n_col = (size > 0).sum(1).float()
             return {"colonies": n_col.mean().item(), "col_size": (live.sum(1) / n_col.clamp(min=1)).mean().item(),
                     "col_max": size.amax(1).float().mean().item(), "police": self.n_police, "divides": self.n_divide}
-        return {}
+        out = {}
+        if self.junc and getattr(self, "jopen", None) is not None:
+            h = (self.alive & self.hidden).reshape(-1)
+            d = self._jdeg[h]
+            out.update({"j_deg": d.mean().item() if d.numel() else 0.0, "j_frac": (d > 0).float().mean().item() if d.numel() else 0.0,
+                        "j_n": self._jn / self.B, "police": self.n_police, "j_open": self.n_jopen, "j_close": self.n_jclose})
+        if self.osc and getattr(self, "nu", None) is not None:
+            o = self.is_osc[None].expand(self.B, -1) & self.alive
+            out.update({"osc_n": o.sum().item() / self.B, "osc_nu": self.nu[o].mean().item() if o.any() else 0.0,
+                        "osc_R": self.R[o].mean().item() if o.any() else 0.0,
+                        "osc_kappa": self.kappa[o].mean().item() if o.any() else 0.0, "tunes": getattr(self, "n_tune", 0)})
+        if self.cfg.slow_obs and getattr(self, "G_slow", None) is not None:
+            out["tonic"] = (self.G_slow - self.G_max).mean().item()
+        if self.cons_lens and getattr(self, "n_len", None) is not None:
+            out["tag_lens"] = "/".join(str(n) for n in self.n_len)
+        return out
+
+
+    # ------------------------------------------------------------------ game "junctions"
+    def _junc_edges(self):
+        """Undirected junction list from the channels: i-j is coupled if either holds a channel to the other (both alive),
+        counted once. O(B N K) bool scan + O(junctions); once per segment and after decisions / births / deaths."""
+        B, N, dev = self.B, self.N, self.device
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        Jf = (self.jopen & self.alive[..., None] & self.alive[bidx, self.nbr]).reshape(-1)
+        rev = Jf[self.in_flat] & self.in_valid.reshape(-1)                 # the other side holds one back
+        f = (Jf & ~(rev & (self.src > self.dst))).nonzero().squeeze(1)
+        self._jA, self._jB = self.src[f], self.dst[f]
+        one = torch.ones(f.numel(), device=dev)
+        self._jdeg = torch.zeros(B * N, device=dev).index_add_(0, self._jA, one).index_add_(0, self._jB, one)
+        self._jn = int(f.numel())
+
+    def _junc_mix(self, v):
+        """(B,N): mean of own value and the direct junction partners' values (one hop, nothing chained)."""
+        vf = v.reshape(-1)
+        tot = vf.clone().index_add_(0, self._jA, vf[self._jB]).index_add_(0, self._jB, vf[self._jA])
+        return (tot / (1 + self._jdeg)).view(v.shape)
+
+    def _junc_police_mask(self):
+        """(B,N,K): candidate k holds a channel to agent i (both alive): i may POLICE it."""
+        B, K = self.B, self.K
+        bidx = torch.arange(B, device=self.device)[:, None, None]
+        held = self.jopen.reshape(-1)[self.in_flat].view(B, self.N, K) & self.in_valid
+        return held & self.alive[..., None] & self.alive[bidx, self.nbr]
+
+    def _junc_mask(self):
+        """(B,N,K): JUNCTION may toggle the own channel to candidate k: a live hidden near candidate that lists the agent
+        too, not blocked; opening only while both have fewer than junction_max partners (closing always)."""
+        B, N, dev = self.B, self.N, self.device
+        bidx = torch.arange(B, device=dev)[:, None, None]
+        deg = self._jdeg.view(B, N)
+        ok = self.near_slots & self.hidden[self.nbr] & self.in_valid & ~self.is_self & ~self.jblock \
+            & self.alive[bidx, self.nbr] & (self.alive & self.hidden)[..., None]
+        room = (deg < self.cfg.junction_max)[..., None] & (deg[bidx, self.nbr] < self.cfg.junction_max)
+        return ok & (self.jopen | room)
+
+    def _junc_ops(self, op, target):
+        """POLICE (close a neighbour's channel to me and block it, police_cost) then JUNCTION (toggle my own channel)."""
+        cfg, B, N, K = self.cfg, self.B, self.N, self.K
+        tk = target[..., None]
+        po = (op == OP_POLICE) & self._junc_police_mask().gather(-1, tk).squeeze(-1)
+        if po.any():
+            idx = self.in_flat.view(B, N, K).gather(-1, tk).squeeze(-1)[po]
+            jo = self.jopen.reshape(-1).clone(); jo[idx] = False
+            jb = self.jblock.reshape(-1).clone(); jb[idx] = True
+            self.jopen, self.jblock = jo.view(B, N, K), jb.view(B, N, K)
+            self.game_cost = self.game_cost + cfg.police_cost * po
+            self.n_police += int(po.sum())
+            self._junc_edges()
+        jt = (op == OP_JUNCTION) & self._junc_mask().gather(-1, tk).squeeze(-1)
+        if jt.any():
+            cur = self.jopen.gather(-1, tk).squeeze(-1)
+            jo = self.jopen.clone()
+            jo.scatter_(-1, tk, (cur & ~jt)[..., None])                    # closings first
+            self.jopen = jo
+            self._junc_edges()
+            # openings: in random order, each accepted while both ends have room (an already coupled pair always)
+            ob, oi = (jt & ~cur).nonzero(as_tuple=True)
+            if ob.numel():
+                ok_ = self._junc_admit(ob, oi, target[ob, oi])
+                ob, oi = ob[ok_], oi[ok_]
+                jo = self.jopen.clone()
+                jo[ob, oi, target[ob, oi]] = True
+                self.jopen = jo
+                self._junc_edges()
+            self.n_jopen += int(ob.numel())
+            self.n_jclose += int((jt & cur).sum())
+
+    def _junc_admit(self, ob, oi, ok):
+        """Which simultaneous openings (env ob, agent oi, slot ok) fit under junction_max: in a random order, an opening is
+        admitted if, at both ends, the openings before it plus the current degree stay below the cap (conservative)."""
+        N, dev = self.N, self.device
+        a = ob * N + oi
+        b = ob * N + self.nbr[ob, oi, ok]
+        Jf = (self.jopen & self.alive[..., None]).reshape(-1)
+        fl = (a * self.K + ok)
+        coupled = Jf[self.in_flat[fl]] & self.in_valid.reshape(-1)[fl]    # the other side already holds a channel to me
+        n = a.numel()
+        order = torch.randperm(n, generator=self.gen, device=dev)
+        pos = torch.empty_like(order); pos[order] = torch.arange(n, device=dev)
+        ends = torch.cat([a, b]); p2 = torch.cat([pos, pos]); new = torch.cat([~coupled, ~coupled])
+        key = ends * (n + 1) + p2                                          # rank of each opening among new ones at that end
+        srt = key.argsort()
+        e_s, new_s = ends[srt], new[srt].long()
+        cum = torch.cumsum(new_s, 0) - new_s
+        first = torch.full((self.B * N,), cum.numel(), device=dev, dtype=torch.long).scatter_reduce(0, e_s, cum, "amin")
+        rank = torch.empty_like(cum); rank[srt] = cum - first[e_s]
+        room = self.cfg.junction_max - self._jdeg[ends].long()
+        fit = (rank < room) | ~new
+        return coupled | (fit[:n] & fit[n:])
+
+    # ------------------------------------------------------------------ oscillator HNs (neuron = "osc")
+    def _osc_forward(self, u, noise, x, oscm):
+        """One control step of the oscillators: th += dt (2 pi nu - kappa u sin th) + s_th eps; r += dt a (R - r) + s_r rho;
+        x = r cos th. Returns x (osc places replaced) and their post signal for axon credit: s_th eps (-kappa sin th)
+        (osc_raw_trace: s_th eps). Stashes eps, rho, -u sin th for the evidence."""
+        cfg = self.cfg
+        dt, sn = cfg.osc_dt, torch.sin(self.th)
+        rho = torch.randn(self.B, self.N, generator=self.gen, device=self.device) * cfg.osc_r_noise
+        th = self.th + dt * (2 * np.pi * self.nu - self.kappa * u * sn) + noise
+        r = (self.r + dt * cfg.osc_a * (self.R - self.r) + rho).clamp(min=0.0)
+        self.th = torch.where(oscm, torch.remainder(th, 2 * np.pi), self.th)
+        self.r = torch.where(oscm, r, self.r)
+        x = torch.where(oscm, self.r * torch.cos(self.th), x)
+        post = noise if cfg.osc_raw_trace else noise * (-self.kappa * sn)
+        self._osc_tmp = (noise.reshape(-1), rho.reshape(-1), (-u * sn).reshape(-1))
+        return x, post.reshape(-1)
+
+    def _osc_evidence(self, dop, ld, oscf):
+        """Own traces q_th = l q_th + eps, q_r = l q_r + rho; evidence this step (B*N, 3):
+        dop q_th, dop q_r, dop q_th (-u sin th). Oscillators only."""
+        eps, rho, dk = self._osc_tmp
+        self.q_th = (ld * self.q_th + eps) * oscf
+        self.q_r = (ld * self.q_r + rho) * oscf
+        d = dop[:, None].expand(self.B, self.N).reshape(-1)
+        return torch.stack([d * self.q_th, d * self.q_r, d * self.q_th * dk], -1)
+
+    def _osc_pay(self, z):
+        """TUNE pay (fixed game rule, once per segment): own TUNE steps since the last segment (in step-size units) times
+        this segment's fresh evidence, each scaled by its own running size; added to own credit (per control step)."""
+        cfg = self.cfg
+        self.z_sq = self.z_sq + cfg.earn_rate * (z.pow(2) - self.z_sq)
+        zn = z / (self.z_sq.sqrt() + 1e-12)
+        pay = (self.tune_acc * zn).sum(-1) * self.is_osc[None] / self.seg
+        self.tune_acc = torch.zeros_like(self.tune_acc)
+        self.tune_ema = self.tune_ema + cfg.earn_rate * (pay - self.tune_ema)
+        self.osc_pay = pay
+        self.credit = self.credit + pay
+        self.credit_dop = self.credit
+
+    def _tune_mask(self):
+        if not self.osc or self.cfg.osc_frozen:
+            return torch.zeros(self.B, self.N, dtype=torch.bool, device=self.device)
+        m = self.is_osc[None].expand(self.B, -1)
+        return m & self.alive if getattr(self, "alive", None) is not None else m
+
+    def _tune_ops(self, op, d):
+        """TUNE: own (nu, R, kappa) += step sizes x clip(d, -1, 1), clipped to [0.5, 4] Hz, [0, 1], [0, 2]."""
+        m = (op == OP_TUNE) & self._tune_mask()
+        if not m.any() or getattr(self, "nu", None) is None:
+            return
+        st = self.osc_c * d.clamp(-1, 1) * m[..., None]
+        old = torch.stack([self.nu, self.R, self.kappa], -1)
+        new = torch.stack([(self.nu + st[..., 0]).clamp(0.5, 4.0), (self.R + st[..., 1]).clamp(0.0, 1.0),
+                           (self.kappa + st[..., 2]).clamp(0.0, 2.0)], -1)
+        self.nu, self.R, self.kappa = new.unbind(-1)
+        self.tune_acc = self.tune_acc + (new - old) / self.osc_c           # the steps actually taken
+        self.n_tune = getattr(self, "n_tune", 0) + int(m.sum())
+
+    def _ext_obs(self):
+        """Own observations of the new rules: junctions (degree / max, tanh(pooled - raw credit)); osc (is osc, nu, R,
+        kappa, sin th, cos th, tune pay EMA); slow_obs (tanh(2 (activity mean - slow mean)), tanh(slow G - decayed max))."""
+        cfg, B, N, dev = self.cfg, self.B, self.N, self.device
+        gs = cfg.grad_scale
+        out = []
+        if self.junc:
+            if getattr(self, "jopen", None) is None:
+                out.append(torch.zeros(B, N, 2, device=dev))
+            else:
+                out.append(torch.stack([self._jdeg.view(B, N) / cfg.junction_max, torch.tanh(gs * N / 16 * self.j_gain)], -1))
+        if self.osc:
+            if getattr(self, "nu", None) is None:
+                out.append(torch.zeros(B, N, 7, device=dev))
+            else:
+                o = self.is_osc[None].float().expand(B, N)
+                out.append(torch.stack([o, o * (self.nu - 0.5) / 3.5, o * self.R, o * self.kappa / 2, o * torch.sin(self.th),
+                                        o * torch.cos(self.th), torch.tanh(gs * N / 16 * self.tune_ema)], -1))
+        if cfg.slow_obs:
+            if getattr(self, "x_slow", None) is None or self.G_slow is None:
+                out.append(torch.zeros(B, N, 2, device=dev))
+            else:
+                dv = torch.tanh(2 * (self.act_mean - self.x_slow.view(B, N)))
+                out.append(torch.stack([dv, torch.tanh(self.G_slow - self.G_max)[:, None].expand(B, N)], -1))
+        return torch.cat(out, -1)
 
     def masks(self):
         op_mask, set_mask, prune_mask, cut_mask = super().masks()
@@ -1077,7 +1455,7 @@ class CheetahEnv(ScaleEnv):
             if self._life_on and getattr(self, "alive", None) is not None:
                 cap = cap & self.alive
             op_mask = torch.cat([op_mask, cap[..., None]], -1)
-        if self.games2:                                                    # SET_ROLE, DIVIDE, POLICE
+        if self.games2 or self.junc or self.osc:                           # SET_ROLE, DIVIDE, POLICE
             pad = OP_SET_ROLE - op_mask.shape[-1]
             if pad > 0:
                 op_mask = torch.cat([op_mask, torch.zeros_like(op_mask[..., :1]).expand(-1, -1, pad)], -1)
@@ -1085,7 +1463,17 @@ class CheetahEnv(ScaleEnv):
             role = self._role_mask() if self.castes else zero
             div = self._divide_mask() if self.colonies else zero
             pol = self._police_mask().any(-1) if self.colonies and getattr(self, "colony", None) is not None else zero
+            if self.junc and getattr(self, "jopen", None) is not None:      # junctions: POLICE closes a neighbour's channel
+                pol = self._junc_police_mask().any(-1)
             op_mask = torch.cat([op_mask, role[..., None], div[..., None], pol[..., None]], -1)
+            if self.junc or self.osc:                                      # JUNCTION, TUNE
+                jm = self._junc_mask().any(-1) if self.junc and getattr(self, "jopen", None) is not None else zero
+                op_mask = torch.cat([op_mask, jm[..., None], self._tune_mask()[..., None]], -1)
+            if self.osc and self.cfg.osc_frozen:                           # CONTROL: frozen network, no weight / bias edits
+                op_mask = op_mask.clone()
+                op_mask[..., OP_SET_W] = False
+                op_mask[..., OP_SET_B] = False
+                op_mask[..., OP_EDIT] = False
             if self.castes and getattr(self, "explorer", None) is not None:   # explorers do not tune weights or bias:
                 exr = self.explorer                                        # SET_W only makes new axons
                 set_mask = set_mask & ~(exr[..., None] & self.E)
@@ -1117,6 +1505,14 @@ class CheetahEnv(ScaleEnv):
             obs["own"] = torch.cat([obs["own"], self._cons_obs()], -1)
         if self.games2:
             obs["own"] = torch.cat([obs["own"], self._game_obs()], -1)
+        if self.junc or self.osc or self.cfg.slow_obs:
+            obs["own"] = torch.cat([obs["own"], self._ext_obs()], -1)
+        if self.junc:                                                      # POLICE targets, JUNCTION targets, own channels
+            if getattr(self, "jopen", None) is not None:
+                obs["police_mask"], obs["junc_mask"], obs["junc_open"] = self._junc_police_mask(), self._junc_mask(), self.jopen
+            else:
+                z = torch.zeros_like(obs["cut_mask"])
+                obs["police_mask"], obs["junc_mask"], obs["junc_open"] = z, z, z
         if self.colonies:
             obs["police_mask"] = self._police_mask() if getattr(self, "colony", None) is not None \
                 else torch.zeros_like(obs["cut_mask"])
@@ -1155,10 +1551,25 @@ class CheetahEnv(ScaleEnv):
         return [torch.tanh(e[bb, ii])[..., None], torch.tanh(ed[bb, ii])[..., None], self.alive[bb[:, None], j].float()[..., None]]
 
     def step(self, op, target, value):
+        ne = self.n_extra
+        if ne and value.dim() == 3 and value.shape[-1] == 1 + self.K + ne:   # extras after the latent edit
+            ext, value = value[..., -ne:], value[..., :-ne]
+            if self.osc:
+                self._tune_ops(op, ext[..., :3])
+            if self.cons_lens:
+                self._cons_choice = ext[..., -1].round().long().clamp(0, len(self.cons_lens) - 1)
+        elif self.cons_lens:
+            self._cons_choice = None
         if self.twins:
             self._twin_ops(op, value)
         if self.games2:
             self._game_ops(op, target, value)
+        if self.junc and getattr(self, "jopen", None) is not None:
+            te0 = time.perf_counter()
+            self._junc_ops(op, target)
+            if self.cfg.timing:
+                self.tm["ext"] += time.perf_counter() - te0
+                self.op_count["ext"] += 4 * self.B * self.N * self.K    # police / junction masks
         obs, rG, rown, done, info = super().step(op, target, value)
         n = max(self.ep_n, 1)
         ret = torch.stack(self.done_rets).mean(0) if self.done_rets else self.ep_ret * self.cfg.body_steps / max(self.body_ctr, 1)

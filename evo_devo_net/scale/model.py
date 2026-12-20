@@ -8,13 +8,15 @@ import torch.nn as nn
 from torch.distributions import Categorical, Normal, kl_divergence
 
 from .config import ScaleModelConfig
-from .env import N_OPS, N_OPS_GAMES, OP_CUT, OP_EDIT, OP_PLAST, OP_POLICE, OP_PRICE, OP_PRUNE, OP_SET_ROLE, OP_SET_W, OP_TWIN
+from .env import (N_OPS, N_OPS_GAMES, OP_CUT, OP_EDIT, OP_JUNCTION, OP_PLAST, OP_POLICE, OP_PRICE, OP_PRUNE, OP_SET_ROLE,
+                  OP_SET_W, OP_TUNE, OP_TWIN)
 
 NEG = -1e9
 
 
 class LocalActorCritic(nn.Module):
-    def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None, n_ops: int = N_OPS):
+    def __init__(self, own_dim: int, cand_dim: int, glob_dim: int, cfg: ScaleModelConfig, fac_idx=None, n_ops: int = N_OPS,
+                 junc: bool = False, n_tune: int = 0, cons_choices: int = 0):
         super().__init__()
         self.n_ops = n_ops                                                 # 10 with the twins game (TWIN, APOPTOSE)
         E, C = cfg.enc_hidden, cfg.cand_hidden
@@ -65,6 +67,24 @@ class LocalActorCritic(nn.Module):
             with torch.no_grad():
                 self.role_head.weight.zero_()
                 self.role_head.bias.zero_()
+        # extra heads (created last, only when used: older designs are unchanged). Latent head only.
+        if (junc or n_tune or cons_choices) and not self.latent:
+            raise ValueError("junctions / osc TUNE / consolidate-choose: need --edit-head latent")
+        self.junc, self.n_tune, self.cons_choices = junc, n_tune, cons_choices
+        self.n_extra = n_tune + (1 if cons_choices else 0)                 # u = [u0, a_1..a_K, z, tune (n_tune), tag choice]
+        if junc:                                                           # JUNCTION target scores [f_k, 1, open_k] . q_j
+            self.junc_head = nn.Linear(E, self.r + 1)
+            with torch.no_grad():
+                self.junc_head.weight.mul_(0.1)
+        if n_tune:                                                         # TUNE: Gaussian steps (dnu, dR, dkappa), mean tanh-bounded
+            self.tune_head = nn.Linear(E, n_tune)
+            self.tune_log_std = nn.Parameter(torch.full((n_tune,), cfg.latent_init_log_std))
+            with torch.no_grad():
+                self.tune_head.weight.zero_(); self.tune_head.bias.zero_()
+        if cons_choices:                                                   # tag length: a categorical with each tagging edit
+            self.cons_head = nn.Linear(E, cons_choices)
+            with torch.no_grad():
+                self.cons_head.weight.zero_(); self.cons_head.bias.zero_()
 
     def _actor(self, obs):
         h = self.trunk(obs["own"])                                         # (...,E)
@@ -88,8 +108,9 @@ class LocalActorCritic(nn.Module):
         return self.critic(torch.cat([h, ctx], -1))                        # (...,2)
 
     @staticmethod
-    def _target_dist(op, tl, obs):
-        """Target slot for set (own axon), prune (own axon) or cut (incoming axon from that candidate)."""
+    def _target_dist(op, tl, obs, jl=None):
+        """Target slot for set (own axon), prune (own axon) or cut (incoming axon from that candidate); JUNCTION (jl: its
+        own scores, junc_mask)."""
         is_p, is_c = (op == OP_PRUNE)[..., None], (op == OP_CUT)[..., None]
         cut_m = obs["cut_mask"]
         if "police_mask" in obs:                                           # game colonies: POLICE scores like CUT, own mask
@@ -99,6 +120,10 @@ class LocalActorCritic(nn.Module):
         logits = torch.where(is_p, tl[..., 1], torch.where(is_c, tl[..., 2], tl[..., 0]))
         mask = torch.where(is_p, obs["prune_mask"], torch.where(is_c, cut_m, torch.where(
             (op == OP_SET_W)[..., None], obs["set_mask"], torch.ones_like(obs["set_mask"]))))
+        if jl is not None:
+            is_j = (op == OP_JUNCTION)[..., None]
+            logits = torch.where(is_j, jl, logits)
+            mask = torch.where(is_j, obs["junc_mask"], mask)
         return Categorical(logits=logits.masked_fill(~mask, NEG))
 
     def _value_dist(self, op, target, w_mean, b_mean):
@@ -109,7 +134,7 @@ class LocalActorCritic(nn.Module):
 
     @staticmethod
     def _uses(op):
-        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE), \
+        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE) | (op == OP_JUNCTION), \
             (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST) | (op == OP_SET_ROLE)   # target, value used
 
     def _vmean(self, h, op, b_mean):
@@ -121,6 +146,10 @@ class LocalActorCritic(nn.Module):
 
     def decode(self, u, w_max):
         if self.latent:                                                    # u = [u0, a_1..a_K, z]: a_k = clip(f_k . z) in [-1, 1]
+            ne = getattr(self, "n_extra", 0)
+            if ne:                                                         # extras pass raw: TUNE steps, tag choice index
+                L = u.shape[-1]
+                return torch.cat([w_max * torch.tanh(u[..., :1]), w_max * u[..., 1:L - ne - self.r], u[..., L - ne:]], -1)
             return torch.cat([w_max * torch.tanh(u[..., :1]), w_max * u[..., 1:u.shape[-1] - self.r]], -1)
         return w_max * torch.tanh(u)
 
@@ -190,13 +219,41 @@ class LocalActorCritic(nn.Module):
             self.op_count["target"] += n * (2 * self.q_head.in_features * self.q_head.out_features + 2 * K * self.r * 4)
         return tl
 
+    def _junc_scores(self, h, f, obs, rows):
+        """JUNCTION candidate scores [f_k, open_k] . q_j(h) (f includes the constant 1), for the given rows only."""
+        jl = f.new_zeros(f.shape[:-1])
+        idx = rows.nonzero(as_tuple=True)
+        if idx[0].numel():
+            jf = torch.cat([f[idx], obs["junc_open"][idx].float()[..., None]], -1)
+            jl[idx] = torch.matmul(jf, self.junc_head(h[idx])[..., None]).squeeze(-1)
+            n, K = idx[0].numel(), f.shape[-2]
+            self.op_count["target"] += n * (2 * self.junc_head.in_features * self.junc_head.out_features + 2 * K * (self.r + 1))
+        return jl
+
+    def _extra_dists(self, h, op):
+        """[(dist, weight, width)] of the extra action parts: TUNE steps (op TUNE), tag length (tagging edits)."""
+        out = []
+        if self.n_tune:
+            ls = self.tune_log_std.clamp(*self.z_log_std_range)
+            out.append((Normal(torch.tanh(self.tune_head(h)), ls.exp().expand(*h.shape[:-1], self.n_tune)),
+                        (op == OP_TUNE).float(), self.n_tune))
+        if self.cons_choices:
+            out.append((Categorical(logits=self.cons_head(h)),
+                        ((op == OP_SET_W) | (op == OP_EDIT) | (op == OP_TWIN)).float(), 1))
+        return out
+
+    @staticmethod
+    def _extra_logp(d, x, width):
+        return d.log_prob(x).sum(-1) if width > 1 or isinstance(d, Normal) else d.log_prob(x.squeeze(-1).long())
+
     def _act_latent(self, obs, deterministic=False):
         h, op_d, z_d, b_mean = self._latent_heads(obs)
         op = op_d.probs.argmax(-1) if deterministic else op_d.sample()
         f = self.factors(obs)
         ut, uv = self._uses(op)
         tl = self._scores(h, f, ut | (op == OP_SET_W))
-        t_d = self._target_dist(op, tl[..., :3], obs)
+        jl = self._junc_scores(h, f, obs, op == OP_JUNCTION) if self.junc else None
+        t_d = self._target_dist(op, tl[..., :3], obs, jl)
         target = t_d.probs.argmax(-1) if deterministic else t_d.sample()
         mb = self.mean_bound
         v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
@@ -209,23 +266,43 @@ class LocalActorCritic(nn.Module):
             a[e] = (f[e] * z[e[:-1]]).sum(-1).clamp(-1, 1)
             self.op_count["edit"] += e[0].numel() * (2 * self.r + 1)
         logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u0) + ue * z_d.log_prob(z).sum(-1)
-        return op, target, torch.cat([u0[..., None], a, z], -1), logp, self.values(obs, h)
+        parts = [u0[..., None], a, z]
+        for d, w, width in self._extra_dists(h, op):
+            if isinstance(d, Normal):
+                x = d.mean if deterministic else d.sample()
+            else:
+                x = (d.probs.argmax(-1) if deterministic else d.sample()).float()[..., None]
+            logp = logp + w * self._extra_logp(d, x, width)
+            parts.append(x)
+        return op, target, torch.cat(parts, -1), logp, self.values(obs, h)
 
     def _evaluate_latent(self, obs, op, target, u):
         h, op_d, z_d, b_mean = self._latent_heads(obs)
         ut, uv = self._uses(op)
         if (ut | (op == OP_SET_W)).any():
-            tl = self._scores(h, self.factors(obs), ut | (op == OP_SET_W))
+            f = self.factors(obs)
+            tl = self._scores(h, f, ut | (op == OP_SET_W))
+            jl = self._junc_scores(h, f, obs, op == OP_JUNCTION) if self.junc else None
         else:
             tl = h.new_zeros(*obs["set_mask"].shape, 4)
-        t_d = self._target_dist(op, tl[..., :3], obs)
+            jl = h.new_zeros(*obs["set_mask"].shape) if self.junc else None
+        t_d = self._target_dist(op, tl[..., :3], obs, jl)
         mb = self.mean_bound
         v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
-        z = u[..., u.shape[-1] - self.r:]
+        ne = getattr(self, "n_extra", 0)
+        L = u.shape[-1]
+        z = u[..., L - ne - self.r:L - ne]
         ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
         ut, uv = ut.float(), uv.float()
         logp = op_d.log_prob(op) + ut * t_d.log_prob(target) + uv * v_d.log_prob(u[..., 0]) + ue * z_d.log_prob(z).sum(-1)
         ent = op_d.entropy() + ut * t_d.entropy() + uv * v_d.entropy() + ue * z_d.entropy().sum(-1)
+        c = L - ne
+        for d, w, width in (self._extra_dists(h, op) if ne else []):
+            x = u[..., c:c + width]
+            c += width
+            logp = logp + w * self._extra_logp(d, x, width)
+            e = d.entropy()
+            ent = ent + w * (e.sum(-1) if e.dim() > w.dim() else e)
         return logp, ent, self.values(obs, h)
 
     # ------------------------------------------------------------------ policy consolidation (--policy-anchor)
@@ -235,12 +312,19 @@ class LocalActorCritic(nn.Module):
             h, op_d, z_d, b_mean = self._latent_heads(obs)
             ut, uv = self._uses(op)
             rows = ut | (op == OP_SET_W)
-            tl = self._scores(h, self.factors(obs), rows) if rows.any() else h.new_zeros(*obs["set_mask"].shape, 4)
-            t_d = self._target_dist(op, tl[..., :3], obs)
+            f = self.factors(obs) if rows.any() else None
+            tl = self._scores(h, f, rows) if rows.any() else h.new_zeros(*obs["set_mask"].shape, 4)
+            jl = None
+            if self.junc:
+                jl = self._junc_scores(h, f, obs, op == OP_JUNCTION) if f is not None else h.new_zeros(*obs["set_mask"].shape)
+            t_d = self._target_dist(op, tl[..., :3], obs, jl)
             mb = self.mean_bound
             v_d = self._value_dist(op, target, mb * torch.tanh(tl[..., 3] / mb), self._vmean(h, op, b_mean))
             ue = ((op == OP_EDIT) | (op == OP_TWIN)).float()
-            return [(op_d, None), (t_d, ut.float()), (v_d, uv.float()), (z_d, ue[..., None])]
+            out = [(op_d, None), (t_d, ut.float()), (v_d, uv.float()), (z_d, ue[..., None])]
+            for d, w, width in (self._extra_dists(h, op) if getattr(self, "n_extra", 0) else []):
+                out.append((d, w[..., None] if isinstance(d, Normal) else w))
+            return out
         h, op_d, tl, w_mean, b_mean = self._actor(obs)
         t_d = self._target_dist(op, tl, obs)
         v_d = self._value_dist(op, target, w_mean, self._vmean(h, op, b_mean))

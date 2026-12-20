@@ -135,8 +135,21 @@ def parse() -> ScaleConfig:
     ap.add_argument("--log-every", type=int, default=cfg.log_every)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--init-from", default=None)
-    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies"], default=e.game,
-                    help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay)")
+    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions"], default=e.game,
+                    help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
+                         "junctions (JUNCTION, POLICE: gap-junction ensembles)")
+    ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
+    ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
+    ap.add_argument("--junction-max", type=int, default=e.junction_max, help="junctions: max partners per agent")
+    ap.add_argument("--neuron", choices=["tanh", "osc"], default=e.neuron, help="osc: a fraction --osc-frac of hidden places are oscillators")
+    ap.add_argument("--osc-frac", type=float, default=e.osc_frac)
+    ap.add_argument("--osc-raw-trace", action="store_true", help="osc: axon post signal = raw phase noise")
+    ap.add_argument("--osc-frozen", action="store_true", help="CONTROL: frozen random oscillators (no TUNE / EDIT / SET_W / SET_B)")
+    ap.add_argument("--osc-a", type=float, default=e.osc_a)
+    ap.add_argument("--osc-r-noise", type=float, default=e.osc_r_noise)
+    ap.add_argument("--slow-obs", action="store_true", help="observe own output - slow mean and tonic dopamine")
+    ap.add_argument("--slow-rate", type=float, default=e.slow_rate)
+    ap.add_argument("--consolidate-choose", action="store_true", help="consolidate: agent picks the tag length from {2, 8, 32}")
     ap.add_argument("--caste-a-max", type=float, default=e.caste_a_max, help="castes: max explorer noise amplitude")
     ap.add_argument("--explorer-cost", type=float, default=e.explorer_cost, help="castes: explorers pay this x a^2 per step")
     ap.add_argument("--police-cost", type=float, default=e.police_cost, help="colonies: cost of one POLICE cut")
@@ -151,6 +164,10 @@ def parse() -> ScaleConfig:
     ap.add_argument("--target-kl", type=float, default=p.target_kl, help=">0: stop PPO epochs once approx KL(old, new) > this")
     a = ap.parse_args()
     e.consolidate = a.consolidate
+    e.junction_g, e.junction_cost, e.junction_max = a.junction_g, a.junction_cost, a.junction_max
+    e.neuron, e.osc_frac, e.osc_raw_trace, e.osc_frozen = a.neuron, a.osc_frac, a.osc_raw_trace, a.osc_frozen
+    e.osc_a, e.osc_r_noise = a.osc_a, a.osc_r_noise
+    e.slow_obs, e.slow_rate, e.consolidate_choose = a.slow_obs, a.slow_rate, a.consolidate_choose
     p.policy_anchor, p.anchor_tau, p.target_kl = a.policy_anchor, a.anchor_tau, a.target_kl
     e.n_agents, e.n_sensors, e.sensor_radius = a.n_agents, a.n_sensors, a.sensor_radius
     e.game, e.twin_period, e.twin_window = a.game, a.twin_period, a.twin_window
@@ -265,6 +282,8 @@ def main():
                     "config": cfg.to_dict(), "iter": it},
                    os.path.join(cfg.out_dir, name))
 
+    ext_on = cfg.env.game == "junctions" or cfg.env.neuron == "osc" or cfg.env.slow_obs or cfg.env.consolidate_choose
+
     def cb(rec):
         nonlocal writer, best
         row = {k: v for k, v in rec.items() if k != "ops"}
@@ -291,7 +310,8 @@ def main():
                       + (f"  twins ops {rec['or_twins']:.4f} wall {rec['tr_twins']:.3f}" if cfg.env.game == "twins" else "")
                       + (f"  cons ops {rec['or_cons']:.4f} wall {rec['tr_cons']:.3f}" if cfg.env.consolidate > 0 else "")
                       + (f"  anchor ops {rec['or_anchor']:.4f}" if cfg.ppo.policy_anchor > 0 else "")
-                      + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else ""), flush=True)
+                      + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else "")
+                      + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else ""), flush=True)
             if cfg.env.game == "twins":
                 print(f"  twins: pairs {rec['pairs']:.1f}  twin births {rec['tw_births']}  apoptoses {rec['apoptoses']}", flush=True)
             if cfg.env.game == "castes":
@@ -299,6 +319,16 @@ def main():
             if cfg.env.game == "colonies":
                 print(f"  colonies: n {rec.get('colonies', 0):.1f}  mean size {rec.get('col_size', 0):.2f}  max size {rec.get('col_max', 0):.1f}"
                       f"  police {rec.get('police', 0)}  divides {rec.get('divides', 0)}", flush=True)
+            if cfg.env.game == "junctions":
+                print(f"  junctions: mean degree {rec.get('j_deg', 0):.3f}  coupled frac {rec.get('j_frac', 0):.3f}  junctions/env {rec.get('j_n', 0):.1f}"
+                      f"  opens {rec.get('j_open', 0)}  closes {rec.get('j_close', 0)}  police {rec.get('police', 0)}", flush=True)
+            if cfg.env.neuron == "osc":
+                print(f"  {'CONTROL frozen ' if cfg.env.osc_frozen else ''}osc: n/env {rec.get('osc_n', 0):.1f}  nu {rec.get('osc_nu', 0):.3f}"
+                      f"  R {rec.get('osc_R', 0):.3f}  kappa {rec.get('osc_kappa', 0):.3f}  tunes {rec.get('tunes', 0)}", flush=True)
+            if cfg.env.slow_obs:
+                print(f"  slow: tonic dopamine {rec.get('tonic', 0):+.4f}", flush=True)
+            if cfg.env.consolidate_choose:
+                print(f"  tag lengths 2/8/32: {rec.get('tag_lens', '')}", flush=True)
             if cfg.env.consolidate > 0:
                 print(f"  cons: tagged {rec.get('tagged', 0):.3f}  tags {rec.get('tags', 0)}  captures {rec.get('captures', 0)}  reverts {rec.get('reverts', 0)}", flush=True)
             if cfg.ppo.policy_anchor > 0 or cfg.ppo.target_kl > 0:
