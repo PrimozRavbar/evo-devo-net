@@ -170,6 +170,7 @@ def parse() -> ScaleConfig:
     for k in ("f", "cw", "s0", "bank0", "T"):
         ap.add_argument(f"--e1-{k}", type=float, default=getattr(e, f"e1_{k}"), help=f"e1: {k}")
     ap.add_argument("--e1-v1-design", action="store_true", help="e1: round-1 design with only B1+B2 fixes (path check)")
+    ap.add_argument("--snr-diag", type=int, default=0, help="SNRDIAG CONTROL: frozen net, R segments of all-NOOP, credit SNR (snr_diag.py)")
     ap.add_argument("--e1-random-policy", action="store_true", help="e1 CONTROL: uniform valid ops, no PPO (cost dry run)")
     ap.add_argument("--trophic-wake", choices=["full", "lean"], default=e.tr_wake, help="trophic: wake events (lean: no churn wakes)")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
@@ -289,6 +290,7 @@ def parse() -> ScaleConfig:
         torch.set_num_threads(a.threads)
     cfg._save_every, cfg._resume = a.save_every, a.resume                 # run control, not part of the config
     cfg._e1_random = a.e1_random_policy
+    cfg._snr_diag = a.snr_diag
     return cfg
 
 
@@ -310,6 +312,10 @@ def pad_inputs(old: dict, new: dict, own_dim: int, cand_dim: int) -> dict:
 
 def main():
     cfg = parse()
+    if cfg._snr_diag > 0:                                                  # CONTROL diagnostic (no learning)
+        from evo_devo_net.scale.snr_diag import run_snr
+        run_snr(cfg, cfg._snr_diag)
+        return
     if cfg.env.game == "e1":                                               # economy E1: its own env, policy and loop (econ.py)
         from evo_devo_net.scale.econ import run_e1
         run_e1(cfg, random_policy=cfg._e1_random, save_every=cfg._save_every, resume=cfg._resume)

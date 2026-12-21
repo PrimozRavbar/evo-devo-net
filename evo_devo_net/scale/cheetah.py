@@ -869,6 +869,8 @@ class CheetahEnv(ScaleEnv):
             if tm is not None:
                 tm["hebb"] += clk() - t3
         self.x = x
+        if getattr(self, "snr_rec", None) is not None:                     # SNRDIAG (CONTROL, diagnostic): per-target sampled
+            self.snr_rec.append((torch.stack(Q_s).sum(0).clone() if Q_s else torch.zeros_like(zb_acc), zb_acc.clone()))
         u, r, xa = torch.stack(us), torch.stack(rs), torch.stack(xa_l)
         self.score = r.mean(0)
         self.found = (r + CTRL_COST * u.pow(2).sum(-1)).mean(0)            # mean forward velocity

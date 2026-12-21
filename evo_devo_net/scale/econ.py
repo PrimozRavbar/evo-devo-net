@@ -397,6 +397,8 @@ class E1Env:
                     self.ops["hebb"] += 8 * n
                 self.P[rows, m] = lp
                 self.Q[rows, m] = qv
+                if getattr(self, "Qs", None) is not None:                  # SNRDIAG shuffle null: the other env's dopamine
+                    self.Qs[rows, m] = dop[(brow + 1) % B] * lq
                 self.n_samp += 1
                 self.ops["hebb"] += 4 * n
             self.n_samp_clock += 1
@@ -448,6 +450,9 @@ class E1Env:
                 zn = z / ((ss[g] / cnt[g].clamp(min=1)).sqrt() + 1e-12)
                 self.ops["settle"] += 2 * self.BN + 6 * nv
             self.z_big += int((zn.abs() > 2).sum())
+            if getattr(self, "Qs", None) is not None:                      # SNRDIAG shuffle null (diagnostic only)
+                zs = (self.P[g] * self.Qs[tc]).sum(-1) / (self.sigma_null() if self.v2 else 1.0)
+                self.zs_big = getattr(self, "zs_big", 0) + int((zs.abs() > 2).sum())
             self.z_n += nv
             zm = self.zm[g, k] + ZA * (zn - self.zm[g, k])
             self.zm[g, k] = zm
