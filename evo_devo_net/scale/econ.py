@@ -15,15 +15,17 @@ bankruptcy death):
   own noise trace dop lq_i into a ring of M samples (synchronous); at i's settlement z_ik = sum_m P_im Q_jm.
   v2: z is scaled by the fixed chance scale sigma_null = sqrt(M_eff) sigma_P sigma_Q (running scales of the ring samples;
   M_eff = sum_{m,m'} rho^|m - m'|, rho = lag-1 autocorrelation of P times that of Q), so z ~ N(0, 1) at chance.
-  v1: z normalized by the settler's RMS over its slots. zhat follows z (EMA, rate 0.3).
+  v1: z normalized by the settler's RMS over its slots. zhat follows z (EMA, rate 0.3; v2: bias-corrected, zm / (1 - (1 -
+  a)^n) after n updates, so income reflects evidence from the first settlement).
 * Fees: f per control step + c_w f sum |w_out|, charged every segment (O(N)); sum |w_out| is recomputed exactly at each write
   of the row. Bankruptcy (bank < 0 at the HN's own settlement): death (hidden HNs only). A dead HN's posted claims are removed
   from its targets' sums; slots pointing at a dead (or reborn) target are nulled at their owner's next settlement or decision.
   A dead place may host a birth only after W control steps.
 * v2 constants from formulas (fixed before launch): w0 = 1 / sqrt(A) (gain 1, A = init_active); chance claim per slot
-  w0 phi0, phi0 = E relu(zhat) = sigma_zhat / sqrt(2 pi), sigma_zhat^2 = a / (2 - a) (EMA rate a); s0 = A w0 phi0 (the
-  chance-level claim sum on a target of fan-in A), so chance evidence earns T / 2 per HN; c_w from break-even
-  T / 2 = f (1 + c_w A w0).
+  w0 phi0, phi0 = E relu(zhat) = sigma_zhat / sqrt(2 pi), sigma_zhat^2 = a / (2 - a) (EMA rate a); s0_j = fan-in_j w0 phi0
+  (the chance-level claim sum on target j; fan-in_j = posted slots on j, kept exactly per slot event), so chance evidence
+  earns about T / 2 per HN; c_w from break-even T / 2 = f (1 + c_w A w0); bank0 = fee0 W 2 (fee0 = f (1 + c_w A w0):
+  two settlement windows of the full fee).
 * Roles (v2): motors are output ports: they never decide, pay no fee and never die (they only mint). Sensors are input ports
   that trade: they settle, bank income, pay fees, decide (EDIT / REWIRE) and are rewarded like hidden HNs, but never die
   or divide. (v1: every live HN decides; only hidden HNs bank and pay.)
@@ -94,8 +96,10 @@ class E1Env:
             self.s0 = A * self.w0 * self.phi0                              # D2 chance-level claim sum (fan-in A)
             self.cw = (self.T / (2 * self.f) - 1) / (A * self.w0)          # D3 break-even T/2 = f (1 + c_w A w0)
             self.kin_r = 1.0
+            self.bank0 = self.f * (1 + self.cw * A * self.w0) * self.Wg * self.seg * 2   # 2b: fee0 x W x 2
         else:
             self.w0, self.T, self.s0, self.cw, self.kin_r = cfg.init_w, 2 * self.f, cfg.e1_s0, cfg.e1_cw, 0.5
+            self.bank0 = cfg.e1_bank0 * self.f
         self.wabs0 = A * self.w0                                           # obs scale of sum |w|
         self.cref = A * self.w0 * self.phi0                                # obs scale of claims on me
         self.G = int(math.ceil(math.sqrt(self.N)))                         # grid side
@@ -172,7 +176,7 @@ class E1Env:
         self.alive = (torch.arange(N, device=dev) < self.n0).repeat(B)
         self.gen = torch.zeros(BN, dtype=torch.int32, device=dev)
         self.t_dead = torch.full((BN,), -10 ** 9, dtype=torch.long, device=dev)
-        self.bank = torch.where(self.alive & self.is_e, cfg.e1_bank0 * self.f, 0.0)
+        self.bank = torch.where(self.alive & self.is_e, self.bank0, 0.0)
         self.xfee = torch.zeros(BN, device=dev)                            # one-off fees (DIVIDE) since the last charge
         self.bias = torch.zeros(BN, device=dev)
         self.x = torch.zeros(BN, device=dev)
@@ -184,8 +188,12 @@ class E1Env:
         self.tgt = torch.full((BN, K), -1, dtype=torch.int64, device=dev)
         self.tgen = torch.zeros(BN, K, dtype=torch.int32, device=dev)
         self.claim = torch.zeros(BN, K, device=dev)
-        self.zhat = torch.zeros(BN, K, device=dev)
+        self.zhat = torch.zeros(BN, K, device=dev)                       # evidence used (v2: bias-corrected EMA)
+        self.zm = torch.zeros(BN, K, device=dev)                         # raw EMA
+        self.znum = torch.zeros(BN, K, dtype=torch.int16, device=dev)    # EMA updates since wired
+        self.posted = torch.zeros(BN, K, dtype=torch.bool, device=dev)   # slot's claim is posted on its target
         self.csum = torch.zeros(BN, device=dev)
+        self.pcnt = torch.zeros(BN, device=dev)                          # posted slots on a target (its live fan-in)
         self.wabs, self.nact = torch.zeros(BN, device=dev), torch.zeros(BN, device=dev)
         self.parent = torch.full((BN,), -1, dtype=torch.int64, device=dev)
         self.dirty = torch.zeros(BN, dtype=torch.bool, device=dev)       # rows written since the last segment
@@ -245,6 +253,13 @@ class E1Env:
         rho = max(0.0, min(0.999, s["pl"] / s["pp"])) * max(0.0, min(0.999, s["ql"] / s["qq"]))
         return math.sqrt(m_eff(self.cfg.e1_M, rho) * s["pp"] * s["qq"]) + 1e-12
 
+    def s0_of(self, tc):
+        """Claim floor of targets tc. v2 (2b): s0_j = fan-in_j w0 phi0 with fan-in_j = the posted slots on j (kept exactly
+        at the same O(1) per-slot events as Csum_j: post, withdraw, null, rewire, death; no scan)."""
+        if self.v2:
+            return self.pcnt[tc].clamp(min=0) * (self.w0 * self.phi0)
+        return self.s0
+
     def _row_stats(self, rows):
         """Exact sum |w| and active count of rows (after a write of those rows); a slot written to w = 0 withdraws its
         posted claim. O(K) per written row (a per-event cost)."""
@@ -253,7 +268,7 @@ class E1Env:
         self.dirty[rows] = True
         self.dirty_rows.append(rows)
         wr = self.w[rows]
-        z0 = (wr == 0) & (self.claim[rows] != 0)
+        z0 = (wr == 0) & self.posted[rows]
         if z0.any():
             r, k = z0.nonzero(as_tuple=True)
             g = rows[r]
@@ -261,7 +276,9 @@ class E1Env:
             tc = t.clamp(min=0)
             same = (t >= 0) & (self.tgen[g, k] == self.gen[tc])
             self.csum.index_add_(0, tc[same], -self.claim[g, k][same])
+            self.pcnt.index_add_(0, tc[same], -torch.ones(int(same.sum()), device=self.device))
             self.claim[g, k] = 0.0
+            self.posted[g, k] = False
         self.wabs[rows] = wr.abs().sum(-1)
         self.nact[rows] = (wr != 0).float().sum(-1)
         self.ops["apply"] += 4 * rows.numel() * self.K
@@ -279,10 +296,12 @@ class E1Env:
         tc = t.clamp(min=0)
         same = (t >= 0) & (self.tgen[g, k] == self.gen[tc])
         self.csum.index_add_(0, tc[same], -self.claim[g, k][same])
+        ps = same & self.posted[g, k]
+        self.pcnt.index_add_(0, tc[ps], -torch.ones(int(ps.sum()), device=self.device))
         self.w[g, k] = 0.0
         self.tgt[g, k] = -1
         self.claim[g, k] = 0.0
-        self.zhat[g, k] = 0.0
+        self.zhat[g, k], self.zm[g, k], self.znum[g, k], self.posted[g, k] = 0.0, 0.0, 0, False
         self._row_stats(torch.unique(g))
 
     def _null_stale(self, rows):
@@ -430,15 +449,23 @@ class E1Env:
                 self.ops["settle"] += 2 * self.BN + 6 * nv
             self.z_big += int((zn.abs() > 2).sum())
             self.z_n += nv
-            zh = self.zhat[g, k] + ZA * (zn - self.zhat[g, k])
+            zm = self.zm[g, k] + ZA * (zn - self.zm[g, k])
+            self.zm[g, k] = zm
+            nu = self.znum[g, k] + 1
+            self.znum[g, k] = nu.clamp(max=10000).to(torch.int16)
+            zh = zm / (1 - (1 - ZA) ** nu.float()) if self.v2 else zm     # 2b: bias-corrected (Adam-style)
             self.zhat[g, k] = zh
             c = torch.relu(self.w[g, k] * zh)
+            new = ~self.posted[g, k]
+            self.pcnt.index_add_(0, tc, new.float())
+            self.posted[g, k] = True
             self.csum.index_add_(0, tc, c - self.claim[g, k])
             self.claim[g, k] = c
             bud = torch.where(self.is_m[tc], 8 * self.T, self.T) * (self.Wg * self.seg)
-            self.income.index_add_(0, g, bud * c / (self.s0 + self.csum[tc]))
+            den = self.s0_of(tc) + self.csum[tc]
+            self.income.index_add_(0, g, torch.where(den > 0, bud * c / den.clamp(min=1e-12), torch.zeros_like(c)))
         self.bank[due] = self.bank[due] + self.income[due] * self.is_e[due]
-        self.ops["settle"] += 3 * self.al_place.numel() + (2 * cfg.e1_M + 20) * nv + 4 * due.numel()
+        self.ops["settle"] += 3 * self.al_place.numel() + (2 * cfg.e1_M + 28) * nv + 4 * due.numel()
         self.tm["settle"] += time.perf_counter() - t0
 
     def fees_death_reward(self):
@@ -480,16 +507,18 @@ class E1Env:
     def _kill(self, dead):
         v, t, tc = self._valid(dead)
         self.csum.index_add_(0, tc[v], -self.claim[dead][v])               # its posted claims leave its targets' sums
+        pv = v & self.posted[dead]
+        self.pcnt.index_add_(0, tc[pv], -torch.ones(int(pv.sum()), device=self.device))
         self.w[dead] = 0.0
         self.tgt[dead] = -1
         self.claim[dead] = 0.0
-        self.zhat[dead] = 0.0
+        self.zhat[dead], self.zm[dead], self.znum[dead], self.posted[dead] = 0.0, 0.0, 0, False
         self.wabs[dead] = 0.0
         self.nact[dead] = 0.0
         self.alive[dead] = False
         self.dirty[dead] = True
         self.dirty_rows.append(dead)
-        for a in (self.bank, self.bias, self.x, self.lp, self.lq, self.csum, self.age, self.nchild, self.xfee):
+        for a in (self.bank, self.bias, self.x, self.lp, self.lq, self.csum, self.pcnt, self.age, self.nchild, self.xfee):
             a[dead] = 0.0
         par = self.parent[dead]
         pc = par.clamp(min=0)
@@ -525,7 +554,8 @@ class E1Env:
         n = rows.numel()
         v = self._null_stale(rows)
         t, tc = self.tgt[rows], self.tgt[rows].clamp(min=0)
-        share = self.claim[rows] / (self.s0 + self.csum[tc]) * v
+        den = self.s0_of(tc) + self.csum[tc]
+        share = torch.where(den > 0, self.claim[rows] / den.clamp(min=1e-12), torch.zeros_like(den)) * v
         zr = self.zhat[rows]
         nv = v.float().sum(-1).clamp(min=1)
         role = self.role[rows]
@@ -602,9 +632,11 @@ class E1Env:
             oc = ot.clamp(min=0)
             same = (ot >= 0) & (self.tgen[r, k] == self.gen[oc])
             self.csum.index_add_(0, oc[same], -self.claim[r, k][same])     # the old posted claim leaves its target
+            ps = same & self.posted[r, k]
+            self.pcnt.index_add_(0, oc[ps], -torch.ones(int(ps.sum()), device=dev))
             self.tgt[r, k], self.tgen[r, k] = j, self.gen[j]
             self.w[r, k] = 2 * self.w0 * torch.tanh(uw[idx])
-            self.claim[r, k], self.zhat[r, k] = 0.0, 0.0
+            self.claim[r, k], self.zhat[r, k], self.zm[r, k], self.znum[r, k], self.posted[r, k] = 0.0, 0.0, 0.0, 0, False
             self._row_stats(r)
             self.n_rewire += r.numel()
         sb = op == OP_SETB
@@ -648,6 +680,10 @@ class E1Env:
         self.tgt[c] = torch.where(v, self.tgt[p], -1)
         self.tgen[c] = self.tgen[p]
         self.zhat[c] = self.zhat[p] * v
+        self.zm[c] = self.zm[p] * v
+        self.znum[c] = self.znum[p] * v
+        self.posted[c] = False
+        self.pcnt[c] = 0.0
         self.claim[c] = 0.0
         self.alive[c] = True
         self.gen[c] += 1

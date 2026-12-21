@@ -51,7 +51,8 @@ def test_e1_settlement_budget_fixed_unclaimed_vanishes():
     v = e._valid(rows)[0] & (e.w[rows] != 0)
     tc = e.tgt[rows].clamp(min=0)
     bud = torch.where(e.is_m[tc], 8 * e.T, e.T) * (e.Wg * e.seg)
-    share = e.claim[rows] / (e.s0 + e.csum[tc])
+    den = e.s0_of(tc) + e.csum[tc]
+    share = torch.where(den > 0, e.claim[rows] / den.clamp(min=1e-12), torch.zeros_like(den))
     assert torch.allclose(e.income[rows], (bud * share * v).sum(-1), rtol=1e-5, atol=1e-6)
     per_t = torch.zeros(e.BN).index_add_(0, tc[v], share[v])               # shares of any one target sum to < 1
     assert per_t.max() < 1.0
@@ -252,12 +253,12 @@ def test_e1_active_only_settlement_matches_full_scan():
         tr.train_iter()
     e = tr.env
     e.run_segment()
-    zh0, csum0 = e.zhat.clone(), e.csum.clone()
+    zm0, n0 = e.zm.clone(), e.znum.clone()
     due = e.rows[((e.rows % e.N) % e.Wg == e.step_i % e.Wg) & ~e.is_m[e.rows]]
     v, t, tc = e._valid(due)
     act = v & (e.w[due] != 0)
     z = (e.P[due][:, None, :] * e.Q[tc]).sum(-1) / e.sigma_null()          # full (due x K) scan reference
-    want = torch.where(act, zh0[due] + ZA * (z - zh0[due]), zh0[due])
+    want = (zm0[due] + ZA * (z - zm0[due])) / (1 - (1 - ZA) ** (n0[due].float() + 1))
     e.settle()
     assert torch.allclose(e.zhat[due][act], want[act], atol=1e-5)
     live = e.alive.nonzero().squeeze(1)
@@ -287,3 +288,35 @@ def test_e1_checkpoint_resume_is_exact(tmp_path):
     for x, y in zip(a, b):
         for k in ("ret", "live", "bank", "pi_loss", "v_loss", "or_total", "births", "deaths"):
             assert x[k] == y[k], k
+
+
+# ---------------------------------------------------------------- round 2b
+def test_e1_2b_bias_corrected_zhat_and_bank0():
+    tr = _trainer()
+    e = tr.env
+    A = e.cfg.e1_init_active
+    assert math.isclose(e.bank0, e.f * (1 + e.cw * A * e.w0) * e.Wg * e.seg * 2)
+    h = e.alive & e.is_h
+    assert torch.allclose(e.bank[h], torch.full_like(e.bank[h], e.bank0))
+    e.run_segment()
+    e.n_samp_clock = e.n_samp_clock                                        # (ring filled by the segment)
+    due = e.rows[((e.rows % e.N) % e.Wg == e.step_i % e.Wg) & ~e.is_m[e.rows]]
+    v, t, tc = e._valid(due)
+    act = v & (e.w[due] != 0)
+    z = (e.P[due][:, None, :] * e.Q[tc]).sum(-1) / e.sigma_null()
+    e.settle()
+    assert torch.allclose(e.zhat[due][act], z[act], atol=1e-4)            # first settlement: zhat = z (no shrink to 0)
+    assert (e.znum[due][act] == 1).all()
+
+
+def test_e1_2b_fanin_count_exact_and_s0_per_target():
+    tr = _trainer()
+    for _ in range(3):
+        tr.train_iter()
+    e = tr.env
+    live = e.alive.nonzero().squeeze(1)
+    vv = e._valid(live)[0] & e.posted[live]
+    cnt = torch.zeros(e.BN).index_add_(0, e.tgt[live].clamp(min=0)[vv], torch.ones(int(vv.sum())))
+    assert torch.equal(cnt[e.alive], e.pcnt[e.alive])                      # posted slots on each live target, exactly
+    j = torch.tensor([int(live[e.pcnt[live].argmax()])])
+    assert torch.isclose(e.s0_of(j), e.pcnt[j] * e.w0 * e.phi0).all()

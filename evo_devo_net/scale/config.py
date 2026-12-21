@@ -236,7 +236,7 @@ class ScaleEnvConfig:
     e1_f: float = 1.0            # fee per HN per control step (money unit)
     e1_cw: float = 0.1           # v1 only: fee per unit sum |w_out| per control step, in units of f (v2: from break-even)
     e1_s0: float = 0.01          # v1 only: claim floor in relu(w zhat) / (s0 + sum) (v2: chance-level claim sum)
-    e1_bank0: float = 100.0      # initial bank (units of f)
+    e1_bank0: float = 100.0      # v1 only: initial bank (units of f); v2: bank0 = fee0 W 2, fee0 = f (1 + c_w A w0)
     e1_init_active: int = 64     # initial active slots per HN (3/4 near + 1/4 far)
     e1_T: float = 4.0            # v2: budget minted per target per control step, units of f (motors 8T)
     e1_v2: bool = True           # round-2 design (B3, DIVIDE/kin fixes, gain-1 init, chance-scaled z, break-even
