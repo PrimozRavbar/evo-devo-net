@@ -2,7 +2,9 @@
 import torch
 
 from evo_devo_net.scale import ScaleConfig
-from evo_devo_net.scale.econ import OP_DIVIDE, OP_EDIT, OP_NOOP, OP_REWIRE, E1Trainer
+import math
+
+from evo_devo_net.scale.econ import OP_DIVIDE, OP_EDIT, OP_NOOP, OP_REWIRE, ZA, E1Trainer, m_eff, slog
 
 
 def _cfg(**kw):
@@ -49,7 +51,7 @@ def test_e1_settlement_budget_fixed_unclaimed_vanishes():
     v = e._valid(rows)[0] & (e.w[rows] != 0)
     tc = e.tgt[rows].clamp(min=0)
     bud = torch.where(e.is_m[tc], 8 * e.T, e.T) * (e.Wg * e.seg)
-    share = e.claim[rows] / (e.cfg.e1_s0 + e.csum[tc])
+    share = e.claim[rows] / (e.s0 + e.csum[tc])
     assert torch.allclose(e.income[rows], (bud * share * v).sum(-1), rtol=1e-5, atol=1e-6)
     per_t = torch.zeros(e.BN).index_add_(0, tc[v], share[v])               # shares of any one target sum to < 1
     assert per_t.max() < 1.0
@@ -103,9 +105,10 @@ def test_e1_divide_twins_and_kin():
     bank_p = e.bank[p].clone()
     racc0 = e.racc.clone()
     e.fees_death_reward()
-    fee_c = e.seg * e.f * (1 + e.cfg.e1_cw * e.wabs[c])
-    fee_p = e.seg * e.f * (1 + e.cfg.e1_cw * e.wabs[p])
-    want = (0 - fee_p) / e.f + 0.5 * (30.0 - fee_c) / e.f
+    fee_c = e.seg * e.f * (1 + e.cw * e.wabs[c])
+    fee_p = e.seg * e.f * (1 + e.cw * e.wabs[p])
+    assert e.kin_r == 1.0
+    want = ((0 - fee_p - 20 * e.f) / e.f + 1.0 * (30.0 - fee_c) / e.f) / e.seg   # DIVIDE fee in net; per control step
     assert torch.allclose(e.racc[p] - racc0[p] * 1.0, want * e.dacc[p] / tr.cfg.ppo.gamma, atol=1e-4)
     assert torch.isclose(e.bank[p], bank_p - fee_p)
 
@@ -141,3 +144,146 @@ def test_e1_rewire_moves_claim_and_dead_target_slots_null():
     e._kill(torch.tensor([j]))
     e.observe(owners)
     assert not (e.tgt[owners] == j).any() and not e.alive[j]
+
+
+# ---------------------------------------------------------------- round 2 (v2 design, B1-B3 fixes)
+def test_e1_v2_constants_from_formulas():
+    """D1 gain-1 init +-w0, D2 s0 = chance claim sum, D3 break-even T/2 = f (1 + c_w A w0)."""
+    tr = _trainer()
+    e = tr.env
+    A = e.cfg.e1_init_active
+    assert math.isclose(e.w0, 1 / math.sqrt(A))
+    nz = e.w[e.w != 0].abs()
+    assert torch.allclose(nz, torch.full_like(nz, e.w0))
+    phi0 = math.sqrt(ZA / (2 - ZA)) / math.sqrt(2 * math.pi)
+    assert math.isclose(e.s0, A * e.w0 * phi0)
+    assert math.isclose(e.T / 2, e.f * (1 + e.cw * A * e.w0))
+
+
+def test_e1_sigma_null_is_the_chance_scale():
+    """z = sum_m P_m Q_m of independent AR(1) rings: var = sigma_P^2 sigma_Q^2 M_eff, so |z| / sigma_null > 2 at ~5%."""
+    g = torch.Generator().manual_seed(0)
+    M, n, rp, rq = 16, 200000, 0.8, 0.5
+    def ar(r):
+        x = torch.zeros(n, M)
+        x[:, 0] = torch.randn(n, generator=g)
+        for m in range(1, M):
+            x[:, m] = r * x[:, m - 1] + math.sqrt(1 - r * r) * torch.randn(n, generator=g)
+        return x
+    z = (ar(rp) * ar(rq)).sum(-1)
+    sn = math.sqrt(m_eff(M, rp * rq))
+    assert abs(z.var().item() / sn ** 2 - 1) < 0.05
+    frac = ((z / sn).abs() > 2).float().mean().item()
+    assert 0.035 < frac < 0.075
+    assert m_eff(M, 0.0) == M
+    tr = _trainer()
+    for _ in range(2):
+        rec = tr.train_iter()
+    assert rec["sigma_null"] > 0 and math.isfinite(rec["sigma_null"]) and 0 <= rec["zfrac2"] <= 1
+
+
+def test_e1_motors_never_decide_sensors_trade_and_never_die():
+    tr = _trainer()
+    e = tr.env
+    e.t_next[:] = 0
+    w = e.wakers()
+    assert not e.is_m[w].any() and e.is_s[w].any()
+    e.run_segment()
+    b0 = e.bank.clone()
+    e.settle()
+    s = e.due_mask & e.is_s & (e.income > 0)
+    assert s.any() and torch.allclose(e.bank[s], b0[s] + e.income[s])      # sensors bank their income
+    e.bank[e.is_s] = -1e6
+    e.due_mask[e.is_s] = True
+    e.fees_death_reward()
+    assert e.alive[e.is_s & (torch.arange(e.BN) % e.N < e.n0)].all()       # broke sensors stay (input ports)
+    assert (e.bank[e.is_m] == 0).all()                                     # motors: no fee, no bank
+
+
+def test_e1_divide_mask_needs_a_free_near_place():
+    tr = _trainer()
+    e = tr.env
+    e.run_segment()
+    h = (e.alive & e.is_h).nonzero().squeeze(1)
+    inner = h[(h % e.N >= 100) & (h % e.N < 120)][:4]                      # rows 5: every place within R=4 is alive
+    border = h[h % e.N >= 190][:4]
+    e.bank[inner], e.bank[border] = 1000.0, 1000.0
+    ob = e.observe(torch.cat([inner, border]))
+    assert not ob["mask"][:4, OP_DIVIDE].any() and (ob["div_c"][:4] == -1).all()
+    m = ob["mask"][4:, OP_DIVIDE]
+    assert m.any()
+    c = ob["div_c"][4:][m]
+    assert (~e.alive[c]).all() and e.is_h[c].all()
+
+
+def test_e1_obs_signed_log_and_no_global_in_actor():
+    assert torch.allclose(slog(torch.tensor([0.0, 1e4, -1e4])), torch.tensor([0.0, 1.0, -1.0]))
+    tr = _trainer()
+    e = tr.env
+    e.run_segment()
+    rows = (e.alive & e.is_h).nonzero().squeeze(1)[:2]
+    e.bank[rows[0]], e.bank[rows[1]] = 1e3 * e.f, 1e4 * e.f
+    e.live_frac = 0.1
+    o1 = e.observe(rows)
+    assert o1["own"][1, 3] - o1["own"][0, 3] > 0.2                         # bank not saturated
+    e.live_frac = 0.9
+    o2 = e.observe(rows)
+    assert torch.equal(o1["own"], o2["own"]) and not torch.equal(o1["glob"], o2["glob"])
+
+
+def test_e1_critic_separate_trunk_and_normalized_targets():
+    tr = _trainer()
+    m = tr.model
+    ob = {"own": torch.randn(5, 24), "glob": torch.randn(5, 4), "mask": torch.ones(5, 5, dtype=torch.bool),
+          "cand": torch.randn(5, 8, 6), "cmask": torch.ones(5, 8, dtype=torch.bool)}
+    vn = m.dists(ob)[4]
+    vn.sum().backward()
+    assert all(p.grad is None or not p.grad.any() for p in m.trunk.parameters())
+    assert any(p.grad is not None and p.grad.any() for p in m.critic.parameters())
+    ret = 1e4 + 3e3 * torch.randn(1000)
+    tr.update_ret_stats(ret)
+    tn = (ret - tr.ret_mu) / math.sqrt(tr.ret_var)
+    assert abs(tn.mean().item()) < 1e-3 and abs(tn.std().item() - 1) < 1e-2
+
+
+def test_e1_active_only_settlement_matches_full_scan():
+    tr = _trainer()
+    for _ in range(2):
+        tr.train_iter()
+    e = tr.env
+    e.run_segment()
+    zh0, csum0 = e.zhat.clone(), e.csum.clone()
+    due = e.rows[((e.rows % e.N) % e.Wg == e.step_i % e.Wg) & ~e.is_m[e.rows]]
+    v, t, tc = e._valid(due)
+    act = v & (e.w[due] != 0)
+    z = (e.P[due][:, None, :] * e.Q[tc]).sum(-1) / e.sigma_null()          # full (due x K) scan reference
+    want = torch.where(act, zh0[due] + ZA * (z - zh0[due]), zh0[due])
+    e.settle()
+    assert torch.allclose(e.zhat[due][act], want[act], atol=1e-5)
+    live = e.alive.nonzero().squeeze(1)
+    vv = e._valid(live)[0]
+    cs = torch.zeros(e.BN).index_add_(0, e.tgt[live].clamp(min=0)[vv], e.claim[live][vv])
+    assert torch.allclose(cs[e.alive], e.csum[e.alive], atol=1e-4)
+
+
+def test_e1_v1_path_runs():
+    tr = _trainer(e1_v2=False, e1_init_active=8)
+    rec = tr.train_iter()
+    assert tr.env.kin_r == 0.5 and math.isclose(tr.env.w0, 0.05) and math.isfinite(rec["v_loss"])
+
+
+def test_e1_checkpoint_resume_is_exact(tmp_path):
+    import random
+    import numpy as np
+    from evo_devo_net.scale.ckpt import load_ckpt, save_ckpt
+    random.seed(0); np.random.seed(0)
+    tr = _trainer()
+    tr.train_iter()
+    path = str(tmp_path / "ck.pt")
+    save_ckpt(path, tr, {})
+    a = [tr.train_iter() for _ in range(2)]
+    tr2, _ = load_ckpt(path)
+    b = [tr2.train_iter() for _ in range(2)]
+    for x, y in zip(a, b):
+        for k in ("ret", "live", "bank", "pi_loss", "v_loss", "or_total", "births", "deaths"):
+            assert x[k] == y[k], k

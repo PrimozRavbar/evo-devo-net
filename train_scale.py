@@ -167,8 +167,9 @@ def parse() -> ScaleConfig:
     ap.add_argument("--trophic-plus-edit", action="store_true", help="trophic: income + T x the edit x z pay")
     for k in ("K", "W", "D", "M", "S", "C", "init_active", "R"):
         ap.add_argument(f"--e1-{k.replace('_', '-')}", type=int, default=getattr(e, f"e1_{k}"), help=f"e1: {k}")
-    for k in ("f", "cw", "s0", "bank0"):
+    for k in ("f", "cw", "s0", "bank0", "T"):
         ap.add_argument(f"--e1-{k}", type=float, default=getattr(e, f"e1_{k}"), help=f"e1: {k}")
+    ap.add_argument("--e1-v1-design", action="store_true", help="e1: round-1 design with only B1+B2 fixes (path check)")
     ap.add_argument("--e1-random-policy", action="store_true", help="e1 CONTROL: uniform valid ops, no PPO (cost dry run)")
     ap.add_argument("--trophic-wake", choices=["full", "lean"], default=e.tr_wake, help="trophic: wake events (lean: no churn wakes)")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
@@ -212,8 +213,9 @@ def parse() -> ScaleConfig:
     e.tr_T, e.tr_theta, e.tr_release, e.tr_bank0, e.tr_plus_edit = (a.trophic_T, a.trophic_theta, a.trophic_release,
                                                                     a.trophic_bank0, a.trophic_plus_edit)
     e.tr_wake = a.trophic_wake
-    for k in ("K", "W", "D", "M", "S", "C", "init_active", "R", "f", "cw", "s0", "bank0"):
+    for k in ("K", "W", "D", "M", "S", "C", "init_active", "R", "f", "cw", "s0", "bank0", "T"):
         setattr(e, f"e1_{k}", getattr(a, f"e1_{k}"))
+    e.e1_v2 = not a.e1_v1_design
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
@@ -310,7 +312,7 @@ def main():
     cfg = parse()
     if cfg.env.game == "e1":                                               # economy E1: its own env, policy and loop (econ.py)
         from evo_devo_net.scale.econ import run_e1
-        run_e1(cfg, random_policy=cfg._e1_random)
+        run_e1(cfg, random_policy=cfg._e1_random, save_every=cfg._save_every, resume=cfg._resume)
         return
     save_every, n_iter = cfg._save_every, cfg.ppo.iterations
     ck_path = os.path.join(cfg.out_dir, "ckpt.pt")
