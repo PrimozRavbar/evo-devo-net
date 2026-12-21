@@ -82,8 +82,9 @@ class ScaleMAPPO:
         self.model = LocalActorCritic(self.env.own_dim, self.env.cand_dim, self.env.glob_dim, cfg.model,
                                       fac_idx=getattr(self.env, "fac_idx", None),
                                       n_ops=getattr(self.env, "n_ops", N_OPS), junc=getattr(self.env, "junc", False),
-                                      n_tune=3 if getattr(self.env, "osc", False) else 0,
-                                      cons_choices=len(getattr(self.env, "cons_lens", ())), clonal=clonal).to(device)
+                                      n_tune=3 if getattr(self.env, "osc", False) or getattr(self.env, "spike", False) else 0,
+                                      cons_choices=len(getattr(self.env, "cons_lens", ())), clonal=clonal,
+                                      tune_cats=getattr(self.env, "tune_cats", ())).to(device)
         if getattr(self.env, "twins", False) and not self.model.latent:
             raise ValueError("game twins: needs --edit-head latent (TWIN's +-delta is the latent edit)")
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.ppo.lr, eps=1e-5)
@@ -523,6 +524,11 @@ class ScaleMAPPO:
             out[f"tr_{k}"] = wall[k] / max(wall["fwd"], 1e-9)
             out[f"or_{k}"] = flops[k] / max(flops["fwd"], 1.0)
         out["fl_fwd"] = flops["fwd"]
+        if oc.get("fwd_rate", 0) > 0:                                     # spiking HNs: the rate forward at the same wiring
+            out["fl_fwd_rate"] = oc["fwd_rate"]
+            out["or_learn_rate"] = (flops["hebb"] + flops["policy"] + flops["ppo"]) / oc["fwd_rate"]
+            out["or_learn_spk"] = (flops["hebb"] + flops["policy"] + flops["ppo"]) / max(flops["fwd"], 1.0)
+            out["or_fwd_rate"] = flops["fwd"] / oc["fwd_rate"]
         out["or_hebb_only"] = oc["hebb"] / max(oc["fwd"], 1.0)
         out["or_credit"] = oc["credit"] / max(oc["fwd"], 1.0)
         out["or_corr"] = oc["corr"] / max(oc["fwd"], 1.0)

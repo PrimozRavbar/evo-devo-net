@@ -253,13 +253,17 @@ class ScaleEnvConfig:
     junction_cost: float = 0.0
     junction_max: int = 4        # junction partners per agent (cap)
     # oscillator HNs (neuron = "osc"; cheetah.py _osc_*): a fraction osc_frac of hidden places are phase oscillators
-    neuron: str = "tanh"
+    neuron: str = "tanh"         # "tanh", "osc" or "spike" (metabolic stochastic-spiking HNs, spike.py)
     osc_frac: float = 0.0
     osc_raw_trace: bool = False  # osc: axon post signal = raw phase noise eps (else eps * (-kappa sin th))
     osc_frozen: bool = False     # CONTROL: frozen random oscillators: TUNE, EDIT, SET_W, SET_B masked for every agent
     osc_a: float = 2.0           # osc: amplitude relaxation rate (1/s)
     osc_r_noise: float = 0.05    # osc: amplitude noise scale (rho ~ N(0,1)); phase noise scale = hidden_noise
     osc_dt: float = 0.05         # osc: integration step (s) = one control step
+    spike_sensor_gain: float = 2.0  # neuron "spike" (spike.py): sensor spike probability sigmoid(gain * obs)
+    spike_motor_tau: float = 2.5    # spike: motors' input-current filter time constant (control steps)
+    spike_wake: int = 0             # spike, >0: an agent decides after this many own spikes (+ dopamine surprise, max interval)
+    spike_wake_max: int = 200       # spike_wake: segments without a decision before an agent decides anyway
     slow_obs: bool = False       # observe own output - its slow mean, and tonic dopamine (slow G - its decayed max)
     slow_rate: float = 1e-3      # slow_obs: EMA rate per control step
     consolidate_choose: bool = False  # consolidate: the agent picks the tag length from {2, 8, 32} segments with each edit
