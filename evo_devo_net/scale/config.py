@@ -226,7 +226,20 @@ class ScaleEnvConfig:
     tr_div_bank: float = 200.0
     tr_bank0: float = 100.0      # initial bank of the live hidden HNs, in units of T
     tr_plus_edit: bool = False   # variant: income + T x the edit x z pay (the local game's credit)
-    tr_wake: str = "full"        # "full": + own income surprise and own out axon lost; "lean": own bank crossing the
+    # economy E1 (game "e1", econ.py): fixed K out-slots per HN, staggered settlement, ring-buffer synapse evidence
+    e1_K: int = 128              # out-slots per HN (w = 0: cut)
+    e1_W: int = 256              # settlement interval (control steps; rounded to whole segments), staggered by place
+    e1_D: int = 1024             # mean decision interval (control steps; own geometric timer)
+    e1_M: int = 16               # ring samples
+    e1_S: int = 8                # control steps between ring samples
+    e1_C: int = 8                # REWIRE candidates per decision
+    e1_f: float = 1.0            # fee per HN per control step (money unit)
+    e1_cw: float = 0.1           # fee per unit sum |w_out| per control step, in units of f
+    e1_s0: float = 0.01          # claim floor in the split relu(w zhat) / (s0 + sum): unclaimed budget vanishes
+    e1_bank0: float = 100.0      # initial bank (units of f)
+    e1_init_active: int = 32     # initial active slots per HN (24 near + 8 far)
+    e1_R: int = 4                # near radius (grid cells) for REWIRE candidates and initial wiring
+    tr_wake: str = "full"       # "full": + own income surprise and own out axon lost; "lean": own bank crossing the
                                  # division threshold, own birth, dopamine surprise, chance only (no churn-driven wakes)
     # game "junctions" (gap-junction ensembles; cheetah.py _junc_*): op JUNCTION toggles the agent's own channel to one
     # near hidden candidate (one-sided: a junction exists if either side holds a channel; the holder pays junction_cost per

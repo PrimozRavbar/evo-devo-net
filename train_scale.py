@@ -147,7 +147,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-from", default=None)
     ap.add_argument("--save-every", type=int, default=0, help="write a full resumable state to <out-dir>/ckpt.pt every K iterations")
     ap.add_argument("--resume", action="store_true", help="continue from <out-dir>/ckpt.pt if it exists (appends to log.csv)")
-    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic"], default=e.game,
+    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic", "e1"], default=e.game,
                     help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
                          "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
     ap.add_argument("--slot-pay", type=float, default=e.slot_pay, help="clonal: income per own out axon per step x tanh(L)")
@@ -165,6 +165,11 @@ def parse() -> ScaleConfig:
     ap.add_argument("--trophic-release", type=float, default=e.tr_release, help="trophic: stock fraction paid out per claimed segment")
     ap.add_argument("--trophic-bank0", type=float, default=e.tr_bank0, help="trophic: initial bank (units of T)")
     ap.add_argument("--trophic-plus-edit", action="store_true", help="trophic: income + T x the edit x z pay")
+    for k in ("K", "W", "D", "M", "S", "C", "init_active", "R"):
+        ap.add_argument(f"--e1-{k.replace('_', '-')}", type=int, default=getattr(e, f"e1_{k}"), help=f"e1: {k}")
+    for k in ("f", "cw", "s0", "bank0"):
+        ap.add_argument(f"--e1-{k}", type=float, default=getattr(e, f"e1_{k}"), help=f"e1: {k}")
+    ap.add_argument("--e1-random-policy", action="store_true", help="e1 CONTROL: uniform valid ops, no PPO (cost dry run)")
     ap.add_argument("--trophic-wake", choices=["full", "lean"], default=e.tr_wake, help="trophic: wake events (lean: no churn wakes)")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
@@ -207,6 +212,8 @@ def parse() -> ScaleConfig:
     e.tr_T, e.tr_theta, e.tr_release, e.tr_bank0, e.tr_plus_edit = (a.trophic_T, a.trophic_theta, a.trophic_release,
                                                                     a.trophic_bank0, a.trophic_plus_edit)
     e.tr_wake = a.trophic_wake
+    for k in ("K", "W", "D", "M", "S", "C", "init_active", "R", "f", "cw", "s0", "bank0"):
+        setattr(e, f"e1_{k}", getattr(a, f"e1_{k}"))
     e.caste_a_max, e.explorer_cost, e.police_cost, e.divide_cost = a.caste_a_max, a.explorer_cost, a.police_cost, a.divide_cost
     if a.max_agents > 0:                                                   # slots preallocated; the rest are places for births
         assert a.max_agents >= a.n_agents, "--max-agents must be >= --n-agents"
@@ -279,6 +286,7 @@ def parse() -> ScaleConfig:
     if a.threads:
         torch.set_num_threads(a.threads)
     cfg._save_every, cfg._resume = a.save_every, a.resume                 # run control, not part of the config
+    cfg._e1_random = a.e1_random_policy
     return cfg
 
 
@@ -300,6 +308,10 @@ def pad_inputs(old: dict, new: dict, own_dim: int, cand_dim: int) -> dict:
 
 def main():
     cfg = parse()
+    if cfg.env.game == "e1":                                               # economy E1: its own env, policy and loop (econ.py)
+        from evo_devo_net.scale.econ import run_e1
+        run_e1(cfg, random_policy=cfg._e1_random)
+        return
     save_every, n_iter = cfg._save_every, cfg.ppo.iterations
     ck_path = os.path.join(cfg.out_dir, "ckpt.pt")
     if cfg._resume and os.path.exists(ck_path):                            # continue the run exactly where it was saved
