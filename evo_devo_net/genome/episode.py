@@ -45,12 +45,15 @@ class GameConfig:
     rf_sensors: int = 0            # 1: live row-0 HNs in the rf span are sensors of block i: exp(-(o_i - c)^2 / 0.02)
     rf_span: int = 1088            # rf_sensors: 17 blocks of 64 columns, centred
     morph: int = 0                 # 1: position + 2-chemical field (SECRETE), type state m (SET_STATE, child m = decision output), key-ranked WIRE
+    pop: int = 0                   # 1: row 0 = sensor units (column c reads sensor (c-cx+8) mod 17), row H-1 = motor units ((c-cx+3) mod 6); torque_j = clip(mean x of block j)
+    pop_noise: float = 0.0         # pop: every HN output + S N(0,1) (episode-seed keyed; pair shares); train_genome sets pop=1 if S > 0
     multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
 
     def net(self) -> Net:
         return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
-                   self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise)
+                   self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
+                   self.pop, self.pop_noise)
 
     def spec(self) -> PolicySpec:
         if self.morph:
@@ -94,8 +97,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     phase = np.arange(net.C) % cfg.K
     ops = np.zeros(N_OPS_ALL, np.int64)                                    # sampled ops
     done = np.zeros(N_OPS_ALL, np.int64)                                   # ops that changed the net
-    fwd_fl = learn_fl = noise_fl = 0
+    fwd_fl = learn_fl = noise_fl = ro_fl = 0
     net.noise_seed = ep_seed
+    net.noise_acc = 0
     n_dec = 0
     obs_buf = np.zeros((net.C, spec.obs_dim))
     # ---- growth
@@ -103,11 +107,16 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     r_ema, grow_ret = 0.0, 0.0
     t0 = time.time()
     for t in range(cfg.T_g):
-        fwd_fl += net.step(body.sensors())
+        fwd_fl += net.step(body.sensors(), t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(t)
+        if cfg.pop and cfg.pop_noise:
+            noise_fl += net.add_pop_noise(t)
         u_m, fl = net.motor_out()
-        fwd_fl += fl
+        if cfg.pop:
+            ro_fl += fl                                                    # block-mean readout: logged separately
+        else:
+            fwd_fl += fl
         r = body.step(u_m)
         grow_ret += r
         dopamine = r - r_ema
@@ -151,17 +160,22 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     net.x[:] = 0.0
     ret = 0.0
     for t in range(cfg.T_s):
-        fwd_fl += net.step(body.sensors())
+        fwd_fl += net.step(body.sensors(), cfg.T_g + t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(cfg.T_g + t)
+        if cfg.pop and cfg.pop_noise:
+            noise_fl += net.add_pop_noise(cfg.T_g + t)
         u_m, fl = net.motor_out()
-        fwd_fl += fl
+        if cfg.pop:
+            ro_fl += fl
+        else:
+            fwd_fl += fl
         ret += body.step(u_m)
     t2 = time.time()
     for a, b in zip(snap, net.snapshot()):
         assert np.array_equal(a, b), "net changed during scoring"
     if trace is not None:
         trace["net"] = net
-    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
+    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)

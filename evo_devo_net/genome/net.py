@@ -41,6 +41,7 @@ MU_SCALE = 256.0                                                           # mot
 JOINT_LIMIT = 1.0                                                          # tau_max: HalfCheetah ctrl range [-1, 1]
 RF_SIGMA = 0.1                                                             # rf_sensors: exp(-(o_i - c)^2 / (2 * 0.1^2))
 RF_C_RANGE = (-2.0, 2.0)                                                   # rf_sensors: c = linspace over the block's columns
+POP_REP_CONTROL = 16                                                       # CONTROL only: ideal averaging, 16 replicas per I/O HN
 BODY_MAP_SEED = 20261222                                                   # pools: fixed sensor map g_c ~ U[0.5, 3], th_c ~ N(0, 1)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 
@@ -429,7 +430,7 @@ class Net:
     def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16, pools: int = 0,
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
-                 rf_span: int = 17 * 64, unit_noise: float = 0.0):
+                 rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -441,6 +442,11 @@ class Net:
         self.rf = int(rf_sensors)
         assert not (self.pools and self.rf), "pools and rf_sensors are exclusive"
         self.unit_noise = float(unit_noise)
+        self.pop, self.pop_noise = int(pop), float(pop_noise)
+        assert not (self.pop and (self.pools or self.motor_units or self.rf or self.unit_noise)), \
+            "pop is exclusive with pools, motor_units, rf_sensors, unit_noise"
+        self.io_rep_CONTROL = 1                                            # CONTROL only (ideal averaging); 1 in the system
+        self.noise_acc = 0                                                 # sensor-noise ops (logged as noise, not forward)
         self.noise_seed = 0                                                # set per episode (episode seed)
         self.mu_mask = None                                                # CONTROL lesion only (never set in the system)
         C = H * W
@@ -487,6 +493,9 @@ class Net:
         else:
             self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
             self.motors = np.array([(H - 1) * W + cx - 3 + k for k in range(6)], np.int64)
+        if self.pop:                                                       # interleaved blocks: seed I/O cells unchanged
+            self.s_blk = (np.arange(W) - (cx - 8)) % 17                    # row-0 column c reads sensor (c - cx + 8) mod 17
+            self.m_blk = (np.arange(W) - (cx - 3)) % 6                     # row-(H-1) column c drives motor (c - cx + 3) mod 6
         if self.rf:                                                        # row 0: 17 blocks of rf_span // 17 columns, centred
             bs = rf_span // 17
             s0 = cx - rf_span // 2
@@ -500,8 +509,10 @@ class Net:
         self.birth_role = np.full(C, HIDDEN, np.int8)
         if self.pools:
             self.birth_role[:W] = SENSOR
-        if self.pools or self.motor_units:
+        if self.pools or self.motor_units or self.pop:
             self.birth_role[(H - 1) * W:] = MOTOR
+        if self.pop:
+            self.birth_role[:W] = SENSOR
         if self.rf:
             self.birth_role[:W][self.s_blk >= 0] = SENSOR
         # hidden block at the centre, rows 1..H-2 only (never on the sensor or motor row)
@@ -524,7 +535,17 @@ class Net:
         return tuple(a.copy() for a in (self.role, self.bias, self.in_src, self.in_w, self.in_cnt,
                                         self.out_dst, self.out_cnt, self.m, self.chem))
 
-    def step(self, obs_n: np.ndarray) -> int:
+    def gauss(self, t: int, ids: np.ndarray, rep: int = 1):
+        """N(0, 1) per id keyed on (episode seed, id, t); rep > 1 (CONTROL): mean of rep independent
+        draws (ids offset by k * C). Returns the draws and their ops."""
+        from .policy import hash_uniform
+        z = np.zeros(ids.size)
+        for k in range(rep):
+            u = hash_uniform(self.noise_seed, t, ids + k * self.C, 2)
+            z += np.sqrt(-2 * np.log(u[:, 0])) * np.cos(2 * np.pi * u[:, 1])
+        return z / rep, rep * ids.size * (2 * 12 + 20 + 2)
+
+    def step(self, obs_n: np.ndarray, t: int = 0) -> int:
         """obs_n = obs / scale (normalized observation). Sensors read the body, then one hop for
         everyone else. Returns forward flops (incl. the sensor map)."""
         fl = 0
@@ -535,6 +556,14 @@ class Net:
             xs[cols] = np.tanh(self.s_g[cols] * (obs_n[self.s_blk[cols]] - self.s_th[cols]))
             self.x[np.flatnonzero(row)] = xs[np.flatnonzero(row)]           # sensors outside the map read 0
             fl += 4 * cols.size
+        elif self.pop:                                                     # each live row-0 HN reads sensor s_blk[c] (+ own noise)
+            cols = np.flatnonzero(self.role[: self.W] == SENSOR)
+            self.x[cols] = np.tanh(obs_n[self.s_blk[cols]])
+            fl += 2 * cols.size
+            if self.pop_noise:
+                z, nf = self.gauss(t + 2 * 10 ** 7, cols, self.io_rep_CONTROL)
+                self.x[cols] += self.pop_noise * z
+                self.noise_acc += nf
         elif self.rf:                                                      # row-0 sensors: Gaussian receptive fields
             cols = np.flatnonzero((self.role[: self.W] == SENSOR) & (self.s_blk >= 0))
             d = obs_n[self.s_blk[cols]] - self.rf_c[cols]
@@ -547,6 +576,19 @@ class Net:
                       self.norm, self.motor_mean)
         self.x, self.xn = self.xn, self.x
         return fl
+
+    def add_pop_noise(self, t: int) -> int:
+        """pop_noise: x += S * N(0, 1) for hidden and motor HNs (sensors get theirs in step), keyed on
+        (episode seed, cell, t). CONTROL io_rep_CONTROL > 1: motors get the mean of that many draws.
+        Returns its ops (logged as noise_fl, not forward)."""
+        ids = np.flatnonzero(self.role >= MOTOR)
+        hid = ids[self.role[ids] == HIDDEN]
+        mot = ids[self.role[ids] == MOTOR]
+        z, fl = self.gauss(t + 10 ** 7, hid)
+        self.x[hid] += self.pop_noise * z
+        z, f2 = self.gauss(t + 10 ** 7, mot, self.io_rep_CONTROL)
+        self.x[mot] += self.pop_noise * z
+        return fl + f2
 
     def add_noise(self, t: int) -> int:
         """unit_noise: x += S * N(0, 1) for hidden and motor HNs, keyed on (episode seed, cell, t).
@@ -565,6 +607,13 @@ class Net:
             xv = self.x[base + cols] if self.mu_mask is None else self.x[base + cols] * self.mu_mask[base + cols]
             s = np.bincount(self.m_blk[cols], weights=xv, minlength=6)
             return np.clip(s / MU_SCALE, -1.0, 1.0) * JOINT_LIMIT, cols.size + 6 * 3
+        if self.pop:                                                       # torque_j = clip(mean x of live motor-row HNs in block j)
+            base = (self.H - 1) * self.W
+            cols = np.flatnonzero(self.role[base:] == MOTOR)
+            b = self.m_blk[cols]
+            s = np.bincount(b, weights=self.x[base + cols], minlength=6)
+            n = np.bincount(b, minlength=6)
+            return np.where(n > 0, np.clip(s / np.maximum(n, 1), -1.0, 1.0), 0.0), cols.size + 6 * 3
         if not self.pools:
             return self.x[self.motors].copy(), 0
         base = (self.H - 1) * self.W

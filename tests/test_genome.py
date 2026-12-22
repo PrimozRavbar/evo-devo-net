@@ -601,3 +601,77 @@ def test_eval_seeds_counted(tmp_path):
                         "--det", "2", "--log", str(log)], check=True, capture_output=True)
         line = [l for l in log.read_text().splitlines() if l.startswith("it 0")][0]
         assert f" steps {per_gen * 50} " in line, (es, line[:60])
+
+
+def test_pop_layout_birth_role_and_mean_readout():
+    cfg = GameConfig(H=4, W=256, pop=1)
+    net = cfg.net()
+    W, base, cx = net.W, 3 * net.W, net.W // 2
+    assert list(net.s_blk[net.sensors]) == list(range(17))                 # seed I/O cells as in the base game
+    assert list(net.m_blk[net.motors - base]) == list(range(6))
+    assert (net.role == SENSOR).sum() == 17 and (net.role == MOTOR).sum() == 6
+    assert (net.birth_role[:W] == SENSOR).all() and (net.birth_role[base:] == MOTOR).all()
+    assert (net.birth_role[W:base] == HIDDEN).all()
+    # role only from the cell a child lands in by division
+    h2 = 2 * W + cx - 3 + 6 * 10                                           # test setup: hidden HNs away from the seed
+    h1 = W + cx + 40
+    net.role[[h1, h2]] = HIDDEN
+    _apply(net, [h2], DIVIDE, dy=1, dx=0)
+    c = h2 + W
+    assert net.role[c] == MOTOR and net.in_cnt[c] == 0 and net.m_blk[c - base] == 0
+    _apply(net, [h1], DIVIDE, dy=-1, dx=0)
+    assert net.role[h1 - W] == SENSOR
+    # sensor HNs read their block's sensor (no noise at S = 0)
+    obs = np.linspace(-1, 1, 17)
+    net.step(obs, 0)
+    assert np.isclose(net.x[h1 - W], np.tanh(obs[net.s_blk[h1 - W - 0]]))
+    # torque_j = clip(mean of live motor HNs in block j)
+    j = net.m_blk[c - base]
+    mates = base + np.flatnonzero((net.role[base:] == MOTOR) & (net.m_blk == j))
+    assert len(mates) == 2
+    net.x[:] = 0
+    net.x[mates] = [0.6, 0.2]
+    u, fl = net.motor_out()
+    assert np.isclose(u[j], 0.4) and fl > 0 and np.count_nonzero(u) == 1
+    net.x[mates] = [2.0, 1.5]
+    assert np.isclose(net.motor_out()[0][j], 1.0)                          # clipped
+    net.role[mates] = -1
+    assert net.motor_out()[0][j] == 0.0                                    # empty block: 0
+
+
+def test_pop_noise_crn_sensors_and_counted_separately():
+    cfg = GameConfig(**SMALL, det=2, run_seed=0, pop=1, pop_noise=0.5)
+    th = _biased_theta(cfg)
+    a, b = run_episode(th, cfg, 9), run_episode(th.copy(), cfg, 9)
+    assert a["score"] == b["score"] and a["noise_fl"] > 0 and a["ro_fl"] > 0
+    assert run_episode(th, cfg, 10)["score"] != a["score"]
+    c0 = GameConfig(**SMALL, det=2, run_seed=0, pop=1, pop_noise=0.0)
+    r0 = run_episode(th, c0, 9)
+    assert r0["noise_fl"] == 0 and r0["ro_fl"] > 0
+    net = cfg.net()
+    net.noise_seed = 5
+    net.step(np.zeros(17), 3)                                              # sensors: tanh(0) + own noise
+    zs = net.x[net.sensors]
+    assert (zs != 0).all() and len(set(zs)) == 17 and net.noise_acc > 0
+    net.x[:] = 0
+    fl = net.add_pop_noise(3)
+    hm = net.role >= MOTOR
+    assert fl > 0 and (net.x[hm] != 0).all() and (net.x[net.role == SENSOR] == 0).all()
+    # CONTROL ideal averaging: mean of 16 draws -> std S / 4
+    big = GameConfig(H=4, W=4096, pop=1, pop_noise=0.5).net()
+    big.role[:big.W] = SENSOR
+    big.noise_seed = 1
+    big.step(np.zeros(17), 0)
+    s1 = big.x[:big.W].std()
+    big.io_rep_CONTROL = 16
+    big.step(np.zeros(17), 0)
+    s16 = big.x[:big.W].std()
+    assert abs(s1 - 0.5) < 0.05 and abs(s16 - 0.125) < 0.02
+
+
+def test_pop_off_identical():
+    cfg = GameConfig(**SMALL, det=2, run_seed=0)
+    cfg1 = GameConfig(**SMALL, det=2, run_seed=0, pop=0, pop_noise=0.0)
+    th = 3 * cfg.spec().init(2)
+    r, r1 = run_episode(th, cfg, 4), run_episode(th, cfg1, 4)
+    assert r["score"] == r1["score"] and r1["ro_fl"] == 0 and r1["noise_fl"] == 0

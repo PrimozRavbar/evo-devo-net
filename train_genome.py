@@ -63,6 +63,8 @@ def parse():
     cfg = GameConfig(**{k: getattr(a, k) for k in d.dict()})
     if cfg.run_seed < 0:
         cfg.run_seed = a.seed
+    if cfg.pop_noise > 0:
+        cfg.pop = 1
     return a, cfg
 
 
@@ -144,6 +146,8 @@ def main():
                                 "RF_SIGMA": netmod.RF_SIGMA, "RF_C_RANGE": netmod.RF_C_RANGE,
                                 "rf_map": "row 0, 17 blocks of rf_span//17 columns centred, c = linspace(RF_C_RANGE) per block column; seed sensors at block centres",
                                 "noise": "unit_noise * N(0,1) from hash(ep_seed, cell, t + 1e7), hidden+motor, growth+scoring",
+                                "pop_map": "pop: row 0 col c -> sensor (c-cx+8) mod 17, row H-1 col c -> motor (c-cx+3) mod 6 (seed I/O cells unchanged); role from cell at birth; torque_j = clip(mean x over live block-j motor HNs, -1, 1), 0 if none",
+                                "pop_noise_detail": "pop_noise * N(0,1): sensors hash(ep_seed, cell, t + 2e7), hidden+motor hash(ep_seed, cell, t + 1e7); growth+scoring; noise and readout ops logged separately (not fwd, not learn)",
                                 "MU_SCALE": netmod.MU_SCALE, "tau_max": netmod.JOINT_LIMIT,
                                 "mu_blocks": "6 equal column blocks of mu_span//6, centred; seed motors at block centres",
                                 "FI_cap": cfg.FI, "FO_cap": cfg.FO,
@@ -228,7 +232,7 @@ def main():
             f"mu mean {np.mean([r['n_motor'] for r in res[: 2 * a.pairs]]):.0f} "
             f"ops [{opf}] wall {time.time() - t0:.1f}s fwd_fl/step {fwd / steps:.0f} "
             f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} ratio_cum {cum_learn / max(cum_fwd, 1):.3f} "
-            f"noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f}")
+            f"noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f} readout_fl/step {sum(r['ro_fl'] for r in res) / steps:.0f}")
         save_ckpt(a, it, theta, opt, cum_steps, cum_fwd, cum_learn)
     if pool:
         pool.close()
@@ -275,7 +279,7 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
         f"N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} {extra}ops [{opf}] wall {time.time() - t0:.1f}s "
         f"fwd_fl/step {fwd / steps:.0f} learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} "
-        f"ratio_cum {cums[2] / max(cums[1], 1):.3f} noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f}")
+        f"ratio_cum {cums[2] / max(cums[1], 1):.3f} noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f} readout_fl/step {sum(r['ro_fl'] for r in res) / steps:.0f}")
 
 
 def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_learn):
