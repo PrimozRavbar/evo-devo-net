@@ -22,3 +22,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 
 **Status:** (updated by the main session)
 - 2026-12-22: plan fixed; build of Genome + ES next.
+- Design audit Genome+ES: PASS with conditions (only policy ops write the net; random/fixed child cell, nothing copied; CRN pairs identical but sign; dopamine EMA reset per episode, obs only; fixed seed, nothing carried over; c_axon fixed; scoring phase asserts no writes; caps fixed and printed; measured learning ratio (policy calls incl. obs + ES) / forward over whole episode < 0.1 -> P ~0.5-1k, K ~20-50).
