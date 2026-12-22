@@ -8,8 +8,8 @@
 - **MAPPO decides everything**: every weight change, connection, cut, price, division. Nothing else
   changes the net.
 - **The shared policy is the learner.** Structure emerges from that policy, executed locally by every
-  HN (like a genome executed by cells). Global dopamine is acceptable, but per-HN credit is not the
-  goal: credit goes to the shared policy, not to individual HNs.
+  HN (like a genome executed by cells). Credit goes to the shared policy, not to individual HNs.
+  Global dopamine is acceptable, but it is not the goal: don't chase per-HN credit from dopamine.
 - **No backprop in the hypernet**, and nothing like it. No global market, no external learner.
 - **Nothing like backprop in cost either.** No credit that flows backward through the net (no
   pass-on of payments to suppliers, hop by hop), and learning must cost far less than backprop: count
