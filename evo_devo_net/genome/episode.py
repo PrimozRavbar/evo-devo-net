@@ -9,7 +9,8 @@ import time
 import numpy as np
 
 from .body import Body
-from .net import KEY_DIM, M_DIM, N_OPS, N_OPS_ALL, OBS_DIM, OBS_MORPH, Net, apply_ops, build_obs, ema_update
+from .net import (KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, OBS_DIM, OBS_MORPH, SLEEP, Net, apply_ops,
+                  build_obs, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
 
 
@@ -48,6 +49,8 @@ class GameConfig:
     pop: int = 0                   # 1: row 0 = sensor units (column c reads sensor (c-cx+8) mod 17), row H-1 = motor units ((c-cx+3) mod 6); torque_j = clip(mean x of block j)
     pop_noise: float = 0.0         # pop: every HN output + S N(0,1) (episode-seed keyed; pair shares); train_genome sets pop=1 if S > 0
     multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
+    sleep: int = 0                 # 1: extra op SLEEP(amount): next decision after round(K * 2^(3 (amount + 1))) steps (K..64K);
+                                   #    early wake (next step) on local events only; event-driven bucket scheduler
 
     def net(self) -> Net:
         return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
@@ -56,8 +59,11 @@ class GameConfig:
                    self.pop, self.pop_noise)
 
     def spec(self) -> PolicySpec:
+        s = 1 if self.sleep else 0                                         # SLEEP is the last op logit
         if self.morph:
-            return PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH, N_OPS_ALL, M_DIM + KEY_DIM)
+            return PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH, N_OPS_ALL + s, M_DIM + KEY_DIM)
+        if s:
+            return PolicySpec(self.hidden, self.R, OBS_DIM, N_OPS + 1)
         return PolicySpec(self.hidden, self.R)
 
     def dict(self):
@@ -88,6 +94,42 @@ def episode_uniforms(cfg: GameConfig, ep_seed: int, t: int, dec: np.ndarray, n_u
     return hash_uniform(ep_seed, t, dec, n_u)
 
 
+def sleep_steps(K: int, amt: np.ndarray) -> np.ndarray:
+    """SLEEP(amount): steps to the next decision, K * 2^(6 (amount + 1) / 2), amount in [-1, 1] -> K..64K."""
+    return np.maximum(np.rint(K * 2.0 ** (3.0 * (np.clip(amt, -1, 1) + 1.0))).astype(np.int64), 1)
+
+
+def schedule(cfg, t, dec, op, amt, net, ev_cell, ev_kind, ev_n, buckets, wake_t, asleep, done, phase, wk) -> int:
+    """Sleep scheduler after the decisions of step t (counts its ops). Deciders: next decision at t + K,
+    or after SLEEP(amount). Newborns: their first phase step after t (as without sleep). Early wake: the
+    sleepers near this step's local events (wake_events). Decisions only before T_g."""
+    fl = 0
+    live = (net.role[dec] >= 0) & ~net.quiet[dec]
+    d = dec[live]
+    sl = op[live] == SLEEP
+    nxt = t + np.where(sl, sleep_steps(cfg.K, amt[live]), cfg.K)
+    asleep[d] = sl
+    done[SLEEP] += int(sl.sum())
+    fl += 8 * dec.size
+    n_ev = int(ev_n[0])
+    born = ev_cell[:n_ev][ev_kind[:n_ev] == 2]
+    born = born[net.role[born] >= 0]
+    tb = t + 1 + (phase[born] - (t + 1)) % cfg.K
+    asleep[born] = False
+    woke = np.empty(max(n_ev, 1) * (2 * cfg.R + 1) ** 2, np.int64)
+    nw, f2 = wake_events(ev_cell, ev_kind, n_ev, t, cfg.H, cfg.W, cfg.R, net.role, net.quiet, asleep, wake_t, woke)
+    fl += f2 + 4 * born.size
+    wk[0] += nw
+    ids = np.concatenate([d, born, woke[:nw]])
+    tt = np.concatenate([nxt, tb, np.full(nw, t + 1, np.int64)])
+    wake_t[ids] = tt
+    fl += 3 * ids.size
+    for i, ti in zip(ids, tt):
+        if ti < cfg.T_g:
+            buckets[ti].append(int(i))
+    return fl
+
+
 def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | None = None,
                 trace: dict | None = None) -> dict:
     spec = cfg.spec()
@@ -95,9 +137,23 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if net is None:
         net = cfg.net()
     phase = np.arange(net.C) % cfg.K
-    ops = np.zeros(N_OPS_ALL, np.int64)                                    # sampled ops
-    done = np.zeros(N_OPS_ALL, np.int64)                                   # ops that changed the net
+    n_ops_log = N_OPS_TOT if cfg.sleep else N_OPS_ALL
+    ops = np.zeros(n_ops_log, np.int64)                                    # sampled ops
+    done = np.zeros(n_ops_log, np.int64)                                   # ops that changed the net
     fwd_fl = learn_fl = noise_fl = ro_fl = 0
+    no_ev = np.zeros(0, np.int64)
+    ev_n = np.zeros(1, np.int64)
+    if cfg.sleep:                                                          # bucket queue keyed by decision step
+        buckets = [[] for _ in range(cfg.T_g)]
+        wake_t = np.full(net.C, -1, np.int64)
+        asleep = np.zeros(net.C, np.bool_)
+        alive0 = np.flatnonzero(net.role >= 0)
+        wake_t[alive0] = phase[alive0]
+        for i in alive0:
+            if phase[i] < cfg.T_g:
+                buckets[phase[i]].append(int(i))
+        learn_fl += 2 * alive0.size
+    wk = np.zeros(1, np.int64)                                             # early wakes
     net.noise_seed = ep_seed
     net.noise_acc = 0
     n_dec = 0
@@ -124,11 +180,22 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += 3
         if t % cfg.ema_stride == 0:
             learn_fl += ema_update(net.x, net.ema_m, net.ema_v, net.role, cfg.ema_rate)
-        awake = (net.role >= 0) & ~net.quiet
-        learn_fl += int(awake.sum())                                       # each awake HN's decision clock (1 op/step)
-        dec = np.flatnonzero(awake & (phase == t % cfg.K))
-        if dec.size == 0:
-            continue
+        if cfg.sleep:                                                      # pop this step's bucket (lazy deletion)
+            if not buckets[t]:
+                continue
+            cand = np.unique(np.array(buckets[t], np.int64))
+            buckets[t] = []
+            learn_fl += 3 * cand.size
+            dec = cand[(net.role[cand] >= 0) & ~net.quiet[cand] & (wake_t[cand] == t)]
+            if dec.size == 0:
+                continue
+            asleep[dec] = False
+        else:
+            awake = (net.role >= 0) & ~net.quiet
+            learn_fl += int(awake.sum())                                   # each awake HN's decision clock (1 op/step)
+            dec = np.flatnonzero(awake & (phase == t % cfg.K))
+            if dec.size == 0:
+                continue
         base = (t // cfg.K) * 3
         obs = obs_buf[: dec.size]
         learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
@@ -143,13 +210,27 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             m_out, key = np.zeros((dec.size, M_DIM)), np.zeros((dec.size, KEY_DIM))
         learn_fl += dec.size * spec.flops
         n_dec += dec.size
-        ops += np.bincount(op, minlength=N_OPS_ALL)
+        if cfg.sleep:
+            op[op == spec.n_ops - 1] = SLEEP
+        ops += np.bincount(op, minlength=n_ops_log)
         if trace is not None:
             trace.setdefault("dec", []).append((t, dec.copy(), op.copy(), amt.copy()))
+        if cfg.sleep:
+            ev_cell = np.empty(dec.size * (max(cfg.FI, MULTI_CAP) + 2), np.int64)
+            ev_kind = np.empty_like(ev_cell)
+            ev_n[0] = 0
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
-                  net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key)
+                  net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
+                  ev_cell, ev_kind, ev_n) if cfg.sleep else \
+                  apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
+                  net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
+                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
+                  net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
+                  no_ev, no_ev, ev_n)
+        if cfg.sleep:
+            learn_fl += schedule(cfg, t, dec, op, amt, net, ev_cell, ev_kind, ev_n, buckets, wake_t, asleep, done, phase, wk)
     n_end, ax_end = net.n_alive(), net.n_axons()
     n_motor = int((net.role == 1).sum())
     n_srow = int((net.role[: net.W] >= 0).sum())
@@ -176,6 +257,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         assert np.array_equal(a, b), "net changed during scoring"
     if trace is not None:
         trace["net"] = net
-    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
+    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret,
+                ax_cost=cfg.c_axon * ax_end, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)

@@ -26,6 +26,10 @@ N_OPS = 8                                                                  # bas
 SECRETE, SET_STATE = 8, 9                                                  # morph ops
 N_OPS_ALL = 10
 OP_NAMES = OP_NAMES + ["SECRETE", "SET_STATE"]
+SLEEP = 10                                                                 # sleep op (scheduler only, never writes the net)
+N_OPS_TOT = 11
+OP_NAMES = OP_NAMES + ["SLEEP"]
+EV_CENTRE, EV_OWN_AXON, EV_BIRTH = 0, 1, 2                                 # event kinds recorded for the sleep scheduler
 OBS_MORPH = 12                                                             # morph obs: pos 2, chem 2, grad 4, m 4
 M_DIM, KEY_DIM = 4, 6                                                      # type state m; WIRE key (m 4 + chem 2)
 CHEM_R, CHEM_DECAY = 3, 2.0                                                # SECRETE stamps amount * exp(-d / 2), d <= 3
@@ -219,13 +223,59 @@ def _birth(c, birth_role, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, o
 
 
 @njit
+def _rec(ev_cell, ev_kind, ev_n, c, kind):
+    n = ev_n[0]
+    if n < ev_cell.shape[0]:
+        ev_cell[n] = c
+        ev_kind[n] = kind
+        ev_n[0] = n + 1
+    return 2
+
+
+@njit
+def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t, woke):
+    """Early wake of sleepers on local events: within radius R of a divide/die centre, or the owner of an
+    axon removed by a death. A woken HN decides at t + 1 and is no longer asleep, so it wakes at most once
+    per event step. Event-driven: only cells near recorded events are touched. Returns (n woken, ops)."""
+    nw = 0
+    fl = 0
+    for e in range(n_ev):
+        c, kd = ev_cell[e], ev_kind[e]
+        fl += 2
+        if kd == EV_BIRTH:
+            continue
+        if kd == EV_OWN_AXON:
+            y0, x0, r = c // W, c % W, 0
+        else:
+            y0, x0, r = c // W, c % W, R
+        for ey in range(-r, r + 1):
+            for ex in range(-r, r + 1):
+                yy, x2 = y0 + ey, x0 + ex
+                fl += 4
+                if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                j = yy * W + x2
+                if role[j] < 0 or quiet[j] or not asleep[j] or wake_t[j] <= t + 1:
+                    continue
+                asleep[j] = False
+                wake_t[j] = t + 1
+                woke[nw] = j
+                nw += 1
+                fl += 4
+    return nw, fl
+
+
+@njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
-    Returns its own op count (checks, scans, searches, writes)."""
+    Returns its own op count (checks, scans, searches, writes).
+    ev_cell/ev_kind (len 0: off): local events for the sleep scheduler (divide/die centre, owner of
+    an axon removed by a death, newborn), ev_n[0] = count; each record is counted (2 ops)."""
     fl = 0
+    rec = ev_cell.shape[0] > 0
     for n in range(dec.shape[0]):
         i = dec[n]
         fl += 3
@@ -357,8 +407,12 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         _birth(c, birth_role, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
                         made += 1
                         fl += 8
+                        if rec:
+                            fl += _rec(ev_cell, ev_kind, ev_n, c, EV_BIRTH)
                 if made > 0:
                     done[o] += 1
+                    if rec:
+                        fl += _rec(ev_cell, ev_kind, ev_n, i, EV_CENTRE)
                 continue
             c = -1
             yy, x2 = y0 + dy[n], x0 + dx[n]
@@ -381,9 +435,15 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             _birth(c, birth_role, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
             done[o] += 1
             fl += 8
+            if rec:
+                fl += _rec(ev_cell, ev_kind, ev_n, i, EV_CENTRE) + _rec(ev_cell, ev_kind, ev_n, c, EV_BIRTH)
         elif o == DIE:
             if role[i] != HIDDEN:
                 continue
+            if rec:
+                fl += _rec(ev_cell, ev_kind, ev_n, i, EV_CENTRE)
+                for k in range(in_cnt[i]):                                 # senders lose an own axon
+                    fl += _rec(ev_cell, ev_kind, ev_n, in_src[i, k], EV_OWN_AXON)
             while in_cnt[i] > 0:
                 fl += _remove_axon(in_src[i, in_cnt[i] - 1], i, in_src, in_w, in_cnt, out_dst, out_cnt)
             while out_cnt[i] > 0:

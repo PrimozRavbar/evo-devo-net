@@ -21,6 +21,7 @@ from evo_devo_net.genome.es import (ELITE_TOL, Adam, EliteGA, SepCMA, elite_step
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
 _CFG = None
+SLEEP_C_DEC = 2e-3
 
 
 def _init(cfg):
@@ -65,6 +66,8 @@ def parse():
         cfg.run_seed = a.seed
     if cfg.pop_noise > 0:
         cfg.pop = 1
+    if cfg.sleep and cfg.c_dec == GameConfig.c_dec:
+        cfg.c_dec = SLEEP_C_DEC                                            # fixed decision cost with --sleep 1 (printed in config)
     return a, cfg
 
 
@@ -135,6 +138,9 @@ def main():
                                 "es_detail": {"openai": "antithetic pairs, Adam", "cma": f"sep-CMA, mirrored, lambda {2 * a.pairs}, mu {a.pairs} log weights, CSA, sigma0 {a.sigma}",
                                               "elite_ga": f"(mu+lambda), mu {a.ga_mu}, lambda {2 * a.pairs} antithetic children, fixed sigma {a.sigma}, parents re-scored"}[a.es], "workers": a.workers, "numba": HAVE_NUMBA,
                                 "policy_flops_per_decision": spec.flops,
+                                "sleep_detail": ("SLEEP(amount): next decision after round(K * 2^(3 (amount + 1))) steps; early wake at t+1 "
+                                                 "for sleepers within R of a divide/die, or owning an axon removed by a death; "
+                                                 f"bucket queue, all scheduler ops in learn_fl; c_dec {cfg.c_dec} fixed") if cfg.sleep else None,
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
                                 "EDIT_SCALE": netmod.EDIT_SCALE, "WIRE_SCALE": netmod.WIRE_SCALE,
                                 "N_SLOTS": netmod.N_SLOTS, "AMT_NOISE": AMT_NOISE, "elite": a.elite,
@@ -256,7 +262,10 @@ def evaluate(thetas, seeds, pool):
         rr = res[i * K:(i + 1) * K]
         info.append(dict(score=float(np.mean([r["score"] for r in rr])), N=float(np.mean([r["N"] for r in rr])),
                          axons=float(np.mean([r["axons"] for r in rr])), n_motor=float(np.mean([r["n_motor"] for r in rr])),
-                         n_srow=float(np.mean([r["n_srow"] for r in rr]))))
+                         n_srow=float(np.mean([r["n_srow"] for r in rr])),
+                         ret=float(np.mean([r["ret"] for r in rr])), ax_cost=float(np.mean([r["ax_cost"] for r in rr])),
+                         dec_cost=float(np.mean([r["dec_cost"] for r in rr])), n_wake=float(np.mean([r["n_wake"] for r in rr])),
+                         dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr]))))
     return np.array([d["score"] for d in info]), res, info
 
 
@@ -274,6 +283,15 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
     cums[2] += learn
     ops = sum(r["ops"] for r in res)
     opf = " ".join(f"{n}={c / max(ops.sum(), 1):.2f}" for n, c in zip(OP_NAMES, ops))
+    if a.sleep:                                                            # score split, decisions per HN, ratio with noise+readout
+        while len(cums) < 5:
+            cums.append(0)
+        cums[3] += sum(r["noise_fl"] for r in res)
+        cums[4] += sum(r["ro_fl"] for r in res)
+        pdpn = np.mean([r["n_dec"] / max(r["N"], 1) for r in pop])
+        extra += (f"centre_ret {cn['ret']:.1f} centre_axcost {cn['ax_cost']:.3f} centre_deccost {cn['dec_cost']:.3f} "
+                  f"centre_dec/HN {cn['dpn']:.2f} centre_wakes {cn['n_wake']:.0f} dec/HN mean {pdpn:.2f} "
+                  f"ratio_cum_incl_noise_ro {cums[2] / max(cums[1] + cums[3] + cums[4], 1):.3f} ")
     log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
@@ -295,6 +313,8 @@ def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_lear
     else:
         es = SepCMA(theta, a.sigma, lam, a.seed) if a.es == "cma" else EliteGA(theta, a.sigma, a.ga_mu, lam, a.seed)
     cums = [cum_steps, cum_fwd, cum_learn]
+    if a.resume and a.ckpt and os.path.exists(a.ckpt + ".pkl"):
+        cums += list(st.get("cum_nr", []))
     for it in range(it0, a.iters):
         t0 = time.time()
         sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
@@ -317,7 +337,7 @@ def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_lear
         if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
             os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
             with open(a.ckpt + ".pkl", "wb") as f:
-                pickle.dump(dict(es=es, it=it, cum_steps=cums[0], cum_fwd=cums[1], cum_learn=cums[2]), f)
+                pickle.dump(dict(es=es, it=it, cum_steps=cums[0], cum_fwd=cums[1], cum_learn=cums[2], cum_nr=cums[3:]), f)
     if pool:
         pool.close()
 

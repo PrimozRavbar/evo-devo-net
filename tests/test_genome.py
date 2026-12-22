@@ -22,7 +22,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_o
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
               net.birth_role, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
-              np.tile(np.asarray(key, float), (n, 1)))
+              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64))
     return done
 
 
@@ -675,3 +675,95 @@ def test_pop_off_identical():
     th = 3 * cfg.spec().init(2)
     r, r1 = run_episode(th, cfg, 4), run_episode(th, cfg1, 4)
     assert r["score"] == r1["score"] and r1["ro_fl"] == 0 and r1["noise_fl"] == 0
+
+
+def _sleep_cfg(**kw):
+    return GameConfig(**{**SMALL, "T_g": 400, "det": 1, **kw})
+
+
+def _insert_sleep_logit(cfg0, th0, b_sleep):
+    """theta for cfg0 + sleep: same weights, one extra op logit (last op) with bias b_sleep."""
+    s0, s1 = cfg0.spec(), GameConfig(**{**cfg0.dict(), "sleep": 1}).spec()
+    W1, b1, W2, b2 = s0.unpack(th0)
+    k = s0.n_ops
+    W2n = np.insert(W2, k, 0.0, axis=1)
+    b2n = np.insert(b2, k, b_sleep)
+    th = np.concatenate([W1.ravel(), b1, W2n.ravel(), b2n])
+    assert th.size == s1.P
+    return th
+
+
+def test_sleep_never_chosen_matches_base_schedule():
+    """SLEEP logit -1e6 (det 1): same decisions (step, ids, ops) and same final net as without --sleep."""
+    for morph in (0, 1):
+        cfg0 = _sleep_cfg(morph=morph)
+        th0 = _biased_theta(cfg0)
+        cfg1 = GameConfig(**{**cfg0.dict(), "sleep": 1})
+        th1 = _insert_sleep_logit(cfg0, th0, -1e6)
+        t0, t1 = {}, {}
+        r0, r1 = run_episode(th0, cfg0, 3, trace=t0), run_episode(th1, cfg1, 3, trace=t1)
+        assert len(t0["dec"]) == len(t1["dec"]) > 0
+        for a, b in zip(t0["dec"], t1["dec"]):
+            assert a[0] == b[0] and np.array_equal(a[1], b[1]) and np.array_equal(a[2], b[2])
+        for a, b in zip(t0["net"].snapshot(), t1["net"].snapshot()):
+            assert np.array_equal(a, b)
+        assert r0["ret"] == r1["ret"] and r0["n_dec"] == r1["n_dec"] and r1["n_wake"] == 0
+        assert r1["learn_fl"] != r0["learn_fl"]                           # scheduler counted, no per-step clock
+
+
+def test_sleep_cuts_decisions_and_never_writes_net():
+    """SLEEP always chosen (amount 1 -> 64K): each seed HN decides once; net stays the seed."""
+    cfg0 = _sleep_cfg(T_g=300)                                             # 64K = 320 > T_g
+    th0 = cfg0.spec().init(0)
+    th1 = _insert_sleep_logit(cfg0, th0, 1e6)
+    cfg1 = GameConfig(**{**cfg0.dict(), "sleep": 1})
+    s1 = cfg1.spec()
+    th1 = th1.copy()
+    s1.unpack(th1)[3][-1] = 1e6                                            # amount logit -> tanh = 1
+    tr = {}
+    r = run_episode(th1, cfg1, 3, trace=tr)
+    seed = Net(cfg1.H, cfg1.W, cfg1.R, cfg1.FI, cfg1.FO, cfg1.n_hidden0)
+    for a, b in zip(seed.snapshot(), tr["net"].snapshot()):
+        assert np.array_equal(a, b)
+    assert r["n_dec"] == r["N"] == seed.n_alive() and r["ops"][-1] == r["n_dec"]
+
+
+def test_sleep_steps_range():
+    from evo_devo_net.genome.episode import sleep_steps
+    assert list(sleep_steps(40, np.array([-1.0, 0.0, 1.0]))) == [40, 320, 2560]
+
+
+def test_wake_events_local_once_and_counted():
+    from evo_devo_net.genome.net import wake_events, EV_CENTRE, EV_OWN_AXON
+    net = Net(8, 24, 2, 32, 32, 16)
+    C = net.C
+    asleep = np.zeros(C, np.bool_)
+    wake_t = np.full(C, 1000, np.int64)
+    alive = np.flatnonzero(net.role >= 0)
+    asleep[alive] = True
+    c = int(np.flatnonzero(net.role == HIDDEN)[0])
+    far = [j for j in alive if max(abs(j // 24 - c // 24), abs(j % 24 - c % 24)) > 2]
+    own = far[0]
+    ev_c = np.array([c, c, own], np.int64)                                 # same centre twice: one wake each
+    ev_k = np.array([EV_CENTRE, EV_CENTRE, EV_OWN_AXON], np.int64)
+    woke = np.empty(100, np.int64)
+    nw, fl = wake_events(ev_c, ev_k, 3, 10, 8, 24, 2, net.role, net.quiet, asleep, wake_t, woke)
+    w = set(woke[:nw].tolist())
+    near = {j for j in alive if max(abs(j // 24 - c // 24), abs(j % 24 - c % 24)) <= 2}
+    assert w == near | {own} and nw == len(w) and fl > 0
+    assert (wake_t[list(w)] == 11).all() and not asleep[list(w)].any()
+    assert all(wake_t[j] == 1000 for j in far[1:])
+
+
+def test_sleep_early_wake_on_neighbour_division():
+    """Episode with sleep + divide: wakes happen and are bounded by decisions; net invariants hold."""
+    cfg0 = _sleep_cfg(det=2, run_seed=0)
+    th0 = _biased_theta(cfg0, 1)
+    th1 = _insert_sleep_logit(cfg0, th0, 2.0)
+    cfg1 = GameConfig(**{**cfg0.dict(), "sleep": 1})
+    tr = {}
+    r = run_episode(th1, cfg1, 4, trace=tr)
+    tr["net"].check()
+    assert r["ops"][-1] > 0 and r["n_wake"] > 0 and r["n_wake"] <= r["n_dec"]
+    for t, dec, *_ in tr["dec"]:
+        assert len(np.unique(dec)) == len(dec)
