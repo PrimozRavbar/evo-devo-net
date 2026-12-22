@@ -16,7 +16,7 @@ import numpy as np
 import evo_devo_net.genome.net as netmod
 from evo_devo_net.genome.policy import AMT_NOISE
 from evo_devo_net.genome.episode import GameConfig, run_episode
-from evo_devo_net.genome.es import (ELITE_TOL, Adam, elite_step, ep_seed, es_grad, es_update_flops, noise,
+from evo_devo_net.genome.es import (ELITE_TOL, Adam, EliteGA, SepCMA, elite_step, ep_seed, es_grad, es_update_flops, noise,
                                     rs_pick, top_mu_grad, top_mu_weights)
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
@@ -51,6 +51,11 @@ def parse():
     p.add_argument("--resume", action="store_true")
     p.add_argument("--top-mu", type=int, default=0, help="M > 0: gradient from the top M perturbed scores, log-rank weights")
     p.add_argument("--rs-init", type=int, default=0, help="R > 0: start at the best (min over 2 seeds, det2) of R random genomes")
+    p.add_argument("--es", choices=["openai", "cma", "elite_ga"], default="openai")
+    p.add_argument("--eval-seeds", type=int, default=0,
+                   help="K >= 1: every candidate scored as the mean over K episode seeds shared by the whole generation; "
+                        "0: legacy (openai: one seed per pair; cma/elite_ga: 1 shared seed)")
+    p.add_argument("--ga-mu", type=int, default=4)
     p.add_argument("--elite", type=int, default=0, help="1: revert the update if the new centre scores < old centre - tol on the same seed")
     p.add_argument("--control-timing", type=int, default=0, help="CONTROL: time one episode at a forced net of ~N HNs")
     p.add_argument("--control-fanin", type=int, default=16)
@@ -124,7 +129,9 @@ def main():
         cum_fwd, cum_learn = int(z["cum_fwd"]), int(z["cum_learn"])
         log(f"resumed from {a.ckpt} at iter {it0}")
     log("config " + json.dumps({**cfg.dict(), "P": P, "N_cap": cfg.H * cfg.W, "pairs": a.pairs, "sigma": a.sigma, "init_scale": a.init_scale,
-                                "lr": a.lr, "seed": a.seed, "workers": a.workers, "numba": HAVE_NUMBA,
+                                "lr": a.lr, "seed": a.seed, "es": a.es, "eval_seeds": a.eval_seeds,
+                                "es_detail": {"openai": "antithetic pairs, Adam", "cma": f"sep-CMA, mirrored, lambda {2 * a.pairs}, mu {a.pairs} log weights, CSA, sigma0 {a.sigma}",
+                                              "elite_ga": f"(mu+lambda), mu {a.ga_mu}, lambda {2 * a.pairs} antithetic children, fixed sigma {a.sigma}, parents re-scored"}[a.es], "workers": a.workers, "numba": HAVE_NUMBA,
                                 "policy_flops_per_decision": spec.flops,
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
                                 "EDIT_SCALE": netmod.EDIT_SCALE, "WIRE_SCALE": netmod.WIRE_SCALE,
@@ -153,8 +160,36 @@ def main():
         cum_fwd += f_rs
         cum_learn += l_rs
         log(msg)
+    if a.es != "openai":
+        return run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_learn)
     for it in range(it0, a.iters):
         t0 = time.time()
+        K = a.eval_seeds
+        if K:                                                              # shared seeds, mean over K
+            sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
+            eps = np.stack([noise(a.seed, it, k, P) for k in range(a.pairs)])
+            ths = [theta + a.sigma * eps[k] for k in range(a.pairs)] + [theta - a.sigma * eps[k] for k in range(a.pairs)]
+            sc, res, _ = evaluate(ths, sh, pool)
+            seeds = sh
+            g = top_mu_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma, a.top_mu) if a.top_mu else \
+                es_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma)
+            cres = []
+
+            def centre_eval(th_old, th_new):
+                s2, r2, info = evaluate([th_old, th_new], sh, pool)
+                cres.extend(info)
+                cres_res.extend(r2)
+                return s2[0], s2[1]
+
+            cres_res = []
+            theta, centre, reverted = elite_step(theta, opt, g, centre_eval, bool(a.elite))
+            res = res + cres_res
+            npop = 2 * a.pairs * K
+            log_it(a, it, t0, res, npop, sc, centre, reverted, cres[0] if reverted else cres[1], P, log,
+                   es_update_flops(a.pairs, P), cums := [cum_steps, cum_fwd, cum_learn])
+            cum_steps, cum_fwd, cum_learn = cums
+            save_ckpt(a, it, theta, opt, cum_steps, cum_fwd, cum_learn)
+            continue
         eps = np.stack([noise(a.seed, it, k, P) for k in range(a.pairs)])
         seeds = [ep_seed(a.seed, it, k) for k in range(a.pairs)]
         jobs = [(theta + a.sigma * eps[k], seeds[k]) for k in range(a.pairs)] + \
@@ -194,10 +229,91 @@ def main():
             f"ops [{opf}] wall {time.time() - t0:.1f}s fwd_fl/step {fwd / steps:.0f} "
             f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} ratio_cum {cum_learn / max(cum_fwd, 1):.3f} "
             f"noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f}")
+        save_ckpt(a, it, theta, opt, cum_steps, cum_fwd, cum_learn)
+    if pool:
+        pool.close()
+
+
+def save_ckpt(a, it, theta, opt, cum_steps, cum_fwd, cum_learn):
+    if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
+        os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
+        np.savez(a.ckpt, theta=theta, m=opt.m, v=opt.v, t=opt.t, it=it, cum_steps=cum_steps,
+                 cum_fwd=cum_fwd, cum_learn=cum_learn)
+
+
+def evaluate(thetas, seeds, pool):
+    """Each theta on every shared seed. Returns mean scores, all episode results, and per-theta info
+    (mean score, mean N / axons over its seeds)."""
+    jobs = [(th, s) for th in thetas for s in seeds]
+    res = pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
+    K = len(seeds)
+    info = []
+    for i in range(len(thetas)):
+        rr = res[i * K:(i + 1) * K]
+        info.append(dict(score=float(np.mean([r["score"] for r in rr])), N=float(np.mean([r["N"] for r in rr])),
+                         axons=float(np.mean([r["axons"] for r in rr])), n_motor=float(np.mean([r["n_motor"] for r in rr])),
+                         n_srow=float(np.mean([r["n_srow"] for r in rr]))))
+    return np.array([d["score"] for d in info]), res, info
+
+
+def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, extra=""):
+    """One log line; updates cums = [steps, fwd, learn] in place (all episodes counted)."""
+    pop = res[:npop]
+    ret = np.array([r["ret"] for r in pop])
+    N = np.array([r["N"] for r in pop])
+    ax = np.array([r["axons"] for r in pop])
+    steps = sum(r["steps"] for r in res)
+    fwd = sum(r["fwd_fl"] for r in res)
+    learn = sum(r["learn_fl"] for r in res) + es_fl
+    cums[0] += steps
+    cums[1] += fwd
+    cums[2] += learn
+    ops = sum(r["ops"] for r in res)
+    opf = " ".join(f"{n}={c / max(ops.sum(), 1):.2f}" for n, c in zip(OP_NAMES, ops))
+    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
+        f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
+        f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
+        f"N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} {extra}ops [{opf}] wall {time.time() - t0:.1f}s "
+        f"fwd_fl/step {fwd / steps:.0f} learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} "
+        f"ratio_cum {cums[2] / max(cums[1], 1):.3f} noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f}")
+
+
+def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_learn):
+    """sep-CMA-ES or (mu+lambda) elite GA. All candidates of a generation share the same K episode seeds."""
+    import pickle
+    K = max(a.eval_seeds, 1)
+    lam = 2 * a.pairs
+    if a.resume and a.ckpt and os.path.exists(a.ckpt + ".pkl"):
+        with open(a.ckpt + ".pkl", "rb") as f:
+            st = pickle.load(f)
+        es, it0, cum_steps, cum_fwd, cum_learn = st["es"], st["it"] + 1, st["cum_steps"], st["cum_fwd"], st["cum_learn"]
+        log(f"resumed from {a.ckpt}.pkl at iter {it0}")
+    else:
+        es = SepCMA(theta, a.sigma, lam, a.seed) if a.es == "cma" else EliteGA(theta, a.sigma, a.ga_mu, lam, a.seed)
+    cums = [cum_steps, cum_fwd, cum_learn]
+    for it in range(it0, a.iters):
+        t0 = time.time()
+        sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
+        cands = es.ask(it)
+        if a.es == "cma":
+            sc, res, info = evaluate(cands, sh, pool)
+            es.tell(sc)
+            csc, cres, cinfo = evaluate([es.m], sh, pool)                  # the new mean, same seeds (counted)
+            centre, cn, extra = csc[0], cinfo[0], f"sigma {es.sigma:.4f} Cmean {es.C.mean():.3f} "
+            res = res + cres
+            npop = lam * K
+        else:
+            n_par = len(es.parents)
+            sc, res, info = evaluate(cands, sh, pool)                      # parents re-scored on this generation's seeds
+            centre, cn = sc[0], info[0]                                    # last generation's top parent, re-scored
+            es.tell(sc)
+            extra = f"parents {n_par} "
+            npop = len(cands) * K
+        log_it(a, it, t0, res, npop, sc, centre, False, cn, spec.P, log, es.flops(), cums, extra)
         if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
             os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
-            np.savez(a.ckpt, theta=theta, m=opt.m, v=opt.v, t=opt.t, it=it, cum_steps=cum_steps,
-                     cum_fwd=cum_fwd, cum_learn=cum_learn)
+            with open(a.ckpt + ".pkl", "wb") as f:
+                pickle.dump(dict(es=es, it=it, cum_steps=cums[0], cum_fwd=cums[1], cum_learn=cums[2]), f)
     if pool:
         pool.close()
 

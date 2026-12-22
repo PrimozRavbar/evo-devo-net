@@ -556,3 +556,48 @@ def test_rf_noise_off_identical():
     a = run_episode(th, GameConfig(**SMALL, det=2, run_seed=0), 4)["score"]
     b = run_episode(th, GameConfig(**SMALL, det=2, run_seed=0, rf_sensors=0, unit_noise=0.0, rf_span=99), 4)["score"]
     assert a == b
+
+
+def test_sep_cma_mirrored_rank_based_and_converges():
+    P = 10
+    es = es_mod.SepCMA(np.ones(P), 0.3, 8, seed=0)
+    c = es.ask(0)
+    assert np.allclose(es.ys[:4], -es.ys[4:]) and len(c) == 8
+    f = lambda x: -np.sum(x ** 2)
+    es2 = es_mod.SepCMA(np.ones(P), 0.3, 8, seed=0)
+    es2.ask(0)
+    sc = np.array([f(x) for x in c])
+    es.tell(sc)
+    es2.tell(sc * 7 + 100)                                                 # ranks only
+    assert np.allclose(es.m, es2.m) and np.isclose(es.sigma, es2.sigma) and np.allclose(es.C, es2.C)
+    es = es_mod.SepCMA(np.ones(P), 0.3, 8, seed=0)
+    for it in range(150):
+        cands = es.ask(it)
+        es.tell(np.array([f(x) for x in cands]))
+    assert np.sum(es.m ** 2) < 1e-2 * P and es.flops() > 0
+
+
+def test_elite_ga_rescore_antithetic_and_select():
+    P = 6
+    ga = es_mod.EliteGA(np.zeros(P), 0.1, 4, 8, seed=1)
+    c = ga.ask(0)
+    assert len(c) == 1 + 8 and np.allclose(c[1] + c[2], 2 * c[0])        # parent first, then +/- pairs
+    sc = np.arange(9, dtype=float)
+    ga.tell(sc)
+    assert len(ga.parents) == 4 and np.allclose(ga.parents[0], c[8])
+    c2 = ga.ask(1)
+    assert len(c2) == 4 + 8 and all(np.array_equal(a, b) for a, b in zip(c2[:4], ga.parents))   # parents re-scored
+    assert np.allclose(c2[4] + c2[5], 2 * ga.parents[0]) and np.allclose(c2[6] + c2[7], 2 * ga.parents[1])
+    sc2 = np.zeros(12); sc2[2] = 5                                         # an old parent can survive on new scores
+    ga.tell(sc2)
+    assert np.array_equal(ga.parents[0], c2[2])
+
+
+def test_eval_seeds_counted(tmp_path):
+    for es, per_gen in [("cma", (4 + 1) * 2), ("elite_ga", (1 + 4) * 2), ("openai", (4 + 2) * 2)]:
+        log = tmp_path / f"{es}.log"
+        subprocess.run([sys.executable, "train_genome.py", "--H", "8", "--W", "24", "--T-g", "30", "--T-s", "20",
+                        "--K", "5", "--pairs", "2", "--workers", "1", "--iters", "1", "--es", es, "--eval-seeds", "2",
+                        "--det", "2", "--log", str(log)], check=True, capture_output=True)
+        line = [l for l in log.read_text().splitlines() if l.startswith("it 0")][0]
+        assert f" steps {per_gen * 50} " in line, (es, line[:60])
