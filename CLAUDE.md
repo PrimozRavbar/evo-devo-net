@@ -7,6 +7,9 @@
   plus dopamine.
 - **MAPPO decides everything**: every weight change, connection, cut, price, division. Nothing else
   changes the net.
+- **The shared policy is the learner.** Structure emerges from that policy, executed locally by every
+  HN (like a genome executed by cells). Credit goes to the shared policy, not to individual HNs.
+  Global dopamine is acceptable, but it is not the goal: don't chase per-HN credit from dopamine.
 - **No backprop in the hypernet**, and nothing like it. No global market, no external learner.
 - **Nothing like backprop in cost either.** No credit that flows backward through the net (no
   pass-on of payments to suppliers, hop by hop), and learning must cost far less than backprop: count
@@ -17,7 +20,11 @@
   as a substitute for agent decisions.
 - Agents are added by division and removed by death. Structure must emerge: don't force it.
 - No ramping of prices or fees.
-- Goal: energy-efficient, scalable AI. Priority: grow the hypernet bigger.
+- Goal: revolutionize AI: learning cost far below backprop, inside the framework. Priority: grow the
+  hypernet bigger; the final N must be much larger than the shared policy.
+- Games may go beyond axons: HNs interact and compete under constraints (signals, trade, territory,
+  resources, division, death). Solutions must emerge: no rules aimed at an observed failure.
+- Every seed runs to full length and is reported, failures included.
 - Controls and baselines may break the framework (e.g. PPO with backprop, scripted rules) if they
   are cheap, declared as a control before launch, and reported only as a control, never as a
   result of the system.
