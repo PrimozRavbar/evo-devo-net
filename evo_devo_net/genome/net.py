@@ -100,7 +100,7 @@ def ema_update(x, ema_m, ema_v, role, a):
 
 @njit
 def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt, out_dst, out_cnt,
-              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale):
+              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm):
     """Local observation of each deciding HN (+ dopamine). Returns flops (reads/compares counted).
     morph: + own position (row, column offset from the sensor centre), 2 chemical concentrations and
     their gradients (dy, dx) at its cell, own type state m."""
@@ -129,7 +129,7 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
                 for k in range(in_cnt[j]):
                     fl += 1
                     if in_src[j, k] == i:
-                        o[10 + 2 * s] = in_w[j, k] / W_MAX
+                        o[10 + 2 * s] = in_w[j, k] / wm
                         break
                 o[11 + 2 * s] = ema_m[j]
                 fl += 3
@@ -268,14 +268,18 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
     ev_cell/ev_kind (len 0: off): local events for the sleep scheduler (divide/die centre, owner of
     an axon removed by a death, newborn), ev_n[0] = count; each record is counted (2 ops).
-    wn[n]: max axons decision n's WIRE adds (BUNDLE by default; --bundle B; the policy's count head with --wire-count)."""
+    wn[n]: max axons decision n's WIRE adds (BUNDLE by default; --bundle B; the policy's count head with --wire-count).
+    wm: weight bound (--w-max, default W_MAX); EDIT_W step and WIRE weight scale by wm / W_MAX (fixed).
+    A WIRE whose targets are all at their fan-in cap (or the sender at its fan-out cap) adds nothing."""
     fl = 0
+    es = EDIT_SCALE * (wm / W_MAX)
+    ws = WIRE_SCALE * (wm / W_MAX)
     rec = ev_cell.shape[0] > 0
     for n in range(dec.shape[0]):
         i = dec[n]
@@ -292,8 +296,8 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             if o == EDIT_W:
                 fl += in_cnt[j] + 4
                 k = _find_in(in_src, in_cnt, j, i)
-                w = in_w[j, k] + EDIT_SCALE * a
-                in_w[j, k] = min(max(w, -W_MAX), W_MAX)
+                w = in_w[j, k] + es * a
+                in_w[j, k] = min(max(w, -wm), wm)
             else:
                 fl += _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt)
             done[o] += 1
@@ -306,7 +310,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             fl += 8
         elif o == WIRE and morph:                                          # key-ranked bundle: top wn[n] dot(key, tag)
             y0, x0 = i // W, i % W
-            w = min(max(WIRE_SCALE * a, -W_MAX), W_MAX)
+            w = min(max(ws * a, -wm), wm)
             nc = 0
             cand = np.empty((2 * R + 1) ** 2, np.int64)
             score = np.empty((2 * R + 1) ** 2)
@@ -358,7 +362,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             if sy == 0 and sx == 0:
                 continue
             y0, x0 = i // W, i % W
-            w = min(max(WIRE_SCALE * a, -W_MAX), W_MAX)
+            w = min(max(ws * a, -wm), wm)
             made = 0
             for ey in range(-R, R + 1):                                    # fixed row-major scan of the sector
                 for ex in range(-R, R + 1):

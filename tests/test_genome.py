@@ -14,7 +14,7 @@ from evo_devo_net.genome.policy import PolicySpec, hash_uniform
 SMALL = dict(H=8, W=24, T_g=60, T_s=40, K=5)
 
 
-def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6, bundle=BUNDLE):
+def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6, bundle=BUNDLE, wm=3.0):
     n = len(ids)
     done = np.zeros(N_OPS_ALL, np.int64)
     f = lambda v, dt: np.full(n, v, dt)
@@ -22,7 +22,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_o
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
               net.birth_role, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
-              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64), f(bundle, np.int64))
+              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64), f(bundle, np.int64), wm)
     return done
 
 
@@ -836,3 +836,48 @@ def test_birth2_bundle_never_writes_in_scoring_and_counts_scheduler():
     r = run_episode(3 * cfg.spec().init(1), cfg, 5)                        # asserts snapshot equality inside
     assert r["learn_fl"] >= r["n_dec"] * cfg.spec().flops
     assert 0 <= r["fanin"] <= cfg.FI
+
+
+def test_quantal_w_max_scales_wire_edit_and_obs():
+    """--w-max Wm: WIRE w = (Wm/3) * amount clipped to +-Wm, EDIT_W step 0.5 * Wm/3, obs w / Wm (fixed)."""
+    wm = 0.08
+    net = Net(12, 24, 2, 64, 8, 16)
+    net.role[(net.role < 0)] = HIDDEN
+    i = 6 * 24 + 12
+    _apply(net, [i], WIRE, dy=1, dx=0, amt=0.9, wm=wm, bundle=24)
+    j = net.out_dst[i, 0]
+    k = int(np.flatnonzero(net.in_src[j, : net.in_cnt[j]] == i)[0])
+    assert np.isclose(net.in_w[j, k], 0.9 * wm / 3.0) and np.abs(net.in_w).max() <= wm
+    _apply(net, [i], EDIT_W, slot=0, amt=1.0, wm=wm)
+    jj = net.out_dst[i, 0]
+    kk = int(np.flatnonzero(net.in_src[jj, : net.in_cnt[jj]] == i)[0])
+    assert np.isclose(net.in_w[jj, kk], min(0.9 * wm / 3.0 + 0.5 * wm / 3.0, wm))
+    for _ in range(10):
+        _apply(net, [i], EDIT_W, slot=0, amt=1.0, wm=wm)
+    assert np.abs(net.in_w).max() <= wm + 1e-15
+    cfg = GameConfig(**{**SMALL, "w_max": wm, "fan_out": 8, "FI": 64})
+    assert cfg.fo() == 8 and cfg.net().FO == 8 and GameConfig(**SMALL).fo() == 32
+
+
+def test_quantal_fan_out_cap_rejects_wire_no_cut():
+    """At the fan-out cap a WIRE adds nothing and never removes or moves an existing axon."""
+    net = Net(12, 24, 2, 64, 8, 16)
+    net.role[(net.role < 0)] = HIDDEN
+    i = 6 * 24 + 12
+    _apply(net, [i], WIRE, dy=1, dx=0, bundle=24, wm=0.08)
+    assert net.out_cnt[i] == 8
+    before = [a.copy() for a in (net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt)]
+    d = _apply(net, [i], WIRE, dy=-1, dx=0, bundle=24, wm=0.08)
+    assert d[WIRE] == 0
+    for a, b in zip(before, (net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt)):
+        assert np.array_equal(a, b)
+    net.check()
+
+
+def test_quantal_episode_respects_caps():
+    cfg = _b2_cfg(morph=1, hidden=11, multi_divide=1, norm=0, bundle=24, w_max=0.08, fan_out=8, FI=64)
+    tr = {}
+    r = run_episode(3 * cfg.spec().init(1), cfg, 5, trace=tr)
+    net = tr["net"]
+    assert (net.out_cnt <= 8).all() and np.abs(net.in_w).max() <= 0.08 and (net.in_cnt <= 64).all()
+    assert 0 <= r["fanout"] <= 8

@@ -38,7 +38,8 @@ def parse():
     p = argparse.ArgumentParser()
     d = GameConfig()
     for k, v in d.dict().items():
-        p.add_argument("--" + k.replace("_", "-"), type=type(v), default=v)
+        names = ["--" + k.replace("_", "-")] + (["--fi"] if k == "FI" else [])   # --fi: alias of --FI (fan-in cap)
+        p.add_argument(*names, dest=k, type=type(v), default=v)
     p.add_argument("--iters", type=int, default=100)
     p.add_argument("--pairs", type=int, default=16)
     p.add_argument("--sigma", type=float, default=0.02)
@@ -160,7 +161,12 @@ def main():
                                 "pop_noise_detail": "pop_noise * N(0,1): sensors hash(ep_seed, cell, t + 2e7), hidden+motor hash(ep_seed, cell, t + 1e7); growth+scoring; noise and readout ops logged separately (not fwd, not learn)",
                                 "MU_SCALE": netmod.MU_SCALE, "tau_max": netmod.JOINT_LIMIT,
                                 "mu_blocks": "6 equal column blocks of mu_span//6, centred; seed motors at block centres",
-                                "FI_cap": cfg.FI, "FO_cap": cfg.FO,
+                                "FI_cap": cfg.FI, "FO_cap": cfg.fo(),
+                                "FI_geom_max": (2 * cfg.R + 1) ** 2 - 1,
+                                "w_max_detail": {"w_max": cfg.w_max, "EDIT_step": netmod.EDIT_SCALE * cfg.w_max / netmod.W_MAX,
+                                                 "WIRE_w": f"{netmod.WIRE_SCALE * cfg.w_max / netmod.W_MAX} * amount, clip +-{cfg.w_max}",
+                                                 "obs_own_axon_w": f"w / {cfg.w_max}",
+                                                 "cap_hit": "WIRE adds nothing to capped targets / capped sender; no auto-cut or reroute"},
                                 "morph_consts": {"M_DIM": netmod.M_DIM, "KEY_DIM": netmod.KEY_DIM, "CHEM_R": netmod.CHEM_R,
                                                  "CHEM_DECAY": netmod.CHEM_DECAY, "OBS_MORPH": netmod.OBS_MORPH,
                                                  "pos_scale": "col offset / (sensor_span/2)", "obs_dim": spec.obs_dim,
@@ -271,7 +277,8 @@ def evaluate(thetas, seeds, pool):
                          dec_cost=float(np.mean([r["dec_cost"] for r in rr])), n_wake=float(np.mean([r["n_wake"] for r in rr])),
                          dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr])),
                          dpe=float(np.mean([r["n_dec"] / max(r["n_ever"], 1) for r in rr])),
-                         fanin=float(np.mean([r["fanin"] for r in rr]))))
+                         fanin=float(np.mean([r["fanin"] for r in rr])),
+                         fanout=float(np.mean([r["fanout"] for r in rr]))))
     return np.array([d["score"] for d in info]), res, info
 
 
@@ -303,6 +310,9 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
                   f"dec/HN_ever mean {np.mean([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
                   f"dec/HN_ever max {np.max([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
                   f"fanin mean {np.mean([r['fanin'] for r in pop]):.2f} ")
+    if a.w_max != GameConfig.w_max or a.fan_out or a.FI != GameConfig.FI:   # quantal synapses: fan-in/out, N, axons
+        extra += (f"centre_fanin {cn['fanin']:.2f} centre_fanout {cn['fanout']:.2f} "
+                  f"fanin mean {np.mean([r['fanin'] for r in pop]):.2f} fanout mean {np.mean([r['fanout'] for r in pop]):.2f} ")
     log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "

@@ -55,13 +55,18 @@ class GameConfig:
                                    #    child: birth step + 1) and t2 steps later, then never again (bucket queue)
     t2: int = 100                  # birth2: gap between an HN's two decisions
     bundle: int = BUNDLE           # WIRE: max axons per decision
+    w_max: float = 3.0             # weight bound Wm (fixed); EDIT_W step, WIRE weight and the own-axon weight obs scale by Wm / 3
+    fan_out: int = 0               # Fo > 0: fan-out cap Fo (replaces FO); 0: FO unchanged
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
 
+    def fo(self) -> int:
+        return self.fan_out if self.fan_out > 0 else self.FO
+
     def net(self) -> Net:
-        return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
+        return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
                    self.pop, self.pop_noise)
@@ -243,8 +248,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         obs = obs_buf[: dec.size]
         learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                               net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
-                              cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, cfg.T_g, base, dopamine,
-                              cfg.morph, net.m, net.chem, net.cx, net.pos_scale)
+                              cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, cfg.T_g, base, dopamine,
+                              cfg.morph, net.m, net.chem, net.cx, net.pos_scale, cfg.w_max)
         u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
         acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
         if spec.n_count:                                                   # policy's WIRE count head -> 0..bundle
@@ -271,14 +276,14 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             ev_n[0] = 0
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
-                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
+                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                   net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                  ev_cell, ev_kind, ev_n, wn) if (cfg.sleep or b2) else \
+                  ev_cell, ev_kind, ev_n, wn, cfg.w_max) if (cfg.sleep or b2) else \
                   apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
-                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
+                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                   net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                  no_ev, no_ev, ev_n, wn)
+                  no_ev, no_ev, ev_n, wn, cfg.w_max)
         if b2:
             f3, nb = birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first)
             learn_fl += f3
@@ -290,6 +295,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     n_end, ax_end = net.n_alive(), net.n_axons()
     rcv = (net.role == 1) | (net.role == 2)
     fanin = float(net.in_cnt[rcv].mean()) if rcv.any() else 0.0           # mean fan-in over hidden + motor HNs
+    snd = (net.role == 0) | (net.role == 2)
+    fanout = float(net.out_cnt[snd].mean()) if snd.any() else 0.0         # mean fan-out over sensor + hidden HNs
     n_motor = int((net.role == 1).sum())
     n_srow = int((net.role[: net.W] >= 0).sum())
     t1 = time.time()
@@ -316,6 +323,6 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if trace is not None:
         trace["net"] = net
     return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret,
-                ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
+                ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, fanout=fanout, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)
