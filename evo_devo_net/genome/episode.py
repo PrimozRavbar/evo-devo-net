@@ -57,6 +57,8 @@ class GameConfig:
     bundle: int = BUNDLE           # WIRE: max axons per decision
     w_max: float = 3.0             # weight bound Wm (fixed); EDIT_W step, WIRE weight and the own-axon weight obs scale by Wm / 3
     fan_out: int = 0               # Fo > 0: fan-out cap Fo (replaces FO); 0: FO unchanged
+    binary: int = 0                # 1 (needs pools): hidden x = sign(sum w x + b), sign(0)=0; sensor unit c = sign(obs_n - theta_c),
+                                   #    theta_c fixed hash of cell in [-2 sd, 2 sd]; motor x = clip(mean of w x over live inputs)
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
 
     def wc(self) -> int:
@@ -69,7 +71,7 @@ class GameConfig:
         return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
-                   self.pop, self.pop_noise)
+                   self.pop, self.pop_noise, self.binary)
 
     def spec(self) -> PolicySpec:
         s = 1 if self.sleep else 0                                         # SLEEP is the last op logit

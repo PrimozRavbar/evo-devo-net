@@ -881,3 +881,66 @@ def test_quantal_episode_respects_caps():
     net = tr["net"]
     assert (net.out_cnt <= 8).all() and np.abs(net.in_w).max() <= 0.08 and (net.in_cnt <= 64).all()
     assert 0 <= r["fanout"] <= 8
+
+
+def test_binary_sensor_thresholds_fixed_hashed_and_sign():
+    from evo_devo_net.genome.body import obs_scale, obs_sd
+    from evo_devo_net.genome.net import BIN_TH_SEED
+    cfg = GameConfig(H=4, W=512, pools=1, binary=1, R=2)
+    net, net2 = cfg.net(), GameConfig(**{**cfg.dict(), "run_seed": 7}).net()
+    assert np.array_equal(net.b_th, net2.b_th)                             # identical across nets / seeds
+    cols = np.flatnonzero(net.s_blk >= 0)
+    ch = net.s_blk[cols]
+    u = hash_uniform(BIN_TH_SEED, 0, cols.astype(np.int64), 1)[:, 0]
+    raw = net.b_th[cols] * obs_scale()[ch]                                 # back to raw units
+    assert np.allclose(raw, (2 * u - 1) * 2 * obs_sd()[ch]) and (np.abs(raw) <= 2 * obs_sd()[ch] + 1e-12).all()
+    o = np.linspace(-1, 1, 17)
+    net.step(o)
+    for c in net.sensors:
+        assert net.x[c] == np.sign(o[net.s_blk[c]] - net.b_th[c])
+    # a child sensor gets the threshold of its landing cell (nothing inherited)
+    h = [i for i in np.flatnonzero(net.role == HIDDEN) if i // net.W == 1][0]
+    _apply(net, [h], DIVIDE, dy=-1, dx=0)
+    c = h - net.W
+    net.step(o)
+    assert net.role[c] == SENSOR and net.x[c] == (np.sign(o[net.s_blk[c]] - net.b_th[c]) if net.s_blk[c] >= 0 else 0.0)
+
+
+def test_binary_hidden_sign_and_motor_mean():
+    from evo_devo_net.genome.net import forward
+    net = GameConfig(H=4, W=512, pools=1, binary=1, norm=1, R=2).net()
+    h = np.flatnonzero(net.role == HIDDEN)[:3]
+    s = net.sensors[:2]
+    m = net.motors[0]
+    for j in list(h) + [m]:
+        for k, i in enumerate(s):
+            net.in_src[j, k] = i
+            net.in_cnt[j] = k + 1
+    net.x[s] = [1.0, -1.0]
+    net.in_w[h[0], :2] = [0.5, 0.2]; net.bias[h[0]] = -0.1                 # 0.3 - 0.1 > 0 -> +1
+    net.in_w[h[1], :2] = [0.1, 0.5]; net.bias[h[1]] = 0.3                  # -0.4 + 0.3 < 0 -> -1
+    net.in_w[h[2], :2] = [0.5, 0.5]; net.bias[h[2]] = 0.0                  # exactly 0 -> sign(0) = 0
+    net.in_w[m, :2] = [3.0, 1.0]; net.bias[m] = 0.9                        # motor: clip(mean(3, -1)) = 1; bias unused
+    xn = np.zeros_like(net.x)
+    fl = forward(net.x, xn, net.role, net.bias, net.in_src, net.in_w, net.in_cnt, 1, 0, 1)
+    assert list(xn[h]) == [1.0, -1.0, 0.0] and xn[m] == 1.0 and fl > 0
+    net.in_w[m, :2] = [0.4, 0.2]
+    forward(net.x, xn, net.role, net.bias, net.in_src, net.in_w, net.in_cnt, 1, 0, 1)
+    assert np.isclose(xn[m], 0.1)
+    free_h = np.flatnonzero(net.role == HIDDEN)[5]                         # no inputs, bias 0 -> 0
+    assert xn[free_h] == 0.0
+
+
+def test_binary_episode_frozen_caps_and_off_default():
+    kw = dict(H=4, W=512, T_g=120, T_s=40, K=5, pools=1, det=2, run_seed=0, multi_divide=1, sched="birth2", t2=20, bundle=24)
+    cfg = GameConfig(**kw, binary=1)
+    tr = {}
+    r = run_episode(3 * cfg.spec().init(1), cfg, 3, trace=tr)
+    tr["net"].check()
+    assert r["fwd_fl"] > 0 and r["learn_fl"] > 0 and np.isfinite(r["score"])
+    x = tr["net"].x
+    hid = tr["net"].role == HIDDEN
+    assert np.isin(x[hid], [-1.0, 0.0, 1.0]).all()
+    c0 = GameConfig(**kw)
+    th = 3 * c0.spec().init(1)
+    assert run_episode(th, c0, 3)["score"] == run_episode(th, GameConfig(**kw, binary=0), 3)["score"]

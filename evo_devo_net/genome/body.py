@@ -14,6 +14,7 @@ N_OBS, N_ACT = 17, 6
 
 _MODEL = None
 _OBS_SCALE = None
+_OBS_SD = None
 
 
 def _model_path() -> str:
@@ -30,7 +31,7 @@ def model():
 
 def obs_scale() -> np.ndarray:
     """Fixed sensor scale: 2 x the std of each observation under random torques (seeded run)."""
-    global _OBS_SCALE
+    global _OBS_SCALE, _OBS_SD
     if _OBS_SCALE is None:
         m = model()
         d, rng, obs = mujoco.MjData(m), np.random.default_rng(12345), []
@@ -40,8 +41,16 @@ def obs_scale() -> np.ndarray:
             d.ctrl[:] = rng.uniform(-1, 1, N_ACT)
             mujoco.mj_step(m, d, FRAME_SKIP)
             obs.append(np.concatenate([d.qpos[1:], d.qvel]))
-        _OBS_SCALE = np.maximum(2 * np.std(obs, 0), 0.1)
+        _OBS_SD = np.std(obs, 0)
+        _OBS_SCALE = np.maximum(2 * _OBS_SD, 0.1)
     return _OBS_SCALE
+
+
+def obs_sd() -> np.ndarray:
+    """Fixed per-channel sd table sd_c (raw units) from the same seeded random-torque run as obs_scale
+    (computed once; identical across episodes and seeds; no running normaliser)."""
+    obs_scale()
+    return _OBS_SD
 
 
 class Body:

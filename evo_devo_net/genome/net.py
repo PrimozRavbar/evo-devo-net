@@ -47,15 +47,19 @@ RF_SIGMA = 0.1                                                             # rf_
 RF_C_RANGE = (-2.0, 2.0)                                                   # rf_sensors: c = linspace over the block's columns
 POP_REP_CONTROL = 16                                                       # CONTROL only: ideal averaging, 16 replicas per I/O HN
 BODY_MAP_SEED = 20261222                                                   # pools: fixed sensor map g_c ~ U[0.5, 3], th_c ~ N(0, 1)
+BIN_TH_SEED = 20261223                                                     # binary: theta_c = hash(cell) -> [-2 sd, +2 sd] of its channel
+BIN_TH_SD = 2.0                                                            # binary: threshold range +-2 sd_c (fixed sd table, body.obs_sd)
+SIGN_ZERO = 0.0                                                            # binary: sign(0) = 0 (sign(s) = +1 if s > 0, -1 if s < 0, else 0)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 
 
 # ---------------------------------------------------------------------------------------- kernels
 @njit
-def forward(x, xn, role, bias, in_src, in_w, in_cnt, norm, motor_mean):
+def forward(x, xn, role, bias, in_src, in_w, in_cnt, norm, motor_mean, binary=0):
     """One hop: xn[i] = tanh(bias + sum w x[src]) for motors and hidden; sensors keep their clamp.
     norm: hidden x = tanh(sum w x / sqrt(max(k, 1)) + bias), k = fan-in.
     motor_mean: motor x = clip(mean over its k inputs of w x, -1, 1) (0 if k = 0; no bias).
+    binary: hidden x = sign(sum w x + bias) (sign(0) = 0, norm ignored); motor x as motor_mean.
     Returns the forward flops (2 per axon, 1 per tanh, 2 per normalisation, 3 per motor mean)."""
     C = x.shape[0]
     fl = 0
@@ -67,13 +71,16 @@ def forward(x, xn, role, bias, in_src, in_w, in_cnt, norm, motor_mean):
             xn[i] = 0.0
         else:
             n = in_cnt[i]
-            mean_m = r == MOTOR and motor_mean
-            nrm = norm and r == HIDDEN
+            mean_m = r == MOTOR and (motor_mean or binary)
+            nrm = norm and r == HIDDEN and not binary
             s = 0.0 if (mean_m or nrm) else bias[i]                        # flags off: same order as before
             for k in range(n):
                 s += in_w[i, k] * x[in_src[i, k]]
             fl += 2 * n
-            if mean_m:
+            if binary and r == HIDDEN:                                     # all-or-none: one compare
+                xn[i] = 1.0 if s > 0.0 else (-1.0 if s < 0.0 else SIGN_ZERO)
+                fl += 1
+            elif mean_m:
                 xn[i] = min(max(s / max(n, 1), -1.0), 1.0)
                 fl += 3
             elif nrm:
@@ -495,7 +502,8 @@ class Net:
     def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16, pools: int = 0,
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
-                 rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0):
+                 rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0,
+                 binary: int = 0):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -508,6 +516,8 @@ class Net:
         assert not (self.pools and self.rf), "pools and rf_sensors are exclusive"
         self.unit_noise = float(unit_noise)
         self.pop, self.pop_noise = int(pop), float(pop_noise)
+        self.binary = int(binary)
+        assert not self.binary or self.pools, "binary needs pools (sensor row with body map)"
         assert not (self.pop and (self.pools or self.motor_units or self.rf or self.unit_noise)), \
             "pop is exclusive with pools, motor_units, rf_sensors, unit_noise"
         self.io_rep_CONTROL = 1                                            # CONTROL only (ideal averaging); 1 in the system
@@ -547,6 +557,13 @@ class Net:
             self.s_th = rng.standard_normal(W)
             self.sensors = np.array([s0 + bs * k + bs // 2 for k in range(17)], np.int64)        # one per block (seed)
             self.motors = np.array([(H - 1) * W + m0 + bm * k + bm // 2 for k in range(6)], np.int64)
+            if self.binary:                                                # fixed thresholds, one-off (not counted per step)
+                from .body import obs_scale, obs_sd
+                from .policy import hash_uniform
+                u = hash_uniform(BIN_TH_SEED, 0, np.arange(W, dtype=np.int64), 1)[:, 0]   # row-0 cell id = column
+                ch = np.clip(self.s_blk, 0, 16)
+                sd, sc = obs_sd()[ch], obs_scale()[ch]
+                self.b_th = np.where(self.s_blk >= 0, (2 * u - 1) * BIN_TH_SD * sd / sc, 0.0)   # in obs/scale units
         elif self.motor_units:
             bm = mu_span // 6
             m0 = cx - mu_span // 2
@@ -614,7 +631,15 @@ class Net:
         """obs_n = obs / scale (normalized observation). Sensors read the body, then one hop for
         everyone else. Returns forward flops (incl. the sensor map)."""
         fl = 0
-        if self.pools:
+        if self.pools and self.binary:                                     # sensor unit c: sign(obs_n[ch] - theta_c)
+            row = self.role[: self.W] == SENSOR
+            cols = np.flatnonzero(row & (self.s_blk >= 0))
+            xs = np.zeros(self.W)
+            d = obs_n[self.s_blk[cols]] - self.b_th[cols]
+            xs[cols] = np.where(d > 0, 1.0, np.where(d < 0, -1.0, SIGN_ZERO))
+            self.x[np.flatnonzero(row)] = xs[np.flatnonzero(row)]           # sensors outside the map read 0
+            fl += 2 * cols.size                                            # subtract + compare per unit
+        elif self.pools:
             row = self.role[: self.W] == SENSOR
             cols = np.flatnonzero(row & (self.s_blk >= 0))
             xs = np.zeros(self.W)
@@ -638,7 +663,7 @@ class Net:
             self.x[self.sensors] = np.tanh(obs_n)
             fl += 2 * self.sensors.size
         fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, self.in_w, self.in_cnt,
-                      self.norm, self.motor_mean)
+                      self.norm, self.motor_mean, self.binary)
         self.x, self.xn = self.xn, self.x
         return fl
 
