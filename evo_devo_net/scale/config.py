@@ -52,6 +52,8 @@ class ScaleEnvConfig:
     edit_all: bool = False       # OP_EDIT: one decision nudges every own axon, each by its own sampled value
     plast_rate: float = 0.0      # >0: OP_PLAST: an agent sets its plasticity eta in [-1,1]; each segment its axons move
                                  # w += plast_rate * eta * sign(w) * (the axon's slow earnings average, scaled per env)
+    snr_holders: int = 0         # ENDPLATE pre-check CONTROL only: P random hidden HNs drive a random motor directly
+    snr_holder_g: float = 1.0    # ... at this gain
     snr_groups: int = 0          # SNRDIAG-G CONTROL only: hidden noise shared within G index-block groups
     hidden_noise: float = 0.0    # cheetah: hidden neurons' own noise; each earns dopamine x its noise trace too
     dop_baseline: str = "ema"    # dopamine = reward - running average ("ema"), - a prediction from the body state ("lms"), or a TD error ("td")

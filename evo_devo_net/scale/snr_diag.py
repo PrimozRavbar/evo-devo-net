@@ -92,6 +92,19 @@ def run_snr(cfg, R: int):
             st_ = math.copysign(math.sqrt(abs(s2t)), s2t)
         rows.append({"class": name, "n": n, "rho_two": r2, "s_two": s2, "rho_all": ra, "s_all": sa, "s_t_all": st_})
         print(f"  {name:15s} n {n:6d}  two-sample rho {r2:+.4f} s {s2:+.4f}   all-step rho {ra:+.4f} s {sa:+.4f}  t-based s {st_:+.4f}", flush=True)
+    if getattr(cfg.env, "snr_holders", 0) > 0:                            # ENDPLATE pre-check: per-holder s vs non-holder null
+        def ts(g):
+            v = g.var(0) + 1e-30
+            return ((g.mean(0).pow(2) - v / R) / v)
+        hi = (torch.arange(B)[:, None] * N + env._hold_idx[None, :]).reshape(-1)
+        sh = ts(allst[:, hi]).sign() * ts(allst[:, hi]).abs().sqrt()
+        hm = torch.zeros(B * N, dtype=torch.bool); hm[role_h.reshape(-1)] = True; hm[hi] = False
+        nl = ts(allst[:, hm]); nl = nl.sign() * nl.abs().sqrt()
+        msg = (f"  ENDPLATE holders P={cfg.env.snr_holders} g={cfg.env.snr_holder_g}: n {hi.numel()} median s {float(sh.median()):+.4f} "
+               f"mean s2 {float(ts(allst[:, hi]).mean()):+.5f} | null (non-holder hidden) median s {float(nl.median()):+.4f} "
+               f"mean s2 {float(ts(allst[:, hm]).mean()):+.5f} sd s {float(nl.std()):.4f}")
+        print(msg, flush=True)
+        rows.append({"class": "endplate holders", "median_s": float(sh.median()), "null_median_s": float(nl.median()), "null_sd": float(nl.std())})
     G = getattr(cfg.env, "snr_groups", 0)
     if G > 0:                                                              # SNRDIAG-G: per-group statistic (members share noise)
         H0 = env.S + env.M

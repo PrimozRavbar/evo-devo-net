@@ -818,6 +818,13 @@ class CheetahEnv(ScaleEnv):
                 if tm is not None:
                     tm["games"] += clk() - tg0
             u = x[:, self.out_slice]
+            if cfg.snr_holders > 0:                                        # ENDPLATE pre-check CONTROL: holders -> own motor
+                if getattr(self, "_hold_idx", None) is None:
+                    gh = torch.Generator(device=self.device); gh.manual_seed(12345)
+                    H0 = S + self.M
+                    self._hold_idx = H0 + torch.randperm(N - H0, generator=gh)[:cfg.snr_holders].to(self.device)
+                    self._hold_mot = torch.randint(0, self.M, (cfg.snr_holders,), generator=gh).to(self.device)
+                u = (u + cfg.snr_holder_g * torch.zeros_like(u).index_add_(1, self._hold_mot, x[:, self._hold_idx])).clamp(-1, 1)
             if tm is not None:
                 t2 = clk(); tm["fwd_noise"] += t2 - t1                     # tanh (forward) + own noise (Hebbian side)
             r = self._act(u)
