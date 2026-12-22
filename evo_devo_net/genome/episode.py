@@ -8,9 +8,9 @@ import time
 
 import numpy as np
 
-from .body import Body
+from .body import Body, push_schedule
 from .net import (BUNDLE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, OBS_DIM, OBS_MORPH, SLEEP, Net, apply_ops,
-                  build_obs, ema_update, wake_events)
+                  birth1e_trigger, build_obs, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
 
 
@@ -58,6 +58,10 @@ class GameConfig:
                                    #    (hash(ep_seed, src, dst, born_src, born_dst); pair shares; still counted in fan-in divisors)
     hn_fail: float = 0.0           # p > 0: at scoring start each hidden-role HN outputs 0 for the scoring phase with prob p
                                    #    (hash(ep_seed, cell, born); all its outgoing axons gated); gate ops in rule_fl (learning side)
+    dr: float = 0.0                # D > 0: per-episode body randomization (body.py DR_RANGE, log-range x D/0.3), keyed on
+                                   #    [ep_seed, 7] (pair-shared), growth + scoring; never observed; draws/writes in rule_fl
+    push: int = 0                  # K > 0: K torso pushes per scoring phase (body.push_schedule, keyed on ep seed, pair-shared),
+                                   #    xfrc for 1 body step (5 frames) then zeroed; schedule + set/clear ops in rule_fl
     bundle: int = BUNDLE           # WIRE: max axons per decision
     w_max: float = 3.0             # weight bound Wm (fixed); EDIT_W step, WIRE weight and the own-axon weight obs scale by Wm / 3
     fan_out: int = 0               # Fo > 0: fan-out cap Fo (replaces FO); 0: FO unchanged
@@ -152,6 +156,20 @@ def schedule(cfg, t, dec, op, amt, net, ev_cell, ev_kind, ev_n, buckets, wake_t,
     return fl
 
 
+def birth1e_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first, und) -> tuple[int, int]:
+    """birth1e: newborns of step t decide at t + 1 if a live HN is within R, else wait (und) until a
+    newborn appears within R of them; at most one decision per HN life. Returns (ops, newborn ids)."""
+    n_ev = int(ev_n[0])
+    born = ev_cell[:n_ev][ev_kind[:n_ev] == EV_BIRTH]
+    born = born[net.role[born] >= 0]
+    out = np.empty(max(born.size, 1) * (2 * cfg.R + 1) ** 2, np.int64)
+    n, fl = birth1e_trigger(born, t, cfg.H, cfg.W, cfg.R, net.role, und, first, out)
+    for c in out[:n]:
+        if t + 1 < cfg.T_g:
+            buckets[t + 1].append(int(c))
+    return 2 * n_ev + 2 * born.size + fl + n, born
+
+
 def birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first) -> tuple[int, int]:
     """birth2: newborns of step t decide at t + 1 and t + 1 + t2 (if < T_g); birth1: at t + 1 only.
     Returns (ops, newborn ids)."""
@@ -189,18 +207,27 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             if phase[i] < cfg.T_g:
                 buckets[phase[i]].append(int(i))
         learn_fl += 2 * alive0.size
-    b2 = cfg.sched in ("birth2", "birth1")                               # birth1: same queue, one decision per HN life
-    b1 = cfg.sched == "birth1"
-    assert cfg.sched in ("k", "birth2", "birth1") and not (b2 and cfg.sleep)
+    b2 = cfg.sched in ("birth2", "birth1", "birth1e")                    # birth1: same queue, one decision per HN life
+    b1 = cfg.sched in ("birth1", "birth1e")
+    b1e = cfg.sched == "birth1e"                                           # birth1e: one decision, when a live HN is within R
+    assert cfg.sched in ("k", "birth2", "birth1", "birth1e") and not (b2 and cfg.sleep)
     n_ever = int((net.role >= 0).sum())
     if b2:                                                                 # bucket queue: seed HNs at 0 and t2
         buckets = [[] for _ in range(cfg.T_g)]
         first = np.full(net.C, -1, np.int64)                               # step of the HN's first decision
         alive0 = np.flatnonzero(net.role >= 0)
-        first[alive0] = 0
-        for tt in ((0,) if b1 else (0, cfg.t2)):
-            if tt < cfg.T_g:
-                buckets[tt].extend(int(i) for i in alive0)
+        if b1e:
+            und = np.zeros(net.C, np.bool_)
+            out = np.empty(max(alive0.size, 1) * (2 * cfg.R + 1) ** 2, np.int64)
+            n0, f0 = birth1e_trigger(alive0, -1, cfg.H, cfg.W, cfg.R, net.role, und, first, out)
+            if cfg.T_g > 0:
+                buckets[0].extend(int(i) for i in out[:n0])
+            learn_fl += f0 + n0
+        else:
+            first[alive0] = 0
+            for tt in ((0,) if b1 else (0, cfg.t2)):
+                if tt < cfg.T_g:
+                    buckets[tt].extend(int(i) for i in alive0)
         learn_fl += 3 * alive0.size
     wk = np.zeros(1, np.int64)                                             # early wakes
     net.noise_seed = ep_seed
@@ -208,6 +235,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     n_dec = 0
     obs_buf = np.zeros((net.C, spec.obs_dim))
     # ---- growth
+    sim_w0 = body.sim_wall
+    rule_fl = body.set_params(ep_seed, cfg.dr)                             # dr = 0: the standard model (asserted nominal)
     body.reset(np.random.default_rng([ep_seed, 0]))
     r_ema, grow_ret = 0.0, 0.0
     t0 = time.time()
@@ -238,6 +267,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             buckets[t] = []
             learn_fl += 4 * cand.size
             dec = cand[(net.role[cand] >= 0) & ~net.quiet[cand] & ((first[cand] == t) | ((not b1) & (first[cand] + cfg.t2 == t)))]
+            if b1e:
+                first[dec] = -2 - t                                        # decided: never again this life
             if dec.size == 0:
                 continue
         elif cfg.sleep:                                                    # pop this step's bucket (lazy deletion)
@@ -297,7 +328,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                   net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
                   no_ev, no_ev, ev_n, wn, cfg.w_max)
         if b2:
-            f3, nb = birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first)
+            f3, nb = (birth1e_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first, und) if b1e else
+                      birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first))
             learn_fl += f3
             n_ever += nb.size
             if trace is not None:
@@ -314,12 +346,20 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
     snap = net.snapshot()
-    rule_fl, n_ax_fail = 0, 0
+    n_ax_fail = 0
+    learn_fl += rule_fl                                                    # dr draws/writes: counted on the learning side
     if cfg.syn_fail > 0 or cfg.hn_fail > 0:                                # failure gate: drawn after growth (never observed)
-        rule_fl = net.fail_gate(ep_seed, cfg.syn_fail, cfg.hn_fail, cfg.T_g + 1)
+        f_g = net.fail_gate(ep_seed, cfg.syn_fail, cfg.hn_fail, cfg.T_g + 1)
         n_ax_fail = net.fail_n[1]
-        learn_fl += rule_fl                                                # counted on the learning side
+        rule_fl += f_g
+        learn_fl += f_g                                                    # counted on the learning side
+    pushes = push_schedule(ep_seed, cfg.push, cfg.T_s)
+    if cfg.push:
+        f_p = 16 * len(pushes) + cfg.T_s                                   # draws + set/clear per push, 1 check per step
+        rule_fl += f_p
+        learn_fl += f_p
     body.reset(np.random.default_rng([ep_seed, 1]))
+    assert not body.d.xfrc_applied.any()                                   # no force left over (reset zeroes it)
     net.x[:] = 0.0
     ret = 0.0
     for t in range(cfg.T_s):
@@ -335,7 +375,12 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             ro_fl += fl
         else:
             fwd_fl += fl
+        f_push = pushes.get(t) if cfg.push else None
+        if f_push is not None:
+            body.set_push(f_push)                                          # 5 frames (1 body step), then zeroed
         ret += body.step(u_m)
+        if f_push is not None:
+            body.set_push(None)
     t2 = time.time()
     net.in_w_fwd = None
     for a, b in zip(snap, net.snapshot()):
@@ -343,6 +388,6 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if trace is not None:
         trace["net"] = net
     return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret,
-                ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, fanout=fanout, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, rule_fl=rule_fl, n_ax_fail=n_ax_fail, grow_ret=grow_ret, N=n_end, axons=ax_end,
+                ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, fanout=fanout, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, rule_fl=rule_fl, n_ax_fail=n_ax_fail, n_push=len(pushes), sim_wall=body.sim_wall - sim_w0, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)

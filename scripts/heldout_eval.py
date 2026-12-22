@@ -1,6 +1,6 @@
 """Held-out evaluation of a final checkpoint: the top parent (es.parents[0], declared before looking)
 scored on 16 episode seeds never used in training (9_000_000 + k). Forward only, as in training episodes.
-If the config has a scoring-phase failure rule (syn_fail / hn_fail), the rule-on and clean (rule off)
+If the config has a training rule (syn_fail / hn_fail / dr / push), the rule-on and clean (rule off)
 scores are printed side by side; --rule-off prints only the clean score.
 
   python scripts/heldout_eval.py LOG CKPT.pkl [--rule-off]"""
@@ -25,8 +25,8 @@ if __name__ == "__main__":
     conf = json.JSONDecoder().raw_decode(open(log).readline().split("config ", 1)[1])[0]
     fields = GameConfig().dict().keys()
     cfg = GameConfig(**{k: v for k, v in conf.items() if k in fields})
-    clean = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0})
-    has_rule = cfg.syn_fail > 0 or cfg.hn_fail > 0
+    clean = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0, "dr": 0.0, "push": 0})
+    has_rule = cfg.syn_fail > 0 or cfg.hn_fail > 0 or cfg.dr > 0 or cfg.push > 0
     es = pickle.load(open(ckpt, "rb"))["es"]
     seeds = [9_000_000 + k for k in range(16)]
     cfgs = ([] if rule_off or not has_rule else [("rule_on", cfg)]) + [("clean" if has_rule or rule_off else "", clean)]

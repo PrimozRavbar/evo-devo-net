@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 
+import evo_devo_net.genome.body as bodymod
 import evo_devo_net.genome.net as netmod
 from evo_devo_net.genome.policy import AMT_NOISE
 from evo_devo_net.genome.episode import GameConfig, run_episode
@@ -60,7 +61,7 @@ def parse():
     p.add_argument("--ga-mu", type=int, default=4)
     p.add_argument("--elite", type=int, default=0, help="1: revert the update if the new centre scores < old centre - tol on the same seed")
     p.add_argument("--eval-clean", type=int, default=0,
-                   help="1: also log clean_centre = the centre/top parent on the same seeds with syn_fail = hn_fail = 0 (episodes counted)")
+                   help="1: also log clean_centre = the centre/top parent on the same seeds with syn_fail = hn_fail = dr = push = 0 (episodes counted)")
     p.add_argument("--control-timing", type=int, default=0, help="CONTROL: time one episode at a forced net of ~N HNs")
     p.add_argument("--control-fanin", type=int, default=16)
     a = p.parse_args()
@@ -147,7 +148,17 @@ def main():
                                 "sched_detail": (f"birth2: each HN calls the policy at its first step (seed t=0, child birth+1) and t2={cfg.t2} "
                                                  "steps later, then never; bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth2" else
                                                 (f"birth1: each HN calls the policy once, at its first step (seed t=0, child birth+1); "
-                                                 "bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth1" else None,
+                                                 "bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth1" else
+                                                (f"birth1e: each HN calls the policy at most once: at its first step (seed t=0, child birth+1) if a live HN "
+                                                 f"is within R={cfg.R}, else at the step after a newborn appears within R; never otherwise; trigger driven by "
+                                                 "divide events (windows around newborns only), ops in learn_fl") if cfg.sched == "birth1e" else None,
+                                "dr_detail": (f"dr {cfg.dr}: per-element log-uniform factors, log-range x dr/{bodymod.DR_REF} of {bodymod.DR_RANGE} "
+                                              "(inertia scaled with mass; friction one factor per geom, all columns; gear column 0); "
+                                              f"rng [ep_seed, {bodymod.DR_KEY}] (pair/generation share ep seeds); growth + scoring; per-Body MjModel copy + mj_setConst; "
+                                              "never observed; draws/writes in rule_fl (learn_fl); clean = standard model") if cfg.dr else None,
+                                "push_detail": (f"push {cfg.push}: torso xfrc [Fx,0,0,0,tau_y,0], |Fx|~U{bodymod.PUSH_F}, |tau_y|~U{bodymod.PUSH_TQ}, random signs, "
+                                                f"{bodymod.PUSH_FRAMES} frames (1 body step) then zeroed; distinct scoring steps in [{bodymod.PUSH_T0}, T_s-1); "
+                                                f"rng [ep_seed, {bodymod.PUSH_KEY}]; ops (16/push + 1/step) in rule_fl (learn_fl)") if cfg.push else None,
                                 "fail_detail": (f"scoring-phase gate drawn after growth (policy never sees it): syn_fail {cfg.syn_fail} per live axon, "
                                                 f"key hash(ep_seed, {netmod.SYN_FAIL_T}, (src, dst, born_src, born_dst)); hn_fail {cfg.hn_fail} per hidden-role HN, "
                                                 f"key hash(ep_seed, {netmod.HN_FAIL_T}, (cell, born)), all its outgoing axons gated; pair/generation share ep seeds; "
@@ -327,10 +338,13 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
             cums.append(0)
         cums[3] += sum(r["noise_fl"] for r in res)
         extra += f"ratio_cum_incl_noise {cums[2] / max(cums[1] + cums[3], 1):.3f} "
+    if a.dr or a.push:                                                     # dr/push ops (inside learn_fl) + simulator-side wall
+        extra += (f"rule_fl/step {sum(r['rule_fl'] for r in res) / steps:.1f} "
+                  f"sim_wall_dr_push {sum(r['sim_wall'] for r in res):.3f}s ")
     if a.syn_fail or a.hn_fail:                                            # failure-gate ops (already inside learn_fl)
         extra += (f"rule_fl/step {sum(r['rule_fl'] for r in res) / steps:.0f} "
                   f"ax_fail frac {sum(r['n_ax_fail'] for r in pop) / max(sum(r['axons'] for r in pop), 1):.3f} ")
-    if a.sched in ("birth2", "birth1") or a.bundle != netmod.BUNDLE or a.wire_count:   # decisions per HN (ever alive / at end), fan-in
+    if a.sched in ("birth2", "birth1", "birth1e") or a.bundle != netmod.BUNDLE or a.wire_count:   # decisions per HN (ever alive / at end), fan-in
         extra += (f"centre_dec/HN_ever {cn['dpe']:.2f} centre_dec/HN_end {cn['dpn']:.2f} centre_fanin {cn['fanin']:.2f} "
                   f"dec/HN_ever mean {np.mean([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
                   f"dec/HN_ever max {np.max([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
@@ -381,7 +395,7 @@ def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_lear
             npop = len(cands) * K
         if a.eval_clean:                                                   # same centre / top parent, same seeds, rule off (counted)
             th_c = es.m if a.es == "cma" else cands[0]
-            c0 = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0})
+            c0 = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0, "dr": 0.0, "push": 0})
             jobs = [(c0, th_c, s) for s in sh]
             rc = pool.map(_work_cfg, jobs) if pool else [_work_cfg(j) for j in jobs]
             res = res + rc

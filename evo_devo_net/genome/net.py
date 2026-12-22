@@ -804,3 +804,48 @@ def force_fill_CONTROL(net: Net, fanin: int, rng: np.random.Generator):
             net.in_cnt[j] += 1
             net.out_dst[i, net.out_cnt[i]] = j
             net.out_cnt[i] += 1
+
+
+@njit
+def birth1e_trigger(cells, t, H, W, R, role, und, first, out):
+    """birth1e (event-driven): for each cell in `cells` (newborns of step t, or the seed at t = -1):
+    if its radius-R neighbourhood holds another live HN it is scheduled to decide at t + 1; otherwise it is
+    marked undecided (und). Every undecided live HN within R of a newborn is scheduled at t + 1 (und cleared).
+    Touches only windows around the given cells. Returns (n scheduled into out, ops)."""
+    n = 0
+    fl = 0
+    for e in range(cells.shape[0]):
+        c = cells[e]
+        und[c] = False                                                     # fresh HN in this cell (stale flag dropped)
+        first[c] = -1
+    for e in range(cells.shape[0]):
+        c = cells[e]
+        if role[c] < 0:
+            continue
+        y0, x0 = c // W, c % W
+        has = False
+        for ey in range(-R, R + 1):
+            for ex in range(-R, R + 1):
+                yy, x2 = y0 + ey, x0 + ex
+                fl += 4
+                if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                j = yy * W + x2
+                if role[j] < 0:
+                    continue
+                has = True
+                if und[j]:                                                 # waiting neighbour: its first neighbour appeared
+                    und[j] = False
+                    first[j] = t + 1
+                    out[n] = j
+                    n += 1
+                    fl += 4
+        if has:
+            if first[c] < 0:
+                first[c] = t + 1
+                out[n] = c
+                n += 1
+        else:
+            und[c] = True
+        fl += 3
+    return n, fl

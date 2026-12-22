@@ -1077,3 +1077,95 @@ def test_eval_clean_logged_and_counted(tmp_path):
     line = [l for l in log.read_text().splitlines() if l.startswith("it 0")][0]
     assert " clean_centre " in line and " rule_fl/step " in line
     assert f" steps {((1 + 4) * 2 + 2) * 50} " in line, line[:60]
+
+
+# ---- batch 8: domain randomization, torso pushes, birth1e
+def test_dr_per_body_copy_keyed_restored_and_counted():
+    import evo_devo_net.genome.body as bm
+    g0 = bm.nominal_params(bm.model())
+    b = bm.Body()
+    assert b.m0 is not bm.model()
+    assert b.set_params(5, 0.0) == 0 and b.m is b.m0
+    n = b.set_params(5, 0.3)
+    assert n > 0 and b.m is b.mr
+    p1 = bm.nominal_params(b.m)
+    for f in ("body_mass", "geom_friction", "dof_damping", "actuator_gear"):
+        nom = g0[f] if f != "actuator_gear" else g0[f][:, 0:1]
+        val = p1[f] if f != "actuator_gear" else p1[f][:, 0:1]
+        lo, hi = bm.DR_RANGE[f]
+        nz = nom != 0
+        r = val[nz] / nom[nz]
+        assert np.all(r >= lo - 1e-12) and np.all(r <= hi + 1e-12), f
+        assert np.any(np.abs(r - 1) > 1e-3), f
+    b.set_params(5, 0.3)
+    assert all(np.array_equal(p1[f], getattr(b.m, f)) for f in bm.DR_FIELDS)     # same ep seed: same body
+    b.set_params(6, 0.3)
+    assert not np.array_equal(p1["body_mass"], b.m.body_mass)
+    b.set_params(6, 0.0)                                                   # clean: standard model, bit-identical
+    for f in bm.DR_FIELDS:
+        assert np.array_equal(getattr(b.m, f), g0[f]) and np.array_equal(getattr(bm.model(), f), g0[f])
+
+
+def test_dr_push_episode_shared_counted_and_clean_identical():
+    cfg0 = GameConfig(**_B7)
+    th = _biased_theta(cfg0, 1)
+    r0 = run_episode(th, cfg0, 5)
+    for kw in ({"dr": 0.3}, {"push": 3}):
+        c = GameConfig(**{**_B7, "T_s": 300, **kw})
+        r1, r2 = run_episode(th, c, 5), run_episode(th, c, 5)
+        assert r1["score"] == r2["score"] and r1["rule_fl"] > 0              # keyed on the episode seed
+        c0 = GameConfig(**{**_B7, "T_s": 300})
+        rc = run_episode(th, c0, 5)
+        assert r1["ret"] != rc["ret"]
+        if "push" in kw:                                                   # push: growth unchanged, ops exactly added
+            assert r1["learn_fl"] == rc["learn_fl"] + r1["rule_fl"]
+        else:                                                              # dr changes growth physics too
+            assert r1["grow_ret"] != rc["grow_ret"]
+        assert rc["rule_fl"] == 0
+    rp = run_episode(th, GameConfig(**{**_B7, "T_s": 300, "push": 3}), 5)
+    assert rp["n_push"] == 3 and rp["grow_ret"] == run_episode(th, GameConfig(**{**_B7, "T_s": 300}), 5)["grow_ret"]
+    assert run_episode(th, cfg0, 5)["score"] == r0["score"]                 # back to clean after dr/push episodes
+    from evo_devo_net.genome.episode import _body
+    assert not _body().d.xfrc_applied.any()
+
+
+def test_push_schedule_distinct_bounded():
+    import evo_devo_net.genome.body as bm
+    p = bm.push_schedule(11, 3, 1000)
+    assert len(p) == 3 and all(np.array_equal(p[k], q) for k, q in bm.push_schedule(11, 3, 1000).items())
+    for t, f in p.items():
+        assert bm.PUSH_T0 <= t < 999 and 40 <= abs(f[0]) <= 120 and 10 <= abs(f[4]) <= 30
+    assert bm.push_schedule(11, 0, 1000) == {}
+
+
+def test_birth1e_at_most_one_decision_when_neighbour_present():
+    from evo_devo_net.genome.net import birth1e_trigger
+    cfg = GameConfig(**{**_B7, "sched": "birth1e"})
+    tr = {}
+    r = run_episode(_biased_theta(cfg, 1), cfg, 3, trace=tr)
+    seen = {}
+    for t, dec, op, amt in tr["dec"]:
+        for i in dec.tolist():
+            seen.setdefault(i, []).append(t)
+    births = {}
+    for t, nb in tr.get("born", []):
+        for c in nb.tolist():
+            births.setdefault(c, []).append(t)
+    for i, ts in seen.items():                                             # one decision per life (a cell may host several lives)
+        assert len(ts) <= 1 + len(births.get(i, [])), (i, ts)
+    assert r["n_dec"] <= r["n_ever"]
+    # unit: isolated HN waits, decides at t+1 after a newborn appears within R; never re-decides
+    H, W, R = 3, 20, 2
+    role = np.full(H * W, -1, np.int64)
+    und = np.zeros(H * W, np.bool_)
+    first = np.full(H * W, -1, np.int64)
+    out = np.empty(100, np.int64)
+    role[[0, 1, 15]] = 2
+    n, fl = birth1e_trigger(np.array([0, 1, 15]), -1, H, W, R, role, und, first, out)
+    assert sorted(out[:n].tolist()) == [0, 1] and und[15] and fl > 0
+    role[W + 13] = 2                                                       # newborn within R of 15
+    n, _ = birth1e_trigger(np.array([W + 13]), 7, H, W, R, role, und, first, out)
+    assert sorted(out[:n].tolist()) == [15, W + 13] and first[15] == 8 and not und[15]
+    role[W + 14] = 2
+    n, _ = birth1e_trigger(np.array([W + 14]), 9, H, W, R, role, und, first, out)
+    assert out[:n].tolist() == [W + 14]                                    # 15 and W+13 not re-scheduled
