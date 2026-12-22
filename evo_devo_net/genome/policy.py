@@ -13,16 +13,17 @@ _M = (1 << 64) - 1
 
 
 class PolicySpec:
-    def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM):
+    def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0):
         self.obs_dim, self.hidden, self.R = obs_dim, hidden, R
+        self.n_ops, self.n_extra = n_ops, n_extra                          # morph: 10 ops, 10 extra outputs (m 4, key 6)
         self.nd = 2 * R + 1
-        self.n_out = N_OPS + N_SLOTS + 2 * self.nd + 1
+        self.n_out = n_ops + N_SLOTS + 2 * self.nd + 1 + n_extra
         self.shapes = [(obs_dim, hidden), (hidden,), (hidden, self.n_out), (self.n_out,)]
         self.P = sum(int(np.prod(s)) for s in self.shapes)
-        self.n_u = N_OPS + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
+        self.n_u = n_ops + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
         # flops per decision: 2 per weight, 1 per hidden tanh, 3 per sampled logit (Gumbel), ~6 amount
         self.flops = 2 * (obs_dim * hidden + hidden * self.n_out) + hidden + self.n_out \
-            + 3 * (N_OPS + N_SLOTS + 2 * self.nd) + 6 \
+            + 3 * (n_ops + N_SLOTS + 2 * self.nd) + 6 + 2 * n_extra \
             + 12 * self.n_u + 20                                           # hash_uniform (~12 int ops each) + Box-Muller
 
     def init(self, seed: int) -> np.ndarray:
@@ -40,20 +41,25 @@ class PolicySpec:
             k += n
         return out
 
-    def act(self, theta, obs, u):
-        """obs (n, obs_dim), u (n, n_u) uniforms -> op, slot, dy, dx, amount."""
+    def act(self, theta, obs, u, extra: bool = False):
+        """obs (n, obs_dim), u (n, n_u) uniforms -> op, slot, dy, dx, amount (+ m_out (n, 4) in [-1, 1],
+        key (n, 6) if extra)."""
         W1, b1, W2, b2 = self.unpack(theta)
         z = np.tanh(obs @ W1 + b1) @ W2 + b2
         g = -np.log(-np.log(u[:, :-2]))                                    # Gumbel noise
         a, k = 0, 0
         res = []
-        for size in (N_OPS, N_SLOTS, self.nd, self.nd):
+        for size in (self.n_ops, N_SLOTS, self.nd, self.nd):
             res.append(np.argmax(z[:, a:a + size] + g[:, a:a + size], 1))
             a += size
         op, slot, iy, ix = res
         normal = np.sqrt(-2 * np.log(u[:, -2])) * np.cos(2 * np.pi * u[:, -1])
         amt = np.tanh(z[:, a] + AMT_NOISE * normal)
-        return op.astype(np.int64), slot.astype(np.int64), iy - self.R, ix - self.R, amt
+        out = (op.astype(np.int64), slot.astype(np.int64), iy - self.R, ix - self.R, amt)
+        if extra:
+            ex = z[:, a + 1:]
+            out = out + (np.ascontiguousarray(np.tanh(ex[:, :4])), np.ascontiguousarray(ex[:, 4:10]))
+        return out
 
 
 def hash_uniform(seed: int, t: int, ids: np.ndarray, n: int) -> np.ndarray:

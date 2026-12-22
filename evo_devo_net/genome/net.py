@@ -22,7 +22,13 @@ except Exception:                                                          # fal
 SENSOR, MOTOR, HIDDEN, FREE = 0, 1, 2, -1
 EDIT_W, WIRE, CUT, SET_BIAS, DIVIDE, DIE, NOOP, QUIESCE = range(8)
 OP_NAMES = ["EDIT_W", "WIRE", "CUT", "SET_BIAS", "DIVIDE", "DIE", "NOOP", "QUIESCE"]
-N_OPS = 8
+N_OPS = 8                                                                  # base ops
+SECRETE, SET_STATE = 8, 9                                                  # morph ops
+N_OPS_ALL = 10
+OP_NAMES = OP_NAMES + ["SECRETE", "SET_STATE"]
+OBS_MORPH = 12                                                             # morph obs: pos 2, chem 2, grad 4, m 4
+M_DIM, KEY_DIM = 4, 6                                                      # type state m; WIRE key (m 4 + chem 2)
+CHEM_R, CHEM_DECAY = 3, 2.0                                                # SECRETE stamps amount * exp(-d / 2), d <= 3
 BUNDLE = 8                                                                 # WIRE: up to 8 axons per decision
 OBS_DIM = 22
 W_MAX = 3.0                                                                # fixed declared weight bound
@@ -85,8 +91,10 @@ def ema_update(x, ema_m, ema_v, role, a):
 
 @njit
 def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt, out_dst, out_cnt,
-              H, W, R, FI, FO, t, T_g, base, dopamine):
-    """Local observation of each deciding HN (+ dopamine). Returns flops (reads/compares counted)."""
+              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale):
+    """Local observation of each deciding HN (+ dopamine). Returns flops (reads/compares counted).
+    morph: + own position (row, column offset from the sensor centre), 2 chemical concentrations and
+    their gradients (dy, dx) at its cell, own type state m."""
     fl = 0
     for n in range(dec.shape[0]):
         i = dec[n]
@@ -141,6 +149,20 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
         o[20] = dopamine
         o[21] = t / T_g
         fl += 8
+        if morph:
+            o[22] = y / max(H - 1, 1)
+            o[23] = (xx - cx) / pos_scale
+            for c in range(2):
+                o[24 + c] = chem[c, i]
+                up = chem[c, i - W] if y > 0 else chem[c, i]
+                dn = chem[c, i + W] if y < H - 1 else chem[c, i]
+                lf = chem[c, i - 1] if xx > 0 else chem[c, i]
+                rt = chem[c, i + 1] if xx < W - 1 else chem[c, i]
+                o[26 + 2 * c] = 0.5 * (dn - up)
+                o[27 + 2 * c] = 0.5 * (rt - lf)
+            for k in range(M_DIM):
+                o[30 + k] = m[i, k]
+            fl += 24
     return fl
 
 
@@ -175,7 +197,7 @@ def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
 
 
 @njit
-def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt):
+def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_new):
     """A child in free cell c: fixed initial values, no axons. pools: role by grid row."""
     if pools and row == 0:
         role[c] = SENSOR
@@ -191,11 +213,14 @@ def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt
     quiet[c] = False
     in_cnt[c] = 0
     out_cnt[c] = 0
+    for k in range(m.shape[1]):                                            # type state: the decision's output (morph) or 0
+        m[c, k] = m_new[k]
 
 
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
-              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, pools, multi, FI_m):
+              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, pools, multi, FI_m,
+              morph, m, chem, m_out, key):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes)."""
@@ -227,6 +252,55 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             bias[i] = min(max(B_MAX * a, -B_MAX), B_MAX)
             done[o] += 1
             fl += 8
+        elif o == WIRE and morph:                                          # key-ranked bundle: top BUNDLE dot(key, tag)
+            y0, x0 = i // W, i % W
+            w = min(max(WIRE_SCALE * a, -W_MAX), W_MAX)
+            nc = 0
+            cand = np.empty((2 * R + 1) ** 2, np.int64)
+            score = np.empty((2 * R + 1) ** 2)
+            for ey in range(-R, R + 1):                                    # fixed row-major scan
+                for ex in range(-R, R + 1):
+                    fl += 4
+                    yy, x2 = y0 + ey, x0 + ex
+                    if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                        continue
+                    j = yy * W + x2
+                    if role[j] != MOTOR and role[j] != HIDDEN:
+                        continue
+                    cap = FI_m if role[j] == MOTOR else FI
+                    fl += in_cnt[j]
+                    if in_cnt[j] >= cap or _find_in(in_src, in_cnt, j, i) >= 0:
+                        continue
+                    sc = 0.0
+                    for k in range(M_DIM):
+                        sc += key[n, k] * m[j, k]
+                    sc += key[n, 4] * chem[0, j] + key[n, 5] * chem[1, j]
+                    fl += 2 * KEY_DIM
+                    cand[nc] = j
+                    score[nc] = sc
+                    nc += 1
+            made = 0
+            while made < BUNDLE and out_cnt[i] < FO and nc > 0:
+                b = 0
+                for q in range(1, nc):                                     # highest score; ties: first in scan order
+                    if score[q] > score[b]:
+                        b = q
+                fl += nc
+                j = cand[b]
+                in_src[j, in_cnt[j]] = i
+                in_w[j, in_cnt[j]] = w
+                in_cnt[j] += 1
+                out_dst[i, out_cnt[i]] = j
+                out_cnt[i] += 1
+                made += 1
+                fl += 6
+                for q in range(b, nc - 1):                                 # remove b, keep scan order (ties)
+                    cand[q] = cand[q + 1]
+                    score[q] = score[q + 1]
+                nc -= 1
+                fl += nc - b
+            if made > 0:
+                done[o] += 1
         elif o == WIRE:                                                    # bundle: up to BUNDLE axons in the chosen sector
             sy, sx = dy[n], dx[n]
             if sy == 0 and sx == 0:
@@ -279,7 +353,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         c = yy * W + x2
                         if role[c] >= 0:
                             continue
-                        _birth(c, yy, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt)
+                        _birth(c, yy, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
                         made += 1
                         fl += 8
                 if made > 0:
@@ -303,7 +377,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                             break
             if c < 0:
                 continue                                                   # no free cell: no-op
-            _birth(c, c // W, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt)
+            _birth(c, c // W, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
             done[o] += 1
             fl += 8
         elif o == DIE:
@@ -314,6 +388,8 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             while out_cnt[i] > 0:
                 fl += _remove_axon(i, out_dst[i, out_cnt[i] - 1], in_src, in_w, in_cnt, out_dst, out_cnt)
             role[i] = FREE
+            for k in range(m.shape[1]):
+                m[i, k] = 0.0
             bias[i] = 0.0
             x[i] = 0.0
             ema_m[i] = 0.0
@@ -323,6 +399,26 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             fl += 8
         elif o == QUIESCE:                                                 # no more decisions this growth phase
             quiet[i] = True
+            done[o] += 1
+            fl += 8
+        elif o == SECRETE and morph:                                       # stamp a fixed kernel into the field
+            c = slot[n] % 2
+            y0, x0 = i // W, i % W
+            for ey in range(-CHEM_R, CHEM_R + 1):
+                for ex in range(-CHEM_R, CHEM_R + 1):
+                    yy, x2 = y0 + ey, x0 + ex
+                    fl += 4
+                    if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                        continue
+                    d = np.sqrt(ey * ey + ex * ex)
+                    if d > CHEM_R:
+                        continue
+                    chem[c, yy * W + x2] += a * np.exp(-d / CHEM_DECAY)
+                    fl += 6
+            done[o] += 1
+        elif o == SET_STATE and morph:
+            for k in range(M_DIM):
+                m[i, k] = m_out[n, k]
             done[o] += 1
             fl += 8
     return fl
@@ -354,6 +450,9 @@ class Net:
         self.out_dst = np.full((C, FO), -1, np.int32)
         self.out_cnt = np.zeros(C, np.int32)
         self.quiet = np.zeros(C, np.bool_)                                 # QUIESCE'd: no more decisions
+        self.m = np.zeros((C, M_DIM))                                      # type state (morph; observed, public tag)
+        self.chem = np.zeros((2, C))                                       # chemical field (morph; written only by SECRETE)
+        self.cx, self.pos_scale = W // 2, sensor_span / 2.0
         cx = W // 2
         if self.pools:
             # body map: sensor row 0, columns [s0, s0 + 17 bs) in 17 blocks; motor row H-1, [m0, m0 + 6 bm) in 6 blocks
@@ -390,7 +489,7 @@ class Net:
 
     def snapshot(self):
         return tuple(a.copy() for a in (self.role, self.bias, self.in_src, self.in_w, self.in_cnt,
-                                        self.out_dst, self.out_cnt))
+                                        self.out_dst, self.out_cnt, self.m, self.chem))
 
     def step(self, obs_n: np.ndarray) -> int:
         """obs_n = obs / scale (normalized observation). Sensors read the body, then one hop for

@@ -9,7 +9,7 @@ import time
 import numpy as np
 
 from .body import Body
-from .net import N_OPS, Net, apply_ops, build_obs, ema_update
+from .net import KEY_DIM, M_DIM, N_OPS, N_OPS_ALL, OBS_DIM, OBS_MORPH, Net, apply_ops, build_obs, ema_update
 from .policy import PolicySpec, hash_uniform
 
 
@@ -39,6 +39,7 @@ class GameConfig:
     norm: int = 0                  # 1: hidden x = tanh(sum w x / sqrt(max(k, 1)) + b), k = fan-in
     motor_mean: int = 0            # 1: motor x = clip(mean of w x over its inputs, -1, 1); motor fan-in cap FI_motor
     FI_motor: int = 256            # motor fan-in cap (used with motor_mean)
+    morph: int = 0                 # 1: position + 2-chemical field (SECRETE), type state m (SET_STATE, child m = decision output), key-ranked WIRE
     multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
 
     def net(self) -> Net:
@@ -46,6 +47,8 @@ class GameConfig:
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor)
 
     def spec(self) -> PolicySpec:
+        if self.morph:
+            return PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH, N_OPS_ALL, M_DIM + KEY_DIM)
         return PolicySpec(self.hidden, self.R)
 
     def dict(self):
@@ -83,8 +86,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if net is None:
         net = cfg.net()
     phase = np.arange(net.C) % cfg.K
-    ops = np.zeros(N_OPS, np.int64)                                        # sampled ops
-    done = np.zeros(N_OPS, np.int64)                                       # ops that changed the net
+    ops = np.zeros(N_OPS_ALL, np.int64)                                    # sampled ops
+    done = np.zeros(N_OPS_ALL, np.int64)                                   # ops that changed the net
     fwd_fl = learn_fl = 0
     n_dec = 0
     obs_buf = np.zeros((net.C, spec.obs_dim))
@@ -112,18 +115,23 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         obs = obs_buf[: dec.size]
         learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                               net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
-                              cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, cfg.T_g, base, dopamine)
+                              cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, cfg.T_g, base, dopamine,
+                              cfg.morph, net.m, net.chem, net.cx, net.pos_scale)
         u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
-        op, slot, dy, dx, amt = spec.act(theta, obs, u)
+        if cfg.morph:
+            op, slot, dy, dx, amt, m_out, key = spec.act(theta, obs, u, extra=True)
+        else:
+            op, slot, dy, dx, amt = spec.act(theta, obs, u)
+            m_out, key = np.zeros((dec.size, M_DIM)), np.zeros((dec.size, KEY_DIM))
         learn_fl += dec.size * spec.flops
         n_dec += dec.size
-        ops += np.bincount(op, minlength=N_OPS)
+        ops += np.bincount(op, minlength=N_OPS_ALL)
         if trace is not None:
             trace.setdefault("dec", []).append((t, dec.copy(), op.copy(), amt.copy()))
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
-                  cfg.pools, cfg.multi_divide, net.FI_m)
+                  cfg.pools, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key)
     n_end, ax_end = net.n_alive(), net.n_axons()
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)

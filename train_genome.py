@@ -133,7 +133,11 @@ def main():
                                 "top_mu_weights": [round(x, 4) for x in top_mu_weights(a.top_mu)] if a.top_mu else None,
                                 "rs_init": a.rs_init, "rs_pool": f"init_scale * init(seed*1000+j), j<{a.rs_init}, det2, 2 shared ep seeds, best min", "MULTI_K": netmod.MULTI_K, "MULTI_CAP": netmod.MULTI_CAP,
                                 "BODY_MAP_SEED": netmod.BODY_MAP_SEED, "body_map": "g_c ~ U[0.5,3], th_c ~ N(0,1) on obs/scale, per column", "multi_fill": "row-major over radius R",
-                                "child_init": netmod.CHILD_INIT}))
+                                "child_init": netmod.CHILD_INIT,
+                                "morph_consts": {"M_DIM": netmod.M_DIM, "KEY_DIM": netmod.KEY_DIM, "CHEM_R": netmod.CHEM_R,
+                                                 "CHEM_DECAY": netmod.CHEM_DECAY, "OBS_MORPH": netmod.OBS_MORPH,
+                                                 "pos_scale": "col offset / (sensor_span/2)", "obs_dim": spec.obs_dim,
+                                                 "n_ops": spec.n_ops, "n_out": spec.n_out}}))
     pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)

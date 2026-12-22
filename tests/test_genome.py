@@ -7,21 +7,22 @@ import numpy as np
 
 from evo_devo_net.genome import es as es_mod
 from evo_devo_net.genome.episode import GameConfig, episode_uniforms, run_episode
-from evo_devo_net.genome.net import (BUNDLE, CUT, DIE, DIVIDE, EDIT_W, HIDDEN, N_OPS, NOOP, QUIESCE, SET_BIAS,
+from evo_devo_net.genome.net import (N_OPS_ALL, BUNDLE, CUT, DIE, DIVIDE, EDIT_W, HIDDEN, N_OPS, NOOP, QUIESCE, SET_BIAS,
                                      MOTOR, SENSOR, WIRE, Net, apply_ops)
 from evo_devo_net.genome.policy import PolicySpec, hash_uniform
 
 SMALL = dict(H=8, W=24, T_g=60, T_s=40, K=5)
 
 
-def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0):
+def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6):
     n = len(ids)
-    done = np.zeros(N_OPS, np.int64)
+    done = np.zeros(N_OPS_ALL, np.int64)
     f = lambda v, dt: np.full(n, v, dt)
     apply_ops(np.array(ids, np.int64), f(op, np.int64), f(slot, np.int64), f(dy, np.int64), f(dx, np.int64),
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
-              net.pools, multi, net.FI_m)
+              net.pools, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
+              np.tile(np.asarray(key, float), (n, 1)))
     return done
 
 
@@ -389,3 +390,69 @@ def test_defaults_unchanged():
     cfg = GameConfig(**SMALL)
     net = cfg.net()
     assert net.norm == 0 and net.motor_mean == 0 and net.FI_m == cfg.FI and net.in_src.shape[1] == cfg.FI
+
+
+def test_morph_child_m_from_output_not_copy():
+    from evo_devo_net.genome.net import SET_STATE
+    net = Net(8, 32, 2, 32, 32, 16)
+    i = np.flatnonzero(net.role == HIDDEN)[0]
+    net.m[i] = 0.9
+    before = set(np.flatnonzero(net.role >= 0))
+    out = (0.1, -0.2, 0.3, -0.4)
+    _apply(net, [i], DIVIDE, dy=-1, dx=-1, morph=1, m_out=out)
+    c = list(set(np.flatnonzero(net.role >= 0)) - before)[0]
+    assert np.allclose(net.m[c], out) and np.allclose(net.m[i], 0.9)
+    assert net.in_cnt[c] == 0 and net.out_cnt[c] == 0
+    _apply(net, [i], SET_STATE, morph=1, m_out=(0.5, 0.5, -0.5, 0))
+    assert np.allclose(net.m[i], (0.5, 0.5, -0.5, 0))
+    net.check()
+
+
+def test_morph_sparse_field_only_secrete_writes():
+    from evo_devo_net.genome.net import SECRETE, SET_STATE
+    net = Net(8, 32, 2, 32, 32, 16)
+    i = np.flatnonzero(net.role == HIDDEN)[0]
+    for op in (WIRE, EDIT_W, SET_BIAS, DIVIDE, SET_STATE, NOOP, QUIESCE):
+        _apply(net, [i], op, dy=1, morph=1, m_out=(1, 1, 1, 1), key=(1,) * 6)
+    assert (net.chem == 0).all()
+    _apply(net, [i], SECRETE, slot=1, amt=0.8, morph=1)
+    assert (net.chem[0] == 0).all()
+    y0, x0 = divmod(i, 32)
+    for c in range(net.C):
+        y, x = divmod(c, 32)
+        d = np.hypot(y - y0, x - x0)
+        exp = 0.8 * np.exp(-d / 2) if d <= 3 else 0.0
+        assert np.isclose(net.chem[1, c], exp)
+    assert (net.chem[1] != 0).sum() <= 29                                 # sparse: only the stamp
+
+
+def test_morph_key_ranked_wire():
+    net = Net(12, 24, 2, 32, 32, 16)
+    net.role[(net.role < 0)] = HIDDEN                                      # fill the grid (test setup)
+    i = 6 * 24 + 12
+    rng = np.random.default_rng(3)
+    net.m[:] = rng.uniform(-1, 1, net.m.shape)
+    net.chem[:] = rng.uniform(-1, 1, net.chem.shape)
+    key = rng.standard_normal(6)
+    _apply(net, [i], WIRE, morph=1, key=key, amt=0.3)
+    nb = [(6 + a) * 24 + 12 + b for a in range(-2, 3) for b in range(-2, 3) if (a, b) != (0, 0)]
+    tag = np.concatenate([net.m[nb], net.chem[:, nb].T], 1)
+    top = set(np.array(nb)[np.argsort(-(tag @ key), kind="stable")[:BUNDLE]])
+    assert set(net.out_dst[i, : net.out_cnt[i]]) == top and net.out_cnt[i] == BUNDLE
+    net.check()
+
+
+def test_morph_noop_episode_leaves_seed():
+    cfg = GameConfig(**SMALL, morph=1, hidden=11)
+    spec = cfg.spec()
+    assert spec.P <= 800
+    th = spec.init(0)
+    b2 = spec.unpack(th)[3]
+    b2[: spec.n_ops] = -1e6
+    b2[NOOP] = 1e6
+    tr = {}
+    run_episode(th, cfg, 3, trace=tr)
+    for a, b in zip(cfg.net().snapshot(), tr["net"].snapshot()):
+        assert np.array_equal(a, b)
+    r = run_episode(spec.init(1) * 3, GameConfig(**SMALL, morph=1, hidden=11, det=2, run_seed=0), 4, trace=tr)
+    tr["net"].check()
