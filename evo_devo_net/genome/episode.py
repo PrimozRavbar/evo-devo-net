@@ -30,6 +30,7 @@ class GameConfig:
     ema_rate: float = 0.2          # HN activity stats (observation only), updated every ema_stride steps
     ema_stride: int = 5
     dopa_rate: float = 0.01        # reward EMA for dopamine (fixed, reset each episode)
+    det: int = 0                   # 1: deterministic development (argmax op/slot/dir, no amount noise); exploration only via ES perturbation
 
     def spec(self) -> PolicySpec:
         return PolicySpec(self.hidden, self.R)
@@ -83,7 +84,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                               net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                               cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, cfg.T_g, base, dopamine)
-        u = hash_uniform(ep_seed, t, dec, spec.n_u)
+        u = np.full((len(dec), spec.n_u), 0.25) if cfg.det else hash_uniform(ep_seed, t, dec, spec.n_u)  # 0.25: equal Gumbel, zero normal
         op, slot, dy, dx, amt = spec.act(theta, obs, u)
         learn_fl += dec.size * spec.flops
         n_dec += dec.size
