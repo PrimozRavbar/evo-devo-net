@@ -39,12 +39,15 @@ class GameConfig:
     norm: int = 0                  # 1: hidden x = tanh(sum w x / sqrt(max(k, 1)) + b), k = fan-in
     motor_mean: int = 0            # 1: motor x = clip(mean of w x over its inputs, -1, 1); motor fan-in cap FI_motor
     FI_motor: int = 256            # motor fan-in cap (used with motor_mean)
+    motor_units: int = 0           # 1: every live HN in the motor row is a motor unit of its column block; torque_j = clip(sum x / MU_SCALE)
+    mu_span: int = 3072            # motor_units: columns of the 6 motor blocks (centred)
     morph: int = 0                 # 1: position + 2-chemical field (SECRETE), type state m (SET_STATE, child m = decision output), key-ranked WIRE
     multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
 
     def net(self) -> Net:
         return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
-                   self.motor_span, self.norm, self.motor_mean, self.FI_motor)
+                   self.motor_span, self.norm, self.motor_mean, self.FI_motor,
+                   self.motor_units, self.mu_span)
 
     def spec(self) -> PolicySpec:
         if self.morph:
@@ -131,8 +134,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
-                  cfg.pools, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key)
+                  net.birth_mode, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key)
     n_end, ax_end = net.n_alive(), net.n_axons()
+    n_motor = int((net.role == 1).sum())
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
     snap = net.snapshot()
@@ -149,6 +153,6 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         assert np.array_equal(a, b), "net changed during scoring"
     if trace is not None:
         trace["net"] = net
-    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, grow_ret=grow_ret, N=n_end, axons=ax_end,
+    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, n_motor=n_motor, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)

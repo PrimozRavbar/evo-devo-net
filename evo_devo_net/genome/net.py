@@ -37,6 +37,8 @@ EDIT_SCALE = 0.5                                                           # EDI
 WIRE_SCALE = 1.0                                                           # WIRE: w = 1.0 * amount
 N_SLOTS = 3                                                                # own outgoing axons in view
 MULTI_K, MULTI_CAP = 12, 24                                                # multi_divide: ceil(12 * (amount + 1)) children, cap 24
+MU_SCALE = 256.0                                                           # motor_units: torque_j = clip(sum x / 256, -1, 1) * joint limit
+JOINT_LIMIT = 1.0                                                          # tau_max: HalfCheetah ctrl range [-1, 1]
 BODY_MAP_SEED = 20261222                                                   # pools: fixed sensor map g_c ~ U[0.5, 3], th_c ~ N(0, 1)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 
@@ -198,8 +200,9 @@ def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
 
 @njit
 def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_new):
-    """A child in free cell c: fixed initial values, no axons. pools: role by grid row."""
-    if pools and row == 0:
+    """A child in free cell c: fixed initial values, no axons. pools (bit mask): 1 = sensor and motor
+    rows by grid row, 2 = motor row only (motor_units)."""
+    if (pools & 1) and row == 0:
         role[c] = SENSOR
     elif pools and row == H - 1:
         role[c] = MOTOR
@@ -428,13 +431,17 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
 class Net:
     def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16, pools: int = 0,
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
-                 FI_motor: int = 256):
+                 FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
         # storage: a WIRE target is within radius R, so no fan-in can exceed (2R+1)^2 - 1
         FS = max(FI, min(self.FI_m, (2 * R + 1) ** 2 - 1))
         self.pools = int(pools)
+        self.motor_units = int(motor_units)
+        assert not (self.pools and self.motor_units), "pools and motor_units are exclusive"
+        self.birth_mode = self.pools | (self.motor_units << 1)
+        self.mu_mask = None                                                # CONTROL lesion only (never set in the system)
         C = H * W
         self.C = C
         self.role = np.full(C, FREE, np.int8)
@@ -468,6 +475,14 @@ class Net:
             self.s_th = rng.standard_normal(W)
             self.sensors = np.array([s0 + bs * k + bs // 2 for k in range(17)], np.int64)        # one per block (seed)
             self.motors = np.array([(H - 1) * W + m0 + bm * k + bm // 2 for k in range(6)], np.int64)
+        elif self.motor_units:
+            bm = mu_span // 6
+            m0 = cx - mu_span // 2
+            assert m0 >= 0 and m0 + 6 * bm <= W, "grid too narrow for the motor span"
+            self.m_blk = np.full(W, -1, np.int64)
+            self.m_blk[m0:m0 + 6 * bm] = np.arange(6 * bm) // bm
+            self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
+            self.motors = np.array([(H - 1) * W + m0 + bm * k + bm // 2 for k in range(6)], np.int64)   # block centres
         else:
             self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
             self.motors = np.array([(H - 1) * W + cx - 3 + k for k in range(6)], np.int64)
@@ -512,6 +527,12 @@ class Net:
 
     def motor_out(self):
         """Torques and their flops. pools: torque j = mean output of live motor-row HNs in block j (0 if none)."""
+        if self.motor_units:                                               # torque_j = clip(sum of unit outputs / MU_SCALE)
+            base = (self.H - 1) * self.W
+            cols = np.flatnonzero((self.role[base:] == MOTOR) & (self.m_blk >= 0))
+            xv = self.x[base + cols] if self.mu_mask is None else self.x[base + cols] * self.mu_mask[base + cols]
+            s = np.bincount(self.m_blk[cols], weights=xv, minlength=6)
+            return np.clip(s / MU_SCALE, -1.0, 1.0) * JOINT_LIMIT, cols.size + 6 * 3
         if not self.pools:
             return self.x[self.motors].copy(), 0
         base = (self.H - 1) * self.W

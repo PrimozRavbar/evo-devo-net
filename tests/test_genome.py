@@ -21,7 +21,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_o
     apply_ops(np.array(ids, np.int64), f(op, np.int64), f(slot, np.int64), f(dy, np.int64), f(dx, np.int64),
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
-              net.pools, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
+              net.birth_mode, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
               np.tile(np.asarray(key, float), (n, 1)))
     return done
 
@@ -456,3 +456,50 @@ def test_morph_noop_episode_leaves_seed():
         assert np.array_equal(a, b)
     r = run_episode(spec.init(1) * 3, GameConfig(**SMALL, morph=1, hidden=11, det=2, run_seed=0), 4, trace=tr)
     tr["net"].check()
+
+
+def test_motor_units_layout_torque_and_birth_role():
+    from evo_devo_net.genome.net import MU_SCALE
+    cfg = GameConfig(H=4, W=4096, motor_units=1, mu_span=1800)
+    net = cfg.net()
+    W, base = net.W, 3 * net.W
+    assert sorted(net.m_blk[net.motors - base]) == list(range(6))           # seed motors at block centres
+    assert (net.role == SENSOR).sum() == 17 and (net.role == MOTOR).sum() == 6
+    # child in the motor row becomes a motor unit (role from slot); in row 0 it stays hidden (sensors unchanged)
+    h2 = [i for i in np.flatnonzero(net.role == HIDDEN) if i // W == 2][0]
+    _apply(net, [h2], DIVIDE, dy=1, dx=0)
+    c = h2 + W
+    assert net.role[c] == MOTOR and net.in_cnt[c] == 0 and net.bias[c] == 0
+    h1 = W + 100
+    net.role[h1] = HIDDEN                                                  # test setup: a hidden HN away from the sensors
+    _apply(net, [h1], DIVIDE, dy=-1, dx=0)
+    assert net.role[h1 - W] == HIDDEN
+    # torque_j = clip(sum of unit outputs in block j / MU_SCALE, -1, 1)
+    net.x[:] = 0
+    blk = net.m_blk[c - base]
+    units = base + np.flatnonzero((net.role[base:] == MOTOR) & (net.m_blk == blk))
+    assert len(units) == 2
+    net.x[units] = [0.5, -0.25]
+    u, fl = net.motor_out()
+    assert np.isclose(u[blk], 0.25 / MU_SCALE) and fl > 0
+    net.role[base + np.flatnonzero(net.m_blk == blk)] = MOTOR              # test setup: fill block (300 units)
+    net.x[base + np.flatnonzero(net.m_blk == blk)] = 1.0
+    u, _ = net.motor_out()
+    assert np.isclose(u[blk], 1.0)                                         # 300 units / 256 -> clipped at +1
+    net.x[base + np.flatnonzero(net.m_blk == blk)] = -1.0
+    net.role[base:base + W] = np.where(net.role[base:base + W] < 0, MOTOR, net.role[base:base + W])
+    net.x[base:] = -1.0
+    u, _ = net.motor_out()
+    assert (u >= -1).all() and np.isclose(u[blk], -1.0)                    # clipped at -1
+    # units outside the span do nothing
+    net.x[base:] = 0
+    out = base + np.flatnonzero(net.m_blk < 0)[0]
+    net.x[out] = 1.0
+    assert np.allclose(net.motor_out()[0], 0)
+
+
+def test_motor_units_off_identical():
+    cfg = GameConfig(**SMALL, det=2, run_seed=0)
+    cfg1 = GameConfig(**SMALL, det=2, run_seed=0, motor_units=0, mu_span=1234)
+    th = 3 * cfg.spec().init(2)
+    assert run_episode(th, cfg, 4)["score"] == run_episode(th, cfg1, 4)["score"]
