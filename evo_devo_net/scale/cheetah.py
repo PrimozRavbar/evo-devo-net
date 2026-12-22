@@ -755,6 +755,10 @@ class CheetahEnv(ScaleEnv):
             if tm is not None:
                 t1 = clk(); tm["fwd"] += t1 - t0
             eps0 = torch.randn(B, N, generator=self.gen, device=self.device)
+            if cfg.snr_groups > 0:                                         # SNRDIAG-G CONTROL: hidden noise shared per group
+                H0 = S + self.M
+                gid = (torch.arange(N - H0, device=self.device) * cfg.snr_groups) // (N - H0)
+                eps0 = torch.cat([eps0[:, :H0], eps0[:, H0:H0 + cfg.snr_groups][:, gid]], -1)
             if junc_on:                                                    # shared noise: mean of own and partners' raw eps
                 eps0 = self._junc_mix(eps0)
             noise = eps0 * self.noise_scale

@@ -85,8 +85,26 @@ def run_snr(cfg, R: int):
         n = int(m.sum())
         r2, s2 = split_half(two[:, m], R)
         ra, sa = split_half(allst[:, m], R)
-        rows.append({"class": name, "n": n, "rho_two": r2, "s_two": s2, "rho_all": ra, "s_all": sa})
-        print(f"  {name:15s} n {n:6d}  two-sample rho {r2:+.4f} s {s2:+.4f}   all-step rho {ra:+.4f} s {sa:+.4f}", flush=True)
+        st_ = float("nan")
+        if n > 0:                                                          # per-target unbiased SNR^2 (all-step statistic)
+            g = allst[:, m]
+            s2t = float(((g.mean(0).pow(2) - (g.var(0) + 1e-30) / R) / (g.var(0) + 1e-30)).mean())
+            st_ = math.copysign(math.sqrt(abs(s2t)), s2t)
+        rows.append({"class": name, "n": n, "rho_two": r2, "s_two": s2, "rho_all": ra, "s_all": sa, "s_t_all": st_})
+        print(f"  {name:15s} n {n:6d}  two-sample rho {r2:+.4f} s {s2:+.4f}   all-step rho {ra:+.4f} s {sa:+.4f}  t-based s {st_:+.4f}", flush=True)
+    G = getattr(cfg.env, "snr_groups", 0)
+    if G > 0:                                                              # SNRDIAG-G: per-group statistic (members share noise)
+        H0 = env.S + env.M
+        gid = (torch.arange(N - H0) * G) // (N - H0)
+        for nm, st in (("two", two), ("all", allst)):
+            h = st.view(R, B, N)[:, :, H0:]
+            g = torch.zeros(R, B, G).index_add_(2, gid, h).reshape(R, B * G)
+            rg, sg = split_half(g, R)
+            mu, var = g.mean(0), g.var(0) + 1e-30                          # per-group unbiased SNR^2: (mu^2 - var/R) / var
+            s2t = float(((mu.pow(2) - var / R) / var).mean())
+            st_ = math.copysign(math.sqrt(abs(s2t)), s2t)
+            rows.append({"class": f"group G={G} {nm}", "n": B * G, "rho": rg, "s": sg, "s_t": st_})
+            print(f"  group G={G} ({nm}) n {B * G:6d}  rho {rg:+.4f} s {sg:+.4f}  t-based s {st_:+.4f}", flush=True)
     with open(os.path.join(cfg.out_dir, "snr.json"), "w") as f:
         json.dump({"N": N, "B": B, "R": R, "frozen": frozen, "rows": rows}, f, indent=2)
     return rows
