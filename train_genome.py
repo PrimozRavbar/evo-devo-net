@@ -40,6 +40,7 @@ def parse():
     p.add_argument("--iters", type=int, default=100)
     p.add_argument("--pairs", type=int, default=16)
     p.add_argument("--sigma", type=float, default=0.02)
+    p.add_argument("--init-scale", type=float, default=1.0, help="ES search start: initial policy = init_scale * default init")
     p.add_argument("--lr", type=float, default=0.01)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=4)
@@ -88,7 +89,7 @@ def main():
             logf.write(s + "\n")
             logf.flush()
 
-    theta, opt, it0, cum_steps = spec.init(a.seed), Adam(P, a.lr), 0, 0
+    theta, opt, it0, cum_steps = a.init_scale * spec.init(a.seed), Adam(P, a.lr), 0, 0
     cum_fwd = cum_learn = 0
     if a.resume and a.ckpt and os.path.exists(a.ckpt):
         z = np.load(a.ckpt)
@@ -96,7 +97,7 @@ def main():
         it0, cum_steps = int(z["it"]) + 1, int(z["cum_steps"])
         cum_fwd, cum_learn = int(z["cum_fwd"]), int(z["cum_learn"])
         log(f"resumed from {a.ckpt} at iter {it0}")
-    log("config " + json.dumps({**cfg.dict(), "P": P, "N_cap": cfg.H * cfg.W, "pairs": a.pairs, "sigma": a.sigma,
+    log("config " + json.dumps({**cfg.dict(), "P": P, "N_cap": cfg.H * cfg.W, "pairs": a.pairs, "sigma": a.sigma, "init_scale": a.init_scale,
                                 "lr": a.lr, "seed": a.seed, "workers": a.workers, "numba": HAVE_NUMBA,
                                 "policy_flops_per_decision": spec.flops,
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
