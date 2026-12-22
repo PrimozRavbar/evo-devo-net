@@ -21,7 +21,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0):
     apply_ops(np.array(ids, np.int64), f(op, np.int64), f(slot, np.int64), f(dy, np.int64), f(dx, np.int64),
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
-              net.pools, multi)
+              net.pools, multi, net.FI_m)
     return done
 
 
@@ -310,3 +310,82 @@ def test_rs_init_picks_best_min_and_counts_episodes(tmp_path):
     lines = log.read_text().splitlines()
     assert lines[1].startswith("rs_init best") and "6 episodes" in lines[1]
     assert " steps 600 " in lines[2]                                        # 6 rs + 4 perturbed + 2 centre, 50 steps each
+
+
+def _wired_net(**kw):
+    cfg = GameConfig(H=8, W=64, **kw)
+    net = cfg.net()
+    rng = np.random.default_rng(0)
+    hid = np.flatnonzero(net.role == HIDDEN)
+    for i in hid:                                                         # some WIREs toward the motors (policy-op path)
+        _apply(net, [i], WIRE, dy=1, dx=0, amt=rng.uniform(-1, 1))
+    m = net.motors[0]
+    for i in hid[:3]:                                                     # direct axons into motor 0 (test setup)
+        if net.in_cnt[m] < net.FI_m and i not in net.in_src[m, : net.in_cnt[m]]:
+            net.in_src[m, net.in_cnt[m]] = i; net.in_w[m, net.in_cnt[m]] = 0.5 + 0.1 * net.in_cnt[m]
+            net.in_cnt[m] += 1; net.out_dst[i, net.out_cnt[i]] = m; net.out_cnt[i] += 1
+    net.x[:] = rng.uniform(-1, 1, net.C) * (net.role >= 0)
+    net.bias[net.role >= 0] = rng.uniform(-0.5, 0.5, (net.role >= 0).sum())
+    return net
+
+
+def _manual(net, norm, mm):
+    xn = np.zeros(net.C)
+    for i in range(net.C):
+        r, k = net.role[i], net.in_cnt[i]
+        if r == SENSOR:
+            xn[i] = net.x[i]
+        elif r >= 0:
+            s = float(np.dot(net.in_w[i, :k], net.x[net.in_src[i, :k]]))
+            if r == MOTOR and mm:
+                xn[i] = np.clip(s / max(k, 1), -1, 1)
+            else:
+                xn[i] = np.tanh((s / np.sqrt(max(k, 1)) if (norm and r == HIDDEN) else s) + net.bias[i])
+    return xn
+
+
+def test_norm_and_motor_mean_math():
+    from evo_devo_net.genome.net import forward
+    for norm, mm in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+        net = _wired_net(norm=norm, motor_mean=mm)
+        assert net.n_axons() > 5 and net.in_cnt[net.motors[0]] >= 2
+        exp = _manual(net, norm, mm)
+        xn = np.zeros(net.C)
+        forward(net.x, xn, net.role, net.bias, net.in_src, net.in_w, net.in_cnt, norm, mm)
+        assert np.allclose(xn, exp)
+
+
+def test_motor_mean_uses_weights():
+    from evo_devo_net.genome.net import forward
+    net = _wired_net(motor_mean=1)
+    m = net.motors[0]
+    xn = np.zeros(net.C)
+    forward(net.x, xn, net.role, net.bias, net.in_src, net.in_w, net.in_cnt, 0, 1)
+    k = net.in_cnt[m]
+    assert np.isclose(xn[m], np.clip(np.mean(net.in_w[m, :k] * net.x[net.in_src[m, :k]]), -1, 1))
+    net.in_w[m, :k] *= -1                                                 # weights decide the torque
+    xn2 = np.zeros(net.C)
+    forward(net.x, xn2, net.role, net.bias, net.in_src, net.in_w, net.in_cnt, 0, 1)
+    assert np.isclose(xn2[m], -xn[m])
+
+
+def test_motor_fanin_cap():
+    for mm, cap in [(1, 3), (0, 3)]:
+        cfg = GameConfig(H=6, W=64, FI=2, FI_motor=cap, motor_mean=mm)
+        net = cfg.net()
+        m = net.motors[2]
+        net.role[(net.role < 0)] = HIDDEN                                  # fill the grid (test setup)
+        my, mx = divmod(m, net.W)
+        for a in range(-2, 1):
+            for b in range(-2, 3):
+                if (a, b) != (0, 0):
+                    i = (my + a) * net.W + mx + b
+                    _apply(net, [i], WIRE, dy=-a if a else 1, dx=-b if b else 0)
+        assert net.in_cnt[m] == (cap if mm else 2)
+        net.check()
+
+
+def test_defaults_unchanged():
+    cfg = GameConfig(**SMALL)
+    net = cfg.net()
+    assert net.norm == 0 and net.motor_mean == 0 and net.FI_m == cfg.FI and net.in_src.shape[1] == cfg.FI

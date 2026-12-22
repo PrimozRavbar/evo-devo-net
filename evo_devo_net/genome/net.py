@@ -37,9 +37,11 @@ CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 
 # ---------------------------------------------------------------------------------------- kernels
 @njit
-def forward(x, xn, role, bias, in_src, in_w, in_cnt):
+def forward(x, xn, role, bias, in_src, in_w, in_cnt, norm, motor_mean):
     """One hop: xn[i] = tanh(bias + sum w x[src]) for motors and hidden; sensors keep their clamp.
-    Returns the forward flops (2 per axon, 1 per neuron for the tanh)."""
+    norm: hidden x = tanh(sum w x / sqrt(max(k, 1)) + bias), k = fan-in.
+    motor_mean: motor x = clip(mean over its k inputs of w x, -1, 1) (0 if k = 0; no bias).
+    Returns the forward flops (2 per axon, 1 per tanh, 2 per normalisation, 3 per motor mean)."""
     C = x.shape[0]
     fl = 0
     for i in range(C):
@@ -49,12 +51,22 @@ def forward(x, xn, role, bias, in_src, in_w, in_cnt):
         elif r < 0:
             xn[i] = 0.0
         else:
-            s = bias[i]
             n = in_cnt[i]
+            mean_m = r == MOTOR and motor_mean
+            nrm = norm and r == HIDDEN
+            s = 0.0 if (mean_m or nrm) else bias[i]                        # flags off: same order as before
             for k in range(n):
                 s += in_w[i, k] * x[in_src[i, k]]
-            xn[i] = np.tanh(s)
-            fl += 2 * n + 1
+            fl += 2 * n
+            if mean_m:
+                xn[i] = min(max(s / max(n, 1), -1.0), 1.0)
+                fl += 3
+            elif nrm:
+                xn[i] = np.tanh(s / np.sqrt(max(n, 1)) + bias[i])
+                fl += 3
+            else:
+                xn[i] = np.tanh(s)
+                fl += 1
     return fl
 
 
@@ -183,7 +195,7 @@ def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt
 
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
-              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, pools, multi):
+              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, pools, multi, FI_m):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes)."""
@@ -236,7 +248,8 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     if role[j] != MOTOR and role[j] != HIDDEN:             # free cell or sensor (clamped)
                         continue
                     fl += in_cnt[j]
-                    if in_cnt[j] >= FI or _find_in(in_src, in_cnt, j, i) >= 0:
+                    cap = FI_m if role[j] == MOTOR else FI
+                    if in_cnt[j] >= cap or _find_in(in_src, in_cnt, j, i) >= 0:
                         continue
                     in_src[j, in_cnt[j]] = i
                     in_w[j, in_cnt[j]] = w
@@ -318,8 +331,13 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
 # ---------------------------------------------------------------------------------------- the net
 class Net:
     def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16, pools: int = 0,
-                 sensor_span: int = 272, motor_span: int = 96):
+                 sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
+                 FI_motor: int = 256):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
+        self.norm, self.motor_mean = int(norm), int(motor_mean)
+        self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
+        # storage: a WIRE target is within radius R, so no fan-in can exceed (2R+1)^2 - 1
+        FS = max(FI, min(self.FI_m, (2 * R + 1) ** 2 - 1))
         self.pools = int(pools)
         C = H * W
         self.C = C
@@ -330,8 +348,8 @@ class Net:
         self.ema_m = np.zeros(C)
         self.ema_v = np.zeros(C)
         self.born = np.zeros(C, np.int64)
-        self.in_src = np.full((C, FI), -1, np.int32)
-        self.in_w = np.zeros((C, FI))
+        self.in_src = np.full((C, FS), -1, np.int32)
+        self.in_w = np.zeros((C, FS))
         self.in_cnt = np.zeros(C, np.int32)
         self.out_dst = np.full((C, FO), -1, np.int32)
         self.out_cnt = np.zeros(C, np.int32)
@@ -388,7 +406,8 @@ class Net:
         else:
             self.x[self.sensors] = np.tanh(obs_n)
             fl += 2 * self.sensors.size
-        fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, self.in_w, self.in_cnt)
+        fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, self.in_w, self.in_cnt,
+                      self.norm, self.motor_mean)
         self.x, self.xn = self.xn, self.x
         return fl
 
@@ -405,7 +424,8 @@ class Net:
 
     def check(self):
         """Invariants (tests): caps, mirror lists consistent, no axons at free cells."""
-        assert (self.in_cnt <= self.FI).all() and (self.out_cnt <= self.FO).all()
+        cap = np.where(self.role == MOTOR, self.FI_m, self.FI)
+        assert (self.in_cnt <= cap).all() and (self.out_cnt <= self.FO).all()
         assert self.in_cnt.sum() == self.out_cnt.sum()
         for j in np.flatnonzero(self.in_cnt):
             assert self.role[j] in (MOTOR, HIDDEN)
@@ -430,7 +450,7 @@ def force_fill_CONTROL(net: Net, fanin: int, rng: np.random.Generator):
         y, x = divmod(j, W)
         cand = [(y + a) * W + x + b for a, b in offs if 0 <= y + a < H and 0 <= x + b < W]
         for i in rng.permutation(cand)[:fanin]:
-            if net.out_cnt[i] >= net.FO or net.in_cnt[j] >= net.FI:
+            if net.out_cnt[i] >= net.FO or net.in_cnt[j] >= net.in_src.shape[1]:
                 continue
             net.in_src[j, net.in_cnt[j]] = i
             net.in_w[j, net.in_cnt[j]] = rng.normal() * 0.3

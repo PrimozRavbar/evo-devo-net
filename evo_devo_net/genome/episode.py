@@ -36,11 +36,14 @@ class GameConfig:
     pools: int = 0                 # 1: sensor/motor rows with body map (role by row at birth; motor j = mean of its block)
     sensor_span: int = 272         # pools: columns of the sensor map (17 blocks)
     motor_span: int = 96           # pools: columns of the motor pools (6 blocks)
+    norm: int = 0                  # 1: hidden x = tanh(sum w x / sqrt(max(k, 1)) + b), k = fan-in
+    motor_mean: int = 0            # 1: motor x = clip(mean of w x over its inputs, -1, 1); motor fan-in cap FI_motor
+    FI_motor: int = 256            # motor fan-in cap (used with motor_mean)
     multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
 
     def net(self) -> Net:
         return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
-                   self.motor_span)
+                   self.motor_span, self.norm, self.motor_mean, self.FI_motor)
 
     def spec(self) -> PolicySpec:
         return PolicySpec(self.hidden, self.R)
@@ -120,7 +123,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
-                  cfg.pools, cfg.multi_divide)
+                  cfg.pools, cfg.multi_divide, net.FI_m)
     n_end, ax_end = net.n_alive(), net.n_axons()
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
