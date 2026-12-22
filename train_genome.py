@@ -13,6 +13,8 @@ import time
 
 import numpy as np
 
+import evo_devo_net.genome.net as netmod
+from evo_devo_net.genome.policy import AMT_NOISE
 from evo_devo_net.genome.episode import GameConfig, run_episode
 from evo_devo_net.genome.es import Adam, ep_seed, es_grad, es_update_flops, noise
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
@@ -96,7 +98,10 @@ def main():
         log(f"resumed from {a.ckpt} at iter {it0}")
     log("config " + json.dumps({**cfg.dict(), "P": P, "N_cap": cfg.H * cfg.W, "pairs": a.pairs, "sigma": a.sigma,
                                 "lr": a.lr, "seed": a.seed, "workers": a.workers, "numba": HAVE_NUMBA,
-                                "policy_flops_per_decision": spec.flops}))
+                                "policy_flops_per_decision": spec.flops,
+                                "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
+                                "EDIT_SCALE": netmod.EDIT_SCALE, "WIRE_SCALE": netmod.WIRE_SCALE,
+                                "N_SLOTS": netmod.N_SLOTS, "AMT_NOISE": AMT_NOISE}))
     pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)

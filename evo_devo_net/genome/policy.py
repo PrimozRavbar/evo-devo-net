@@ -22,7 +22,8 @@ class PolicySpec:
         self.n_u = N_OPS + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
         # flops per decision: 2 per weight, 1 per hidden tanh, 3 per sampled logit (Gumbel), ~6 amount
         self.flops = 2 * (obs_dim * hidden + hidden * self.n_out) + hidden + self.n_out \
-            + 3 * (N_OPS + N_SLOTS + 2 * self.nd) + 6
+            + 3 * (N_OPS + N_SLOTS + 2 * self.nd) + 6 \
+            + 12 * self.n_u + 20                                           # hash_uniform (~12 int ops each) + Box-Muller
 
     def init(self, seed: int) -> np.ndarray:
         rng = np.random.default_rng([seed, 999])

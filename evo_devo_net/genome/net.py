@@ -139,7 +139,8 @@ def _find_in(in_src, in_cnt, j, i):
 
 @njit
 def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
-    """Remove axon i -> j from both lists (swap-with-last)."""
+    """Remove axon i -> j from both lists (swap-with-last). Returns its ops."""
+    fl = in_cnt[j] + out_cnt[i] + 8
     k = _find_in(in_src, in_cnt, j, i)
     if k >= 0:
         last = in_cnt[j] - 1
@@ -155,15 +156,19 @@ def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
             out_dst[i, last] = -1
             out_cnt[i] = last
             break
+    return fl
 
 
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
-    ops that changed the net. This is the only function that writes the net after the seed."""
+    ops that changed the net. This is the only function that writes the net after the seed.
+    Returns its own op count (checks, scans, searches, writes)."""
+    fl = 0
     for n in range(dec.shape[0]):
         i = dec[n]
+        fl += 3
         if role[i] < 0:                                                    # died earlier in this batch
             continue
         o = op[n]
@@ -174,17 +179,20 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                 continue
             j = out_dst[i, (base + slot[n]) % oc]
             if o == EDIT_W:
+                fl += in_cnt[j] + 4
                 k = _find_in(in_src, in_cnt, j, i)
                 w = in_w[j, k] + EDIT_SCALE * a
                 in_w[j, k] = min(max(w, -W_MAX), W_MAX)
             else:
-                _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt)
+                fl += _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt)
             done[o] += 1
+            fl += 8
         elif o == SET_BIAS:
             if role[i] == SENSOR:
                 continue
             bias[i] = min(max(B_MAX * a, -B_MAX), B_MAX)
             done[o] += 1
+            fl += 8
         elif o == WIRE:                                                    # bundle: up to BUNDLE axons in the chosen sector
             sy, sx = dy[n], dx[n]
             if sy == 0 and sx == 0:
@@ -194,6 +202,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             made = 0
             for ey in range(-R, R + 1):                                    # fixed row-major scan of the sector
                 for ex in range(-R, R + 1):
+                    fl += 4
                     if made >= BUNDLE or out_cnt[i] >= FO:
                         break
                     if ey * sy + ex * sx <= 0:                             # sector: positive dot with (dy, dx)
@@ -204,6 +213,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     j = yy * W + x2
                     if role[j] != MOTOR and role[j] != HIDDEN:             # free cell or sensor (clamped)
                         continue
+                    fl += in_cnt[j]
                     if in_cnt[j] >= FI or _find_in(in_src, in_cnt, j, i) >= 0:
                         continue
                     in_src[j, in_cnt[j]] = i
@@ -212,8 +222,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     out_dst[i, out_cnt[i]] = j
                     out_cnt[i] += 1
                     made += 1
+                    fl += 6
             if made > 0:
                 done[o] += 1
+            fl += 8
         elif o == DIVIDE:
             if role[i] != HIDDEN:
                 continue
@@ -227,6 +239,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     if c >= 0:
                         break
                     for ex in range(-R, R + 1):
+                        fl += 4
                         yy, x2 = y0 + ey, x0 + ex
                         if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
                             continue
@@ -245,13 +258,14 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             in_cnt[c] = 0
             out_cnt[c] = 0
             done[o] += 1
+            fl += 8
         elif o == DIE:
             if role[i] != HIDDEN:
                 continue
             while in_cnt[i] > 0:
-                _remove_axon(in_src[i, in_cnt[i] - 1], i, in_src, in_w, in_cnt, out_dst, out_cnt)
+                fl += _remove_axon(in_src[i, in_cnt[i] - 1], i, in_src, in_w, in_cnt, out_dst, out_cnt)
             while out_cnt[i] > 0:
-                _remove_axon(i, out_dst[i, out_cnt[i] - 1], in_src, in_w, in_cnt, out_dst, out_cnt)
+                fl += _remove_axon(i, out_dst[i, out_cnt[i] - 1], in_src, in_w, in_cnt, out_dst, out_cnt)
             role[i] = FREE
             bias[i] = 0.0
             x[i] = 0.0
@@ -259,9 +273,12 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             ema_v[i] = 0.0
             quiet[i] = False
             done[o] += 1
+            fl += 8
         elif o == QUIESCE:                                                 # no more decisions this growth phase
             quiet[i] = True
             done[o] += 1
+            fl += 8
+    return fl
 
 
 # ---------------------------------------------------------------------------------------- the net

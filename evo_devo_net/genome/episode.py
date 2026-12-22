@@ -90,7 +90,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         ops += np.bincount(op, minlength=N_OPS)
         if trace is not None:
             trace.setdefault("dec", []).append((t, dec.copy(), op.copy(), amt.copy()))
-        apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
+        learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet)
     n_end, ax_end = net.n_alive(), net.n_axons()
