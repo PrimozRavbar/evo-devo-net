@@ -172,6 +172,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--e1-v1-design", action="store_true", help="e1: round-1 design with only B1+B2 fixes (path check)")
     ap.add_argument("--snr-holders", type=int, default=0, help="ENDPLATE pre-check CONTROL: P hidden HNs drive a motor directly (diagnostic only)")
     ap.add_argument("--snr-holder-g", type=float, default=1.0)
+    ap.add_argument("--snr-lic-amp", type=float, default=0.0, help="LICENCE pre-check CONTROL (diagnostic only)")
     ap.add_argument("--snr-groups", type=int, default=0, help="SNRDIAG-G CONTROL: hidden noise shared within G groups (diagnostic only)")
     ap.add_argument("--snr-diag", type=int, default=0, help="SNRDIAG CONTROL: frozen net, R segments of all-NOOP, credit SNR (snr_diag.py)")
     ap.add_argument("--e1-random-policy", action="store_true", help="e1 CONTROL: uniform valid ops, no PPO (cost dry run)")
@@ -308,6 +309,7 @@ def parse() -> ScaleConfig:
     cfg._snr_diag = a.snr_diag
     cfg.env.snr_groups = a.snr_groups
     cfg.env.snr_holders, cfg.env.snr_holder_g = a.snr_holders, a.snr_holder_g
+    cfg.env.snr_lic_amp = a.snr_lic_amp
     return cfg
 
 

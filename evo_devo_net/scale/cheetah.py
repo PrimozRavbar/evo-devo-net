@@ -291,6 +291,12 @@ class CheetahEnv(LedgerMixin, ScaleEnv):
             ns[S + M:] = 0.0
         if self.vp:
             ns[self.vp_idx] = cfg.motor_noise                              # the value port explores like a motor
+        if cfg.snr_holders > 0 and cfg.snr_lic_amp > 0:                    # LICENCE pre-check CONTROL: only P licensed hidden
+            gh = torch.Generator(device=device); gh.manual_seed(12345)     # HNs perturb, at a large amplitude
+            H0 = S + M
+            self._hold_idx = H0 + torch.randperm(self.N - H0, generator=gh)[:cfg.snr_holders].to(device)
+            ns[H0:] = 0.0
+            ns[self._hold_idx] = cfg.snr_lic_amp
         self.noise_scale = ns                                              # each neuron's own noise
         if self.spike:
             from .spike import SpikeNet
@@ -835,7 +841,7 @@ class CheetahEnv(LedgerMixin, ScaleEnv):
             u = x[:, self.out_slice]
             if lg_on:                                                      # torque limit (a motor's gain may exceed 1)
                 u = u.clamp(-1, 1)
-            if cfg.snr_holders > 0:                                        # ENDPLATE pre-check CONTROL: holders -> own motor
+            if cfg.snr_holders > 0 and cfg.snr_lic_amp <= 0:               # ENDPLATE pre-check CONTROL: holders -> own motor
                 if getattr(self, "_hold_idx", None) is None:
                     gh = torch.Generator(device=self.device); gh.manual_seed(12345)
                     H0 = S + self.M
