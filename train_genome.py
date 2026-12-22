@@ -166,6 +166,7 @@ def main():
                                                   "theta": f"(2 hash_uniform({netmod.BIN_TH_SEED}, 0, cell) - 1) * {netmod.BIN_TH_SD} sd_ch, sd = fixed std table (body.obs_sd, seeded random-torque run), in obs/scale units",
                                                   "motor": "x = clip(mean over live inputs of w x, -1, 1), 0 if none; torque_j = mean over block j",
                                                   "cost": "sensor 2 ops/unit/step + hidden 1 compare/step in fwd_fl; table one-off"} if cfg.binary else None,
+                                "periph_noise_detail": "periph_noise * N(0,1): sensor-role units hash(ep_seed, cell, t + 2e7) before the hop, motor-role units hash(ep_seed, cell, t + 1e7) after it; hidden clean; growth+scoring; torque_j = clip(mean over block j, -1, 1); noise ops in noise_fl (not fwd, not learn)" if cfg.periph_noise else None,
                                 "FI_cap": cfg.FI, "FO_cap": cfg.fo(),
                                 "FI_geom_max": (2 * cfg.R + 1) ** 2 - 1,
                                 "w_max_detail": {"w_max": cfg.w_max, "EDIT_step": netmod.EDIT_SCALE * cfg.w_max / netmod.W_MAX,
@@ -310,6 +311,11 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
         extra += (f"centre_ret {cn['ret']:.1f} centre_axcost {cn['ax_cost']:.3f} centre_deccost {cn['dec_cost']:.3f} "
                   f"centre_dec/HN {cn['dpn']:.2f} centre_wakes {cn['n_wake']:.0f} dec/HN mean {pdpn:.2f} "
                   f"ratio_cum_incl_noise_ro {cums[2] / max(cums[1] + cums[3] + cums[4], 1):.3f} ")
+    if a.periph_noise and not a.sleep:                                     # ratio with noise ops in the denominator
+        while len(cums) < 4:
+            cums.append(0)
+        cums[3] += sum(r["noise_fl"] for r in res)
+        extra += f"ratio_cum_incl_noise {cums[2] / max(cums[1] + cums[3], 1):.3f} "
     if a.sched == "birth2" or a.bundle != netmod.BUNDLE or a.wire_count:   # decisions per HN (ever alive / at end), fan-in
         extra += (f"centre_dec/HN_ever {cn['dpe']:.2f} centre_dec/HN_end {cn['dpn']:.2f} centre_fanin {cn['fanin']:.2f} "
                   f"dec/HN_ever mean {np.mean([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "

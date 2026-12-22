@@ -503,7 +503,7 @@ class Net:
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
                  rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0,
-                 binary: int = 0):
+                 binary: int = 0, periph_noise: float = 0.0):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -520,6 +520,9 @@ class Net:
         assert not self.binary or self.pools, "binary needs pools (sensor row with body map)"
         assert not (self.pop and (self.pools or self.motor_units or self.rf or self.unit_noise)), \
             "pop is exclusive with pools, motor_units, rf_sensors, unit_noise"
+        self.periph_noise = float(periph_noise)
+        assert not self.periph_noise or (self.pools and not self.binary), "periph_noise needs pools (not binary)"
+        assert not (self.periph_noise and (self.pop or self.unit_noise)), "periph_noise excludes pop / unit_noise"
         self.io_rep_CONTROL = 1                                            # CONTROL only (ideal averaging); 1 in the system
         self.noise_acc = 0                                                 # sensor-noise ops (logged as noise, not forward)
         self.noise_seed = 0                                                # set per episode (episode seed)
@@ -646,6 +649,11 @@ class Net:
             xs[cols] = np.tanh(self.s_g[cols] * (obs_n[self.s_blk[cols]] - self.s_th[cols]))
             self.x[np.flatnonzero(row)] = xs[np.flatnonzero(row)]           # sensors outside the map read 0
             fl += 4 * cols.size
+            if self.periph_noise:                                          # every sensor-role unit + its own noise
+                ids = np.flatnonzero(row)
+                z, nf = self.gauss(t + 2 * 10 ** 7, ids)
+                self.x[ids] += self.periph_noise * z
+                self.noise_acc += nf
         elif self.pop:                                                     # each live row-0 HN reads sensor s_blk[c] (+ own noise)
             cols = np.flatnonzero(self.role[: self.W] == SENSOR)
             self.x[cols] = np.tanh(obs_n[self.s_blk[cols]])
@@ -680,6 +688,14 @@ class Net:
         self.x[mot] += self.pop_noise * z
         return fl + f2
 
+    def add_periph_noise(self, t: int) -> int:
+        """periph_noise: x += S * N(0, 1) for motor-role HNs only (sensors get theirs in step; hidden
+        clean), keyed on (episode seed, cell, t + 1e7). Returns its ops (logged as noise_fl, not forward)."""
+        mot = np.flatnonzero(self.role == MOTOR)
+        z, fl = self.gauss(t + 10 ** 7, mot)
+        self.x[mot] += self.periph_noise * z
+        return fl
+
     def add_noise(self, t: int) -> int:
         """unit_noise: x += S * N(0, 1) for hidden and motor HNs, keyed on (episode seed, cell, t).
         Returns its ops (logged separately as noise_fl, not forward)."""
@@ -711,6 +727,8 @@ class Net:
         b = self.m_blk[cols]
         s = np.bincount(b, weights=self.x[base + cols], minlength=6)
         n = np.bincount(b, minlength=6)
+        if self.periph_noise:                                              # noisy units: clipped block mean
+            return np.where(n > 0, np.clip(s / np.maximum(n, 1), -1.0, 1.0), 0.0), cols.size + 6 * 3
         return np.where(n > 0, s / np.maximum(n, 1), 0.0), cols.size + 6
 
     def check(self):

@@ -59,6 +59,8 @@ class GameConfig:
     fan_out: int = 0               # Fo > 0: fan-out cap Fo (replaces FO); 0: FO unchanged
     binary: int = 0                # 1 (needs pools): hidden x = sign(sum w x + b), sign(0)=0; sensor unit c = sign(obs_n - theta_c),
                                    #    theta_c fixed hash of cell in [-2 sd, 2 sd]; motor x = clip(mean of w x over live inputs)
+    periph_noise: float = 0.0      # S > 0 (needs pools): every sensor-role and motor-role unit output + S N(0,1) each step
+                                   #    (episode-seed keyed, pair shares; hidden clean); torque_j = clip(block mean, -1, 1)
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
 
     def wc(self) -> int:
@@ -71,7 +73,7 @@ class GameConfig:
         return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
-                   self.pop, self.pop_noise, self.binary)
+                   self.pop, self.pop_noise, self.binary, self.periph_noise)
 
     def spec(self) -> PolicySpec:
         s = 1 if self.sleep else 0                                         # SLEEP is the last op logit
@@ -209,6 +211,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             noise_fl += net.add_noise(t)
         if cfg.pop and cfg.pop_noise:
             noise_fl += net.add_pop_noise(t)
+        if cfg.periph_noise:
+            noise_fl += net.add_periph_noise(t)
         u_m, fl = net.motor_out()
         if cfg.pop:
             ro_fl += fl                                                    # block-mean readout: logged separately
@@ -313,6 +317,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             noise_fl += net.add_noise(cfg.T_g + t)
         if cfg.pop and cfg.pop_noise:
             noise_fl += net.add_pop_noise(cfg.T_g + t)
+        if cfg.periph_noise:
+            noise_fl += net.add_periph_noise(cfg.T_g + t)
         u_m, fl = net.motor_out()
         if cfg.pop:
             ro_fl += fl

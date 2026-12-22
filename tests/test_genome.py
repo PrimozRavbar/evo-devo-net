@@ -944,3 +944,47 @@ def test_binary_episode_frozen_caps_and_off_default():
     c0 = GameConfig(**kw)
     th = 3 * c0.spec().init(1)
     assert run_episode(th, c0, 3)["score"] == run_episode(th, GameConfig(**kw, binary=0), 3)["score"]
+
+
+def test_periph_noise_sensor_motor_only_crn_and_clip():
+    cfg = GameConfig(H=4, W=512, pools=1, norm=1, R=2, periph_noise=0.3)
+    net, ref = cfg.net(), GameConfig(**{**cfg.dict(), "periph_noise": 0.0}).net()
+    h = np.flatnonzero(net.role == HIDDEN)[0]
+    m = net.motors[0]
+    for n_ in (net, ref):                                                  # hidden and motor read one sensor
+        for j in (h, m):
+            n_.in_src[j, 0] = n_.sensors[0]; n_.in_cnt[j] = 1; n_.in_w[j, 0] = 1.0
+        n_.noise_seed = 11
+    o = np.linspace(-1, 1, 17)
+    net.step(o, 5); ref.step(o, 5)
+    s = net.sensors
+    zs = net.gauss(5 + 2 * 10 ** 7, s)[0]
+    assert np.allclose(net.x[s] - ref.x[s], 0.3 * zs) and np.abs(zs).max() > 0
+    fl = net.add_periph_noise(5)
+    mot = np.flatnonzero(net.role == MOTOR)
+    x_before = net.x.copy()
+    net.add_periph_noise(6)
+    assert np.allclose(net.x[mot] - x_before[mot], 0.3 * net.gauss(6 + 10 ** 7, mot)[0])
+    net2 = cfg.net(); net2.noise_seed = 11
+    assert fl > 0 and np.array_equal(net.gauss(5 + 10 ** 7, mot)[0], net2.gauss(5 + 10 ** 7, mot)[0])   # CRN: seed-keyed
+    hid = np.flatnonzero(net.role == HIDDEN)
+    assert np.array_equal(net.x[hid], x_before[hid])
+    # torque = clipped block mean
+    net.x[mot] = 5.0
+    u, _ = net.motor_out()
+    assert (np.abs(u) <= 1.0).all() and u.max() == 1.0
+
+
+def test_periph_noise_episode_off_default_and_noise_fl():
+    kw = dict(H=4, W=512, T_g=120, T_s=40, K=5, pools=1, norm=1, det=2, run_seed=0, multi_divide=1, sched="birth2", t2=20, bundle=24)
+    c0 = GameConfig(**kw)
+    th = 3 * c0.spec().init(1)
+    r0 = run_episode(th, c0, 3)
+    assert r0["score"] == run_episode(th, GameConfig(**kw, periph_noise=0.0), 3)["score"] and r0["noise_fl"] == 0
+    cn = GameConfig(**kw, periph_noise=0.3)
+    tr = {}
+    r1 = run_episode(th, cn, 3, trace=tr)
+    tr["net"].check()
+    assert r1["noise_fl"] > 0 and np.isfinite(r1["score"])
+    assert run_episode(th, cn, 3)["score"] == r1["score"]                  # same episode seed: same draws
+    assert run_episode(th, cn, 4)["score"] != r1["score"]
