@@ -39,6 +39,8 @@ N_SLOTS = 3                                                                # own
 MULTI_K, MULTI_CAP = 12, 24                                                # multi_divide: ceil(12 * (amount + 1)) children, cap 24
 MU_SCALE = 256.0                                                           # motor_units: torque_j = clip(sum x / 256, -1, 1) * joint limit
 JOINT_LIMIT = 1.0                                                          # tau_max: HalfCheetah ctrl range [-1, 1]
+RF_SIGMA = 0.1                                                             # rf_sensors: exp(-(o_i - c)^2 / (2 * 0.1^2))
+RF_C_RANGE = (-2.0, 2.0)                                                   # rf_sensors: c = linspace over the block's columns
 BODY_MAP_SEED = 20261222                                                   # pools: fixed sensor map g_c ~ U[0.5, 3], th_c ~ N(0, 1)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 
@@ -199,15 +201,10 @@ def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
 
 
 @njit
-def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_new):
-    """A child in free cell c: fixed initial values, no axons. pools (bit mask): 1 = sensor and motor
-    rows by grid row, 2 = motor row only (motor_units)."""
-    if (pools & 1) and row == 0:
-        role[c] = SENSOR
-    elif pools and row == H - 1:
-        role[c] = MOTOR
-    else:
-        role[c] = HIDDEN
+def _birth(c, birth_role, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_new):
+    """A child in free cell c: fixed initial values, no axons; its role is fixed by its cell
+    (birth_role, set once from the game flags: hidden unless the cell is in a sensor/motor row map)."""
+    role[c] = birth_role[c]
     bias[c] = 0.0
     x[c] = 0.0
     ema_m[c] = 0.0
@@ -222,7 +219,7 @@ def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt
 
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
-              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, pools, multi, FI_m,
+              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
               morph, m, chem, m_out, key):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
@@ -356,7 +353,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         c = yy * W + x2
                         if role[c] >= 0:
                             continue
-                        _birth(c, yy, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
+                        _birth(c, birth_role, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
                         made += 1
                         fl += 8
                 if made > 0:
@@ -380,7 +377,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                             break
             if c < 0:
                 continue                                                   # no free cell: no-op
-            _birth(c, c // W, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
+            _birth(c, birth_role, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt, m, m_out[n])
             done[o] += 1
             fl += 8
         elif o == DIE:
@@ -431,7 +428,8 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
 class Net:
     def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16, pools: int = 0,
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
-                 FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512):
+                 FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
+                 rf_span: int = 17 * 64, unit_noise: float = 0.0):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -440,7 +438,10 @@ class Net:
         self.pools = int(pools)
         self.motor_units = int(motor_units)
         assert not (self.pools and self.motor_units), "pools and motor_units are exclusive"
-        self.birth_mode = self.pools | (self.motor_units << 1)
+        self.rf = int(rf_sensors)
+        assert not (self.pools and self.rf), "pools and rf_sensors are exclusive"
+        self.unit_noise = float(unit_noise)
+        self.noise_seed = 0                                                # set per episode (episode seed)
         self.mu_mask = None                                                # CONTROL lesion only (never set in the system)
         C = H * W
         self.C = C
@@ -486,6 +487,23 @@ class Net:
         else:
             self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
             self.motors = np.array([(H - 1) * W + cx - 3 + k for k in range(6)], np.int64)
+        if self.rf:                                                        # row 0: 17 blocks of rf_span // 17 columns, centred
+            bs = rf_span // 17
+            s0 = cx - rf_span // 2
+            assert s0 >= 0 and s0 + 17 * bs <= W, "grid too narrow for the rf map"
+            self.s_blk = np.full(W, -1, np.int64)
+            self.s_blk[s0:s0 + 17 * bs] = np.arange(17 * bs) // bs
+            self.rf_c = np.zeros(W)
+            self.rf_c[s0:s0 + 17 * bs] = np.tile(np.linspace(*RF_C_RANGE, bs), 17)
+            self.sensors = np.array([s0 + bs * k + bs // 2 for k in range(17)], np.int64)        # seed: block centres
+        # role a child takes in each cell (fixed by the flags)
+        self.birth_role = np.full(C, HIDDEN, np.int8)
+        if self.pools:
+            self.birth_role[:W] = SENSOR
+        if self.pools or self.motor_units:
+            self.birth_role[(H - 1) * W:] = MOTOR
+        if self.rf:
+            self.birth_role[:W][self.s_blk >= 0] = SENSOR
         # hidden block at the centre, rows 1..H-2 only (never on the sensor or motor row)
         side = int(np.ceil(np.sqrt(n_hidden0)))
         rows = max(1, min(side, H - 2))
@@ -517,6 +535,11 @@ class Net:
             xs[cols] = np.tanh(self.s_g[cols] * (obs_n[self.s_blk[cols]] - self.s_th[cols]))
             self.x[np.flatnonzero(row)] = xs[np.flatnonzero(row)]           # sensors outside the map read 0
             fl += 4 * cols.size
+        elif self.rf:                                                      # row-0 sensors: Gaussian receptive fields
+            cols = np.flatnonzero((self.role[: self.W] == SENSOR) & (self.s_blk >= 0))
+            d = obs_n[self.s_blk[cols]] - self.rf_c[cols]
+            self.x[cols] = np.exp(-d * d / (2 * RF_SIGMA ** 2))
+            fl += 5 * cols.size
         else:
             self.x[self.sensors] = np.tanh(obs_n)
             fl += 2 * self.sensors.size
@@ -524,6 +547,15 @@ class Net:
                       self.norm, self.motor_mean)
         self.x, self.xn = self.xn, self.x
         return fl
+
+    def add_noise(self, t: int) -> int:
+        """unit_noise: x += S * N(0, 1) for hidden and motor HNs, keyed on (episode seed, cell, t).
+        Returns its ops (logged separately as noise_fl, not forward)."""
+        from .policy import hash_uniform
+        ids = np.flatnonzero(self.role >= MOTOR)
+        u = hash_uniform(self.noise_seed, t + 10 ** 7, ids, 2)           # offset t: never the decisions' draws
+        self.x[ids] += self.unit_noise * np.sqrt(-2 * np.log(u[:, 0])) * np.cos(2 * np.pi * u[:, 1])
+        return ids.size * (2 * 12 + 20 + 2)
 
     def motor_out(self):
         """Torques and their flops. pools: torque j = mean output of live motor-row HNs in block j (0 if none)."""

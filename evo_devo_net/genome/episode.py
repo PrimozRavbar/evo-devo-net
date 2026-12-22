@@ -41,13 +41,16 @@ class GameConfig:
     FI_motor: int = 256            # motor fan-in cap (used with motor_mean)
     motor_units: int = 0           # 1: every live HN in the motor row is a motor unit of its column block; torque_j = clip(sum x / MU_SCALE)
     mu_span: int = 3072            # motor_units: columns of the 6 motor blocks (centred)
+    unit_noise: float = 0.0        # S > 0: hidden/motor outputs + S N(0,1) every step (episode-seed keyed; pair shares)
+    rf_sensors: int = 0            # 1: live row-0 HNs in the rf span are sensors of block i: exp(-(o_i - c)^2 / 0.02)
+    rf_span: int = 1088            # rf_sensors: 17 blocks of 64 columns, centred
     morph: int = 0                 # 1: position + 2-chemical field (SECRETE), type state m (SET_STATE, child m = decision output), key-ranked WIRE
     multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
 
     def net(self) -> Net:
         return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
-                   self.motor_units, self.mu_span)
+                   self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise)
 
     def spec(self) -> PolicySpec:
         if self.morph:
@@ -91,7 +94,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     phase = np.arange(net.C) % cfg.K
     ops = np.zeros(N_OPS_ALL, np.int64)                                    # sampled ops
     done = np.zeros(N_OPS_ALL, np.int64)                                   # ops that changed the net
-    fwd_fl = learn_fl = 0
+    fwd_fl = learn_fl = noise_fl = 0
+    net.noise_seed = ep_seed
     n_dec = 0
     obs_buf = np.zeros((net.C, spec.obs_dim))
     # ---- growth
@@ -100,6 +104,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     t0 = time.time()
     for t in range(cfg.T_g):
         fwd_fl += net.step(body.sensors())
+        if cfg.unit_noise:
+            noise_fl += net.add_noise(t)
         u_m, fl = net.motor_out()
         fwd_fl += fl
         r = body.step(u_m)
@@ -134,9 +140,10 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
-                  net.birth_mode, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key)
+                  net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key)
     n_end, ax_end = net.n_alive(), net.n_axons()
     n_motor = int((net.role == 1).sum())
+    n_srow = int((net.role[: net.W] >= 0).sum())
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
     snap = net.snapshot()
@@ -145,6 +152,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     ret = 0.0
     for t in range(cfg.T_s):
         fwd_fl += net.step(body.sensors())
+        if cfg.unit_noise:
+            noise_fl += net.add_noise(cfg.T_g + t)
         u_m, fl = net.motor_out()
         fwd_fl += fl
         ret += body.step(u_m)
@@ -153,6 +162,6 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         assert np.array_equal(a, b), "net changed during scoring"
     if trace is not None:
         trace["net"] = net
-    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, n_motor=n_motor, grow_ret=grow_ret, N=n_end, axons=ax_end,
+    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)

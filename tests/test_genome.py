@@ -21,7 +21,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_o
     apply_ops(np.array(ids, np.int64), f(op, np.int64), f(slot, np.int64), f(dy, np.int64), f(dx, np.int64),
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
-              net.birth_mode, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
+              net.birth_role, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
               np.tile(np.asarray(key, float), (n, 1)))
     return done
 
@@ -503,3 +503,56 @@ def test_motor_units_off_identical():
     cfg1 = GameConfig(**SMALL, det=2, run_seed=0, motor_units=0, mu_span=1234)
     th = 3 * cfg.spec().init(2)
     assert run_episode(th, cfg, 4)["score"] == run_episode(th, cfg1, 4)["score"]
+
+
+def test_unit_noise_shared_and_not_on_sensors():
+    cfg = GameConfig(**SMALL, det=2, run_seed=0, unit_noise=0.3)
+    th = _biased_theta(cfg)
+    a, b = run_episode(th, cfg, 9), run_episode(th.copy(), cfg, 9)       # pair members share draws
+    assert a["score"] == b["score"] and a["noise_fl"] > 0
+    assert run_episode(th, cfg, 10)["score"] != a["score"]
+    net = cfg.net()
+    net.noise_seed = 5
+    net.x[:] = 0
+    x0 = net.x.copy()
+    fl = net.add_noise(3)
+    hm = net.role >= MOTOR
+    assert fl > 0 and (net.x[hm] != 0).all() and (net.x[~hm] == x0[~hm]).all()
+    assert abs(net.x[hm].std() - 0.3) < 0.15
+    net2 = cfg.net(); net2.noise_seed = 5; net2.x[:] = 0; net2.add_noise(3)
+    assert np.array_equal(net.x, net2.x)
+    c0 = GameConfig(**SMALL, det=2, run_seed=0)
+    r0 = run_episode(th, c0, 9)
+    assert r0["noise_fl"] == 0
+
+
+def test_rf_sensors_map_and_birth():
+    from evo_devo_net.genome.net import RF_SIGMA
+    cfg = GameConfig(H=4, W=2048, rf_sensors=1, rf_span=17 * 64)
+    net = cfg.net()
+    W = net.W
+    assert sorted(net.s_blk[net.sensors]) == list(range(17)) and (net.role[:W] == SENSOR).sum() == 17
+    o = np.linspace(-1, 1, 17)
+    net.step(o)
+    for c in net.sensors:
+        i = net.s_blk[c]
+        assert np.isclose(net.x[c], np.exp(-(o[i] - net.rf_c[c]) ** 2 / (2 * RF_SIGMA ** 2)))
+    s0 = W // 2 - 17 * 64 // 2
+    assert np.allclose(net.rf_c[s0:s0 + 64], np.linspace(-2, 2, 64))
+    # child in row 0 inside the span: sensor of that block; outside: hidden
+    h = [i for i in np.flatnonzero(net.role == HIDDEN) if i // W == 1][0]
+    net.role[W + s0 + 3] = HIDDEN                                          # test setup: hidden HNs below row 0
+    net.role[W + 5] = HIDDEN
+    _apply(net, [W + s0 + 3], DIVIDE, dy=-1, dx=0)
+    _apply(net, [W + 5], DIVIDE, dy=-1, dx=0)
+    assert net.role[s0 + 3] == SENSOR and net.s_blk[s0 + 3] == 0 and net.role[5] == HIDDEN
+    _apply(net, [W + s0 + 3], WIRE, dy=-1, dx=0)                           # no fan-in into sensors
+    assert net.in_cnt[s0 + 3] == 0
+    net.check()
+
+
+def test_rf_noise_off_identical():
+    th = 3 * GameConfig(**SMALL).spec().init(2)
+    a = run_episode(th, GameConfig(**SMALL, det=2, run_seed=0), 4)["score"]
+    b = run_episode(th, GameConfig(**SMALL, det=2, run_seed=0, rf_sensors=0, unit_noise=0.0, rf_span=99), 4)["score"]
+    assert a == b

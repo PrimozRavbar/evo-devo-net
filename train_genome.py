@@ -134,6 +134,9 @@ def main():
                                 "rs_init": a.rs_init, "rs_pool": f"init_scale * init(seed*1000+j), j<{a.rs_init}, det2, 2 shared ep seeds, best min", "MULTI_K": netmod.MULTI_K, "MULTI_CAP": netmod.MULTI_CAP,
                                 "BODY_MAP_SEED": netmod.BODY_MAP_SEED, "body_map": "g_c ~ U[0.5,3], th_c ~ N(0,1) on obs/scale, per column", "multi_fill": "row-major over radius R",
                                 "child_init": netmod.CHILD_INIT,
+                                "RF_SIGMA": netmod.RF_SIGMA, "RF_C_RANGE": netmod.RF_C_RANGE,
+                                "rf_map": "row 0, 17 blocks of rf_span//17 columns centred, c = linspace(RF_C_RANGE) per block column; seed sensors at block centres",
+                                "noise": "unit_noise * N(0,1) from hash(ep_seed, cell, t + 1e7), hidden+motor, growth+scoring",
                                 "MU_SCALE": netmod.MU_SCALE, "tau_max": netmod.JOINT_LIMIT,
                                 "mu_blocks": "6 equal column blocks of mu_span//6, centred; seed motors at block centres",
                                 "FI_cap": cfg.FI, "FO_cap": cfg.FO,
@@ -185,11 +188,12 @@ def main():
         opf = " ".join(f"{n}={c / max(ops.sum(), 1):.2f}" for n, c in zip(OP_NAMES, ops))
         cn = cres[0] if reverted else cres[1]                              # the accepted centre's episode
         log(f"it {it} steps {cum_steps} centre {centre:.1f}{' reverted' if reverted else ''} "
-            f"centre_N {cn['N']} centre_mu {cn['n_motor']} centre_axons {cn['axons']} ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} "
+            f"centre_N {cn['N']} centre_mu {cn['n_motor']} centre_axons {cn['axons']} centre_srow {cn['n_srow']} ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} "
             f"score mean {sc.mean():.1f} N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} "
             f"mu mean {np.mean([r['n_motor'] for r in res[: 2 * a.pairs]]):.0f} "
             f"ops [{opf}] wall {time.time() - t0:.1f}s fwd_fl/step {fwd / steps:.0f} "
-            f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} ratio_cum {cum_learn / max(cum_fwd, 1):.3f}")
+            f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} ratio_cum {cum_learn / max(cum_fwd, 1):.3f} "
+            f"noise_fl/step {sum(r['noise_fl'] for r in res) / steps:.0f}")
         if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
             os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
             np.savez(a.ckpt, theta=theta, m=opt.m, v=opt.v, t=opt.t, it=it, cum_steps=cum_steps,
