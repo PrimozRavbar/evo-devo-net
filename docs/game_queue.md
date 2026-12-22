@@ -148,3 +148,5 @@ Ranking: E2 fix, G2, G3.
 - 2026-12-22 DOPDIAG (CONTROL, declared before launch, frozen net): motor/holder SNR under --dop-baseline ema / lms / td, N 1024, R 400, --snr-holders 48 g 1. Readout only (no gate): does the dopamine definition change motor s?
   - RESULT DOPDIAG (N1k): motor t-based s: td -0.031 (from EP run), ema -0.040, lms +0.170 (split-half all-step +0.159). Holders mean s2: lms +0.00160 vs null +0.00001 (~4 sd); ema -0.00012. The TD dopamine destroys the signal; lms dopamine gives motors ~4x SNR. Next: lms at N16k (CONTROL diag), then lms screen after audit.
 - Screens resumed from ckpt (150 it, final/best): SC_CCH s0 +0.1/+533.5, s1 -250.6/-105.0; SC_A05 s0 +450.8/+495.7, s1 -269.8/+377.3; SC_A1 s0 -597.1/-182.7, s1 +376.0/+435.0. Mixed, motor-level only.
+  - RESULT DOPDIAG N16k lms: motor t-based s +0.184 (split-half all-step +0.143); holders mean s2 +0.00135 vs null +0.00002, median s -0.029 (below 0.05). lms advantage holds at 16k; hidden signal detectable only in aggregate.
+- SC_LMS (audit PASS, worktree /home/user/evo-lms at b1b77b9): BASE + --dop-baseline lms, 150 it, s0 s1. Running.
