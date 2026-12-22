@@ -150,3 +150,4 @@ Ranking: E2 fix, G2, G3.
 - Screens resumed from ckpt (150 it, final/best): SC_CCH s0 +0.1/+533.5, s1 -250.6/-105.0; SC_A05 s0 +450.8/+495.7, s1 -269.8/+377.3; SC_A1 s0 -597.1/-182.7, s1 +376.0/+435.0. Mixed, motor-level only.
   - RESULT DOPDIAG N16k lms: motor t-based s +0.184 (split-half all-step +0.143); holders mean s2 +0.00135 vs null +0.00002, median s -0.029 (below 0.05). lms advantage holds at 16k; hidden signal detectable only in aggregate.
 - SC_LMS (audit PASS, worktree /home/user/evo-lms at b1b77b9): BASE + --dop-baseline lms, 150 it, s0 s1. Running.
+  - RESULT SC_LMS (150 it, final/best): s0 +351.0/+440.2, s1 -592.5/-98.9. Same bimodal pattern as td screens (s1 collapses to the -595 saturated-motor state, u 0.97). lms raises diagnostic SNR but does not change outcome at screen length.
