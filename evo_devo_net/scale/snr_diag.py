@@ -62,11 +62,19 @@ def run_snr(cfg, R: int):
     W0 = env.W.clone()
     hop = hop_to_motor(env)
     env.snr_rec = []
+    if os.environ.get("REC_STATES"):                                       # RESERVOIR pre-check CONTROL (diagnostic only)
+        env.rec = []
     op = torch.full((B, N), OP_NOOP, dtype=torch.long)
     tgt = torch.zeros(B, N, dtype=torch.long)
     val = torch.zeros(B, N)
     for i in range(R):
         env.step(op, tgt, val)
+    if getattr(env, "rec", None) is not None:
+        _, _, src_, dst_, _, _, _ = env._slow_structs(need_mw=False)
+        torch.save({"x": torch.stack([a for a, _, _ in env.rec]), "r": torch.stack([b for _, b, _ in env.rec]),
+                    "s": torch.stack([c for _, _, c in env.rec]), "src": src_, "dst": dst_, "N": N, "B": B,
+                    "H0": env.S + env.M, "S": env.S}, os.path.join(cfg.out_dir, "states.pt"))
+        env.rec = None
     frozen = bool(torch.equal(env.W, W0))
     frozen = frozen and bool(env.alive.all()) if hasattr(env, "alive") else frozen
     two = torch.stack([q for q, _ in env.snr_rec])                         # (R, B*N)

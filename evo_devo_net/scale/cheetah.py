@@ -855,6 +855,10 @@ class CheetahEnv(LedgerMixin, ScaleEnv):
             xf = x.reshape(-1)
             if self.r_base is None:
                 self.r_base = r.clone()
+            if getattr(self, "rec", None) is not None:                     # RESERVOIR pre-check CONTROL: record states
+                self._rec_t = getattr(self, "_rec_t", 0) + 1
+                if self._rec_t % 5 == 0:
+                    self.rec.append((x.half().clone(), r.clone(), s.clone()))
             self._s_next = self._obs()                                     # the body state after the action
             if cfg.dop_baseline == "td":                                   # dopamine = TD error of a value predicted from the
                 one = torch.ones(B, 1, device=self.device)                 # body state (delta rule; part of the global signal)
