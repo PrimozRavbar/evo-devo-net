@@ -141,6 +141,10 @@ def main():
                                 "sleep_detail": ("SLEEP(amount): next decision after round(K * 2^(3 (amount + 1))) steps; early wake at t+1 "
                                                  "for sleepers within R of a divide/die, or owning an axon removed by a death; "
                                                  f"bucket queue, all scheduler ops in learn_fl; c_dec {cfg.c_dec} fixed") if cfg.sleep else None,
+                                "sched_detail": (f"birth2: each HN calls the policy at its first step (seed t=0, child birth+1) and t2={cfg.t2} "
+                                                 "steps later, then never; bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth2" else None,
+                                "wire_count_detail": (f"WIRE count head c (separate output, tanh, no noise): n = round((c+1)/2 * {cfg.bundle}); "
+                                                      "weight still from amount") if cfg.wc() else None,
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
                                 "EDIT_SCALE": netmod.EDIT_SCALE, "WIRE_SCALE": netmod.WIRE_SCALE,
                                 "N_SLOTS": netmod.N_SLOTS, "AMT_NOISE": AMT_NOISE, "elite": a.elite,
@@ -265,7 +269,9 @@ def evaluate(thetas, seeds, pool):
                          n_srow=float(np.mean([r["n_srow"] for r in rr])),
                          ret=float(np.mean([r["ret"] for r in rr])), ax_cost=float(np.mean([r["ax_cost"] for r in rr])),
                          dec_cost=float(np.mean([r["dec_cost"] for r in rr])), n_wake=float(np.mean([r["n_wake"] for r in rr])),
-                         dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr]))))
+                         dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr])),
+                         dpe=float(np.mean([r["n_dec"] / max(r["n_ever"], 1) for r in rr])),
+                         fanin=float(np.mean([r["fanin"] for r in rr]))))
     return np.array([d["score"] for d in info]), res, info
 
 
@@ -292,6 +298,11 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
         extra += (f"centre_ret {cn['ret']:.1f} centre_axcost {cn['ax_cost']:.3f} centre_deccost {cn['dec_cost']:.3f} "
                   f"centre_dec/HN {cn['dpn']:.2f} centre_wakes {cn['n_wake']:.0f} dec/HN mean {pdpn:.2f} "
                   f"ratio_cum_incl_noise_ro {cums[2] / max(cums[1] + cums[3] + cums[4], 1):.3f} ")
+    if a.sched == "birth2" or a.bundle != netmod.BUNDLE or a.wire_count:   # decisions per HN (ever alive / at end), fan-in
+        extra += (f"centre_dec/HN_ever {cn['dpe']:.2f} centre_dec/HN_end {cn['dpn']:.2f} centre_fanin {cn['fanin']:.2f} "
+                  f"dec/HN_ever mean {np.mean([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
+                  f"dec/HN_ever max {np.max([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
+                  f"fanin mean {np.mean([r['fanin'] for r in pop]):.2f} ")
     log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "

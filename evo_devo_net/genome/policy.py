@@ -13,17 +13,19 @@ _M = (1 << 64) - 1
 
 
 class PolicySpec:
-    def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0):
+    def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0,
+                 n_count: int = 0):
+        self.n_count = n_count                                             # 1: extra last output = WIRE count head (tanh, no noise)
         self.obs_dim, self.hidden, self.R = obs_dim, hidden, R
         self.n_ops, self.n_extra = n_ops, n_extra                          # morph: 10 ops, 10 extra outputs (m 4, key 6)
         self.nd = 2 * R + 1
-        self.n_out = n_ops + N_SLOTS + 2 * self.nd + 1 + n_extra
+        self.n_out = n_ops + N_SLOTS + 2 * self.nd + 1 + n_extra + n_count
         self.shapes = [(obs_dim, hidden), (hidden,), (hidden, self.n_out), (self.n_out,)]
         self.P = sum(int(np.prod(s)) for s in self.shapes)
         self.n_u = n_ops + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
         # flops per decision: 2 per weight, 1 per hidden tanh, 3 per sampled logit (Gumbel), ~6 amount
         self.flops = 2 * (obs_dim * hidden + hidden * self.n_out) + hidden + self.n_out \
-            + 3 * (n_ops + N_SLOTS + 2 * self.nd) + 6 + 2 * n_extra \
+            + 3 * (n_ops + N_SLOTS + 2 * self.nd) + 6 + 2 * n_extra + 2 * n_count \
             + 12 * self.n_u + 20                                           # hash_uniform (~12 int ops each) + Box-Muller
 
     def init(self, seed: int) -> np.ndarray:
@@ -59,6 +61,8 @@ class PolicySpec:
         if extra:
             ex = z[:, a + 1:]
             out = out + (np.ascontiguousarray(np.tanh(ex[:, :4])), np.ascontiguousarray(ex[:, 4:10]))
+        if self.n_count:                                                   # WIRE count head in [-1, 1] (last output)
+            out = out + (np.tanh(z[:, -1]),)
         return out
 
 

@@ -14,7 +14,7 @@ from evo_devo_net.genome.policy import PolicySpec, hash_uniform
 SMALL = dict(H=8, W=24, T_g=60, T_s=40, K=5)
 
 
-def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6):
+def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6, bundle=BUNDLE):
     n = len(ids)
     done = np.zeros(N_OPS_ALL, np.int64)
     f = lambda v, dt: np.full(n, v, dt)
@@ -22,7 +22,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_o
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
               net.birth_role, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
-              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64))
+              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64), f(bundle, np.int64))
     return done
 
 
@@ -767,3 +767,72 @@ def test_sleep_early_wake_on_neighbour_division():
     assert r["ops"][-1] > 0 and r["n_wake"] > 0 and r["n_wake"] <= r["n_dec"]
     for t, dec, *_ in tr["dec"]:
         assert len(np.unique(dec)) == len(dec)
+
+
+def _b2_cfg(**kw):
+    return GameConfig(**{**SMALL, "T_g": 160, "sched": "birth2", "t2": 50, "det": 2, "run_seed": 0, **kw})
+
+
+def test_birth2_each_hn_decides_at_birth_and_t2_later_only():
+    """birth2: a seed HN decides only at t=0 and t=t2; a child born at tb only at tb+1 and tb+1+t2; every
+    scheduled decision of a live, non-quiet HN happens; decisions <= 2 per HN ever alive."""
+    for kw in (dict(), dict(multi_divide=1), dict(morph=1, hidden=11, multi_divide=1, norm=1, bundle=24)):
+        cfg = _b2_cfg(**kw)
+        tr = {}
+        r = run_episode(_biased_theta(cfg), cfg, 3, trace=tr)
+        seed = set(np.flatnonzero(cfg.net().role >= 0).tolist())
+        births = {}
+        for t, nb in tr.get("born", []):
+            for c in nb.tolist():
+                births.setdefault(c, []).append(t)
+        assert births, "no child born"
+        dec_set = set()
+        for t, dec, op, amt in tr["dec"]:
+            for i in dec.tolist():
+                assert (i, t) not in dec_set
+                dec_set.add((i, t))
+                bt = births.get(i, [])
+                ok = (i in seed and t in (0, cfg.t2) and all(b >= t for b in bt)) or \
+                     any(t - 1 == b and all(b2 <= b or b2 >= t for b2 in bt) for b in bt) or \
+                     any(t - 1 - cfg.t2 == b and all(b2 <= b or b2 >= t for b2 in bt) for b in bt)
+                assert ok, (i, t, bt)
+        first_kids = sum(1 for c, bt in births.items() for b in bt if (c, b + 1) in dec_set)
+        assert first_kids == sum(len(bt) for bt in births.values() if True) - sum(
+            1 for c, bt in births.items() for b in bt if b + 1 >= cfg.T_g)   # every child decides on the step after birth
+        assert r["n_dec"] == len(dec_set) <= 2 * r["n_ever"]
+
+
+def test_birth2_children_decide_step_after_birth():
+    cfg = _b2_cfg(multi_divide=1)
+    tr = {}
+    run_episode(_biased_theta(cfg), cfg, 3, trace=tr)
+    net = tr["net"]
+    seed = cfg.net().role >= 0
+    first = {}
+    for t, dec, op, amt in tr["dec"]:
+        for i in dec.tolist():
+            first.setdefault(i, t)
+    kids = np.flatnonzero((net.role >= 0) & ~seed & (net.born < cfg.T_g - 1))
+    assert kids.size > 0
+    for c in kids:                                                         # alive at end: its last life began at born+1
+        assert first.get(int(c)) is not None
+
+
+def test_wire_count_head_sets_axon_count():
+    """WIRE adds exactly min(wn, available) axons; wn = 0 adds none (no-op)."""
+    net = Net(8, 24, 2, 32, 32)
+    i = int(np.flatnonzero(net.role == HIDDEN)[0])
+    d = _apply(net, [i], WIRE, dy=1, dx=0, bundle=0)
+    assert d[WIRE] == 0 and net.out_cnt[i] == 0
+    d = _apply(net, [i], WIRE, dy=1, dx=0, bundle=2)
+    assert net.out_cnt[i] <= 2
+    cfg = GameConfig(**{**SMALL, "bundle": 24})
+    assert cfg.wc() == 1 and cfg.spec().n_count == 1 and cfg.spec().P == GameConfig(**SMALL).spec().P + cfg.hidden + 1
+    assert GameConfig(**SMALL).wc() == 0
+
+
+def test_birth2_bundle_never_writes_in_scoring_and_counts_scheduler():
+    cfg = _b2_cfg(morph=1, hidden=11, multi_divide=1, norm=1, bundle=24)
+    r = run_episode(3 * cfg.spec().init(1), cfg, 5)                        # asserts snapshot equality inside
+    assert r["learn_fl"] >= r["n_dec"] * cfg.spec().flops
+    assert 0 <= r["fanin"] <= cfg.FI

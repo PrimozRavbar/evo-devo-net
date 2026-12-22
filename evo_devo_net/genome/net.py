@@ -33,7 +33,7 @@ EV_CENTRE, EV_OWN_AXON, EV_BIRTH = 0, 1, 2                                 # eve
 OBS_MORPH = 12                                                             # morph obs: pos 2, chem 2, grad 4, m 4
 M_DIM, KEY_DIM = 4, 6                                                      # type state m; WIRE key (m 4 + chem 2)
 CHEM_R, CHEM_DECAY = 3, 2.0                                                # SECRETE stamps amount * exp(-d / 2), d <= 3
-BUNDLE = 8                                                                 # WIRE: up to 8 axons per decision
+BUNDLE = 8                                                                 # WIRE: up to 8 axons per decision (default of --bundle)
 OBS_DIM = 22
 W_MAX = 3.0                                                                # fixed declared weight bound
 B_MAX = 1.0                                                                # fixed declared bias bound (= tanh range of amount)
@@ -268,12 +268,13 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
     ev_cell/ev_kind (len 0: off): local events for the sleep scheduler (divide/die centre, owner of
-    an axon removed by a death, newborn), ev_n[0] = count; each record is counted (2 ops)."""
+    an axon removed by a death, newborn), ev_n[0] = count; each record is counted (2 ops).
+    wn[n]: max axons decision n's WIRE adds (BUNDLE by default; --bundle B; the policy's count head with --wire-count)."""
     fl = 0
     rec = ev_cell.shape[0] > 0
     for n in range(dec.shape[0]):
@@ -303,7 +304,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             bias[i] = min(max(B_MAX * a, -B_MAX), B_MAX)
             done[o] += 1
             fl += 8
-        elif o == WIRE and morph:                                          # key-ranked bundle: top BUNDLE dot(key, tag)
+        elif o == WIRE and morph:                                          # key-ranked bundle: top wn[n] dot(key, tag)
             y0, x0 = i // W, i % W
             w = min(max(WIRE_SCALE * a, -W_MAX), W_MAX)
             nc = 0
@@ -331,7 +332,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     score[nc] = sc
                     nc += 1
             made = 0
-            while made < BUNDLE and out_cnt[i] < FO and nc > 0:
+            while made < wn[n] and out_cnt[i] < FO and nc > 0:
                 b = 0
                 for q in range(1, nc):                                     # highest score; ties: first in scan order
                     if score[q] > score[b]:
@@ -352,7 +353,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                 fl += nc - b
             if made > 0:
                 done[o] += 1
-        elif o == WIRE:                                                    # bundle: up to BUNDLE axons in the chosen sector
+        elif o == WIRE:                                                    # bundle: up to wn[n] axons in the chosen sector
             sy, sx = dy[n], dx[n]
             if sy == 0 and sx == 0:
                 continue
@@ -362,7 +363,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             for ey in range(-R, R + 1):                                    # fixed row-major scan of the sector
                 for ex in range(-R, R + 1):
                     fl += 4
-                    if made >= BUNDLE or out_cnt[i] >= FO:
+                    if made >= wn[n] or out_cnt[i] >= FO:
                         break
                     if ey * sy + ex * sx <= 0:                             # sector: positive dot with (dy, dx)
                         continue

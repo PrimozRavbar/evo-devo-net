@@ -1,0 +1,2 @@
+SMOKE seed 0 P 805 ret -0.1 N 48 n_ever 64 axons 58 fanin 1.87 n_dec 117 dec/HN_ever 1.83 dec/HN_end 2.44 fwd_fl 326441 learn_fl 280895 ratio 0.860 wall 0.22s (g 0.07 s 0.12)
+SMOKE seed 1 P 805 ret 0.6 N 35 n_ever 39 axons 20 fanin 1.11 n_dec 68 dec/HN_ever 1.74 dec/HN_end 1.94 fwd_fl 173072 learn_fl 169256 ratio 0.978 wall 0.20s (g 0.06 s 0.11)
