@@ -104,6 +104,7 @@ def run_snr(cfg, R: int):
                f"mean s2 {float(ts(allst[:, hi]).mean()):+.5f} | null (non-holder hidden) median s {float(nl.median()):+.4f} "
                f"mean s2 {float(ts(allst[:, hm]).mean()):+.5f} sd s {float(nl.std()):.4f}")
         print(msg, flush=True)
+        torch.save({"hold": allst[:, hi].clone(), "null": allst[:, hm][:, :2000].clone()}, os.path.join(cfg.out_dir, "holders.pt"))
         rows.append({"class": "endplate holders", "median_s": float(sh.median()), "null_median_s": float(nl.median()), "null_sd": float(nl.std())})
     G = getattr(cfg.env, "snr_groups", 0)
     if G > 0:                                                              # SNRDIAG-G: per-group statistic (members share noise)
