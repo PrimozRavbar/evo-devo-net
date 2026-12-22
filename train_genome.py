@@ -15,7 +15,7 @@ import numpy as np
 
 from evo_devo_net.genome.episode import GameConfig, run_episode
 from evo_devo_net.genome.es import Adam, ep_seed, es_grad, es_update_flops, noise
-from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, Net, force_fill_CONTROL
+from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
 _CFG = None
 
@@ -60,7 +60,8 @@ def control_timing(a, cfg):
     force_fill_CONTROL(net, a.control_fanin, np.random.default_rng(0))
     spec = cfg.spec()
     theta = spec.init(a.seed)
-    spec.unpack(theta)[3][NOOP] = 10.0                                    # CONTROL: mostly NOOP so N stays ~fixed
+    b2 = spec.unpack(theta)[3]
+    b2[NOOP] = b2[QUIESCE] = 3.0                                          # CONTROL: N stays ~fixed, most HNs QUIESCE after a few decisions
     run_episode(theta, GameConfig(**{**cfg.dict(), "H": 16, "W": 64, "T_g": 2, "T_s": 2}), 0)   # compile
     t0 = time.time()
     r = run_episode(theta, cfg, 1, net=net)
@@ -68,7 +69,7 @@ def control_timing(a, cfg):
     print(f"CONTROL timing H={cfg.H} W={cfg.W} N={r['N']} axons={r['axons']} steps={r['steps']} "
           f"wall={dt:.1f}s steps/s={r['steps'] / dt:.1f} growth steps/s={cfg.T_g / r['wall_g']:.1f} "
           f"scoring steps/s={cfg.T_s / r['wall_s']:.1f} fwd_fl/step={r['fwd_fl'] / r['steps']:.0f} "
-          f"learn_fl/step={r['learn_fl'] / r['steps']:.0f} ratio={r['learn_fl'] / r['fwd_fl']:.3f}", flush=True)
+          f"learn_fl/step={r['learn_fl'] / r['steps']:.0f} decisions/HN={r['n_dec'] / r['N']:.2f} ratio={r['learn_fl'] / r['fwd_fl']:.3f}", flush=True)
 
 
 def main():
@@ -86,10 +87,12 @@ def main():
             logf.flush()
 
     theta, opt, it0, cum_steps = spec.init(a.seed), Adam(P, a.lr), 0, 0
+    cum_fwd = cum_learn = 0
     if a.resume and a.ckpt and os.path.exists(a.ckpt):
         z = np.load(a.ckpt)
         theta, opt.m, opt.v, opt.t = z["theta"], z["m"], z["v"], int(z["t"])
         it0, cum_steps = int(z["it"]) + 1, int(z["cum_steps"])
+        cum_fwd, cum_learn = int(z["cum_fwd"]), int(z["cum_learn"])
         log(f"resumed from {a.ckpt} at iter {it0}")
     log("config " + json.dumps({**cfg.dict(), "P": P, "N_cap": cfg.H * cfg.W, "pairs": a.pairs, "sigma": a.sigma,
                                 "lr": a.lr, "seed": a.seed, "workers": a.workers, "numba": HAVE_NUMBA,
@@ -115,14 +118,17 @@ def main():
         ops = sum(r["ops"] for r in res)
         fwd = sum(r["fwd_fl"] for r in res)
         learn = sum(r["learn_fl"] for r in res) + es_update_flops(a.pairs, P)
+        cum_fwd += fwd
+        cum_learn += learn
         opf = " ".join(f"{n}={c / max(ops.sum(), 1):.2f}" for n, c in zip(OP_NAMES, ops))
         log(f"it {it} steps {cum_steps} ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} "
             f"score mean {sc.mean():.1f} N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} "
             f"ops [{opf}] wall {time.time() - t0:.1f}s fwd_fl/step {fwd / steps:.0f} "
-            f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f}")
+            f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} ratio_cum {cum_learn / max(cum_fwd, 1):.3f}")
         if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
             os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
-            np.savez(a.ckpt, theta=theta, m=opt.m, v=opt.v, t=opt.t, it=it, cum_steps=cum_steps)
+            np.savez(a.ckpt, theta=theta, m=opt.m, v=opt.v, t=opt.t, it=it, cum_steps=cum_steps,
+                     cum_fwd=cum_fwd, cum_learn=cum_learn)
     if pool:
         pool.close()
 

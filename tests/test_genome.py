@@ -7,8 +7,8 @@ import numpy as np
 
 from evo_devo_net.genome import es as es_mod
 from evo_devo_net.genome.episode import GameConfig, run_episode
-from evo_devo_net.genome.net import (CUT, DIE, DIVIDE, EDIT_W, HIDDEN, N_OPS, NOOP, SET_BIAS, WIRE, Net,
-                                     apply_ops)
+from evo_devo_net.genome.net import (BUNDLE, CUT, DIE, DIVIDE, EDIT_W, HIDDEN, N_OPS, NOOP, QUIESCE, SET_BIAS,
+                                     WIRE, Net, apply_ops)
 from evo_devo_net.genome.policy import PolicySpec, hash_uniform
 
 SMALL = dict(H=8, W=24, T_g=60, T_s=40, K=5)
@@ -20,7 +20,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0):
     f = lambda v, dt: np.full(n, v, dt)
     apply_ops(np.array(ids, np.int64), f(op, np.int64), f(slot, np.int64), f(dy, np.int64), f(dx, np.int64),
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
-              net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done)
+              net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet)
     return done
 
 
@@ -126,17 +126,59 @@ def test_caps_enforced_and_child_has_no_axons():
 
 def test_edit_and_cut():
     net = Net(8, 16, 2, 4, 4, 16)
-    hid = np.flatnonzero(net.role == HIDDEN)
-    i = hid[0]
+    i = np.flatnonzero(net.role == HIDDEN)[0]
     _apply(net, [i], WIRE, dy=0, dx=1, amt=0.5)
-    j = i + 1
-    assert net.in_cnt[j] == 1 and np.isclose(net.in_w[j, 0], 0.5)
+    j = net.out_dst[i, 0]
+    k = list(net.in_src[j, : net.in_cnt[j]]).index(i)
+    assert np.isclose(net.in_w[j, k], 0.5)
     for _ in range(10):
         _apply(net, [i], EDIT_W, slot=0, amt=1.0)
-    assert np.isclose(net.in_w[j, 0], 3.0)                                 # fixed bound
+    assert np.isclose(net.in_w[j, k], 3.0)                                 # fixed bound
+    n0 = net.out_cnt[i]
     _apply(net, [i], CUT, slot=0)
-    assert net.in_cnt[j] == 0 and net.out_cnt[i] == 0
+    assert net.out_cnt[i] == n0 - 1 and i not in net.in_src[j, : net.in_cnt[j]]
     net.check()
+
+
+def test_wire_bundle_sector_and_caps():
+    net = Net(12, 24, 2, 32, 32, 16)
+    net.role[(net.role < 0)] = HIDDEN                                      # fill the grid (test setup only)
+    i = 6 * 24 + 12
+    d = _apply(net, [i], WIRE, dy=1, dx=0, amt=0.4)
+    assert d[WIRE] == 1 and net.out_cnt[i] == BUNDLE                       # 10 cells in the sector, capped at 8
+    for j in net.out_dst[i, : net.out_cnt[i]]:
+        assert j // 24 > 6                                                 # all in the chosen sector (dy > 0)
+    net.check()
+    net2 = Net(12, 24, 2, 32, 3, 16)                                       # fan-out cap 3 < bundle
+    net2.role[(net2.role < 0)] = HIDDEN
+    _apply(net2, [i], WIRE, dy=-1, dx=1)
+    assert net2.out_cnt[i] == 3
+    net3 = Net(12, 24, 2, 1, 32, 16)                                       # fan-in cap 1 at every target
+    net3.role[(net3.role < 0)] = HIDDEN
+    _apply(net3, [i], WIRE, dy=1, dx=1)
+    _apply(net3, [i + 1], WIRE, dy=1, dx=0)
+    assert (net3.in_cnt <= 1).all()
+    net3.check()
+
+
+def test_quiesce_stops_policy_calls():
+    cfg = GameConfig(**SMALL)
+    spec = cfg.spec()
+    th = spec.init(0)
+    b2 = spec.unpack(th)[3]
+    b2[:N_OPS] = -1e6
+    b2[QUIESCE] = 1e6
+    tr = {}
+    r = run_episode(th, cfg, 3, trace=tr)
+    seen = np.concatenate([d for _, d, _, _ in tr["dec"]])
+    assert r["n_dec"] == 16 + 23 == len(set(seen.tolist())) == seen.size   # each HN decides exactly once
+    assert tr["net"].quiet[tr["net"].role >= 0].all()
+
+
+def test_score_terms():
+    cfg = GameConfig(**SMALL, c_axon=0.5, c_dec=0.25)
+    r = run_episode(_biased_theta(cfg), cfg, 5)
+    assert np.isclose(r["score"], r["ret"] - 0.5 * r["axons"] - 0.25 * r["n_dec"])
 
 
 def test_exact_resume(tmp_path):

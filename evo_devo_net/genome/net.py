@@ -20,9 +20,10 @@ except Exception:                                                          # fal
     HAVE_NUMBA = False
 
 SENSOR, MOTOR, HIDDEN, FREE = 0, 1, 2, -1
-EDIT_W, WIRE, CUT, SET_BIAS, DIVIDE, DIE, NOOP = range(7)
-OP_NAMES = ["EDIT_W", "WIRE", "CUT", "SET_BIAS", "DIVIDE", "DIE", "NOOP"]
-N_OPS = 7
+EDIT_W, WIRE, CUT, SET_BIAS, DIVIDE, DIE, NOOP, QUIESCE = range(8)
+OP_NAMES = ["EDIT_W", "WIRE", "CUT", "SET_BIAS", "DIVIDE", "DIE", "NOOP", "QUIESCE"]
+N_OPS = 8
+BUNDLE = 8                                                                 # WIRE: up to 8 axons per decision
 OBS_DIM = 22
 W_MAX = 3.0                                                                # fixed declared weight bound
 B_MAX = 1.0                                                                # fixed declared bias bound (= tanh range of amount)
@@ -158,7 +159,7 @@ def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
 
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
-              out_dst, out_cnt, H, W, R, FI, FO, t, base, done):
+              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed."""
     for n in range(dec.shape[0]):
@@ -184,24 +185,35 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                 continue
             bias[i] = min(max(B_MAX * a, -B_MAX), B_MAX)
             done[o] += 1
-        elif o == WIRE:
-            if dy[n] == 0 and dx[n] == 0:
+        elif o == WIRE:                                                    # bundle: up to BUNDLE axons in the chosen sector
+            sy, sx = dy[n], dx[n]
+            if sy == 0 and sx == 0:
                 continue
-            yy, x2 = i // W + dy[n], i % W + dx[n]
-            if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
-                continue
-            j = yy * W + x2
-            if role[j] != MOTOR and role[j] != HIDDEN:                     # free cell or sensor (clamped)
-                continue
-            if in_cnt[j] >= FI or out_cnt[i] >= FO or _find_in(in_src, in_cnt, j, i) >= 0:
-                continue
+            y0, x0 = i // W, i % W
             w = min(max(WIRE_SCALE * a, -W_MAX), W_MAX)
-            in_src[j, in_cnt[j]] = i
-            in_w[j, in_cnt[j]] = w
-            in_cnt[j] += 1
-            out_dst[i, out_cnt[i]] = j
-            out_cnt[i] += 1
-            done[o] += 1
+            made = 0
+            for ey in range(-R, R + 1):                                    # fixed row-major scan of the sector
+                for ex in range(-R, R + 1):
+                    if made >= BUNDLE or out_cnt[i] >= FO:
+                        break
+                    if ey * sy + ex * sx <= 0:                             # sector: positive dot with (dy, dx)
+                        continue
+                    yy, x2 = y0 + ey, x0 + ex
+                    if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                        continue
+                    j = yy * W + x2
+                    if role[j] != MOTOR and role[j] != HIDDEN:             # free cell or sensor (clamped)
+                        continue
+                    if in_cnt[j] >= FI or _find_in(in_src, in_cnt, j, i) >= 0:
+                        continue
+                    in_src[j, in_cnt[j]] = i
+                    in_w[j, in_cnt[j]] = w
+                    in_cnt[j] += 1
+                    out_dst[i, out_cnt[i]] = j
+                    out_cnt[i] += 1
+                    made += 1
+            if made > 0:
+                done[o] += 1
         elif o == DIVIDE:
             if role[i] != HIDDEN:
                 continue
@@ -229,6 +241,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             ema_m[c] = 0.0
             ema_v[c] = 0.0
             born[c] = t
+            quiet[c] = False
             in_cnt[c] = 0
             out_cnt[c] = 0
             done[o] += 1
@@ -244,6 +257,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             x[i] = 0.0
             ema_m[i] = 0.0
             ema_v[i] = 0.0
+            quiet[i] = False
+            done[o] += 1
+        elif o == QUIESCE:                                                 # no more decisions this growth phase
+            quiet[i] = True
             done[o] += 1
 
 
@@ -265,6 +282,7 @@ class Net:
         self.in_cnt = np.zeros(C, np.int32)
         self.out_dst = np.full((C, FO), -1, np.int32)
         self.out_cnt = np.zeros(C, np.int32)
+        self.quiet = np.zeros(C, np.bool_)                                 # QUIESCE'd: no more decisions
         # the fixed seed: sensors on row 0, motors on row H-1 (centred), hidden block at the centre
         cx = W // 2
         self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)

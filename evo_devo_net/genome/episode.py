@@ -25,7 +25,8 @@ class GameConfig:
     T_s: int = 1000                # scoring steps (frozen net)
     K: int = 40                    # each HN decides every K steps, staggered by place index
     hidden: int = 12               # policy trunk width
-    c_axon: float = 1e-3           # fixed cost per axon in the score
+    c_axon: float = 1e-5           # fixed cost per axon in the score
+    c_dec: float = 1e-5            # fixed cost per policy decision in the score
     ema_rate: float = 0.2          # HN activity stats (observation only), updated every ema_stride steps
     ema_stride: int = 5
     dopa_rate: float = 0.01        # reward EMA for dopamine (fixed, reset each episode)
@@ -72,9 +73,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += 3
         if t % cfg.ema_stride == 0:
             learn_fl += ema_update(net.x, net.ema_m, net.ema_v, net.role, cfg.ema_rate)
-        dec = np.flatnonzero((net.role >= 0) & (phase == t % cfg.K))
-        n_al = int((net.role >= 0).sum())
-        learn_fl += n_al                                                   # each HN's decision clock (1 op/step)
+        awake = (net.role >= 0) & ~net.quiet
+        learn_fl += int(awake.sum())                                       # each awake HN's decision clock (1 op/step)
+        dec = np.flatnonzero(awake & (phase == t % cfg.K))
         if dec.size == 0:
             continue
         base = (t // cfg.K) * 3
@@ -91,7 +92,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             trace.setdefault("dec", []).append((t, dec.copy(), op.copy(), amt.copy()))
         apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
-                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done)
+                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet)
     n_end, ax_end = net.n_alive(), net.n_axons()
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
@@ -107,6 +108,6 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         assert np.array_equal(a, b), "net changed during scoring"
     if trace is not None:
         trace["net"] = net
-    return dict(score=ret - cfg.c_axon * ax_end, ret=ret, grow_ret=grow_ret, N=n_end, axons=ax_end,
+    return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)
