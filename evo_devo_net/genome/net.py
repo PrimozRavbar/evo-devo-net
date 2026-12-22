@@ -51,6 +51,8 @@ BIN_TH_SEED = 20261223                                                     # bin
 BIN_TH_SD = 2.0                                                            # binary: threshold range +-2 sd_c (fixed sd table, body.obs_sd)
 SIGN_ZERO = 0.0                                                            # binary: sign(0) = 0 (sign(s) = +1 if s > 0, -1 if s < 0, else 0)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
+SYN_FAIL_T, HN_FAIL_T = 3 * 10 ** 7, 4 * 10 ** 7                           # failure-gate hash offsets (never decision/noise draws)
+FAIL_OPS = 24                                                              # ops per hash draw (key build + splitmix + compare)
 
 
 # ---------------------------------------------------------------------------------------- kernels
@@ -527,6 +529,7 @@ class Net:
         self.noise_acc = 0                                                 # sensor-noise ops (logged as noise, not forward)
         self.noise_seed = 0                                                # set per episode (episode seed)
         self.mu_mask = None                                                # CONTROL lesion only (never set in the system)
+        self.in_w_fwd = None                                               # scoring-phase gate (syn_fail / hn_fail): masked COPY of in_w
         C = H * W
         self.C = C
         self.role = np.full(C, FREE, np.int8)
@@ -670,7 +673,8 @@ class Net:
         else:
             self.x[self.sensors] = np.tanh(obs_n)
             fl += 2 * self.sensors.size
-        fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, self.in_w, self.in_cnt,
+        w = self.in_w if self.in_w_fwd is None else self.in_w_fwd           # gate: stored in_w never written
+        fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, w, self.in_cnt,
                       self.norm, self.motor_mean, self.binary)
         self.x, self.xn = self.xn, self.x
         return fl
@@ -704,6 +708,40 @@ class Net:
         u = hash_uniform(self.noise_seed, t + 10 ** 7, ids, 2)           # offset t: never the decisions' draws
         self.x[ids] += self.unit_noise * np.sqrt(-2 * np.log(u[:, 0])) * np.cos(2 * np.pi * u[:, 1])
         return ids.size * (2 * 12 + 20 + 2)
+
+    def fail_gate(self, ep_seed: int, syn_fail: float, hn_fail: float, T: int) -> int:
+        """Scoring-phase failure gate (game rule, drawn after growth; the policy never sees it).
+        syn_fail q: each live axon i->j silenced with prob q, key (src i, dst j, born[i], born[j]).
+        hn_fail p: each hidden-role HN silenced with prob p (all its outgoing axons), key (cell, born).
+        Keys hash(ep_seed, offset, id): same in both members of a pair (shared ep seed), new every
+        episode seed. Silenced axons stay in in_cnt (norm / mean divisors unchanged, undetectable).
+        Sets self.in_w_fwd = in_w * keep (a copy; in_w is never written). Returns its ops."""
+        from .policy import hash_uniform
+        C = np.int64(self.C)
+        rcv = np.flatnonzero(self.in_cnt > 0)
+        cnt = self.in_cnt[rcv]
+        j = np.repeat(rcv, cnt).astype(np.int64)
+        k = np.concatenate([np.arange(c) for c in cnt]) if rcv.size else np.zeros(0, np.int64)
+        i = self.in_src[j, k].astype(np.int64)
+        keep = np.ones(j.size)
+        fl = 0
+        if syn_fail > 0:
+            aid = ((i * C + j) * T + self.born[i]) * T + self.born[j]
+            u = hash_uniform(ep_seed, SYN_FAIL_T, aid, 1)[:, 0]
+            keep *= u >= syn_fail
+            fl += j.size * FAIL_OPS
+        if hn_fail > 0:
+            hid = np.flatnonzero(self.role == HIDDEN)
+            u = hash_uniform(ep_seed, HN_FAIL_T, hid.astype(np.int64) * T + self.born[hid], 1)[:, 0]
+            dead = np.zeros(self.C, np.bool_)
+            dead[hid[u < hn_fail]] = True
+            keep *= ~dead[i]
+            fl += hid.size * FAIL_OPS + j.size
+        w = self.in_w.copy()
+        w[j, k] *= keep
+        self.in_w_fwd = w
+        self.fail_n = (int(j.size), int((keep == 0).sum()))
+        return fl + j.size                                                 # + one multiply per axon (gate)
 
     def motor_out(self):
         """Torques and their flops. pools: torque j = mean output of live motor-row HNs in block j (0 if none)."""

@@ -988,3 +988,92 @@ def test_periph_noise_episode_off_default_and_noise_fl():
     assert r1["noise_fl"] > 0 and np.isfinite(r1["score"])
     assert run_episode(th, cn, 3)["score"] == r1["score"]                  # same episode seed: same draws
     assert run_episode(th, cn, 4)["score"] != r1["score"]
+
+
+# ---- batch 7: scoring-phase failure gate, birth1, eval-clean
+_B7 = dict(H=4, W=512, T_g=120, T_s=40, K=5, det=2, run_seed=0, multi_divide=1, norm=1, sched="birth2", t2=20, bundle=24,
+           morph=1, hidden=11)
+
+
+def _grown(seed=5, **kw):
+    cfg = GameConfig(**{**_B7, **kw})
+    tr = {}
+    run_episode(_biased_theta(cfg, 1), cfg, seed, trace=tr)
+    return cfg, tr["net"]
+
+
+def test_fail_gate_masks_copy_only_keyed_and_counted():
+    cfg, net = _grown()
+    assert net.n_axons() > 20
+    w0, c0 = net.in_w.copy(), net.in_cnt.copy()
+    fl = net.fail_gate(7, 0.3, 0.0, cfg.T_g + 1)
+    assert np.array_equal(net.in_w, w0) and np.array_equal(net.in_cnt, c0)   # stored W never written
+    n, nf = net.fail_n
+    assert n == net.n_axons() and 0 < nf < n and fl == n * 24 + n
+    assert np.all((net.in_w_fwd == net.in_w) | (net.in_w_fwd == 0))
+    m1 = net.in_w_fwd.copy()
+    net.fail_gate(7, 0.3, 0.0, cfg.T_g + 1)
+    assert np.array_equal(net.in_w_fwd, m1)                                # same ep seed -> same mask
+    net.fail_gate(8, 0.3, 0.0, cfg.T_g + 1)
+    assert not np.array_equal(net.in_w_fwd, m1)                           # new ep seed -> new mask
+    # key is the axon identity, not its slot: swap two slots of one receiver, same axons silenced
+    j = int(np.flatnonzero(net.in_cnt >= 2)[0])
+    net.fail_gate(7, 0.3, 0.0, cfg.T_g + 1)
+    a = {(int(net.in_src[j, k]), bool(net.in_w_fwd[j, k] == 0 and net.in_w[j, k] != 0)) for k in range(net.in_cnt[j])}
+    net.in_src[j, [0, 1]] = net.in_src[j, [1, 0]]
+    net.in_w[j, [0, 1]] = net.in_w[j, [1, 0]]
+    net.fail_gate(7, 0.3, 0.0, cfg.T_g + 1)
+    b = {(int(net.in_src[j, k]), bool(net.in_w_fwd[j, k] == 0 and net.in_w[j, k] != 0)) for k in range(net.in_cnt[j])}
+    assert a == b
+    # hn_fail 1: every axon from a hidden HN gated, others kept
+    net.fail_gate(7, 0.0, 1.0, cfg.T_g + 1)
+    for jj in np.flatnonzero(net.in_cnt):
+        for k in range(net.in_cnt[jj]):
+            hid = net.role[net.in_src[jj, k]] == HIDDEN
+            assert net.in_w_fwd[jj, k] == (0.0 if hid else net.in_w[jj, k])
+    q = []
+    for s in range(20):
+        net.fail_gate(s, 0.3, 0.0, cfg.T_g + 1)
+        q.append(net.fail_n[1] / net.fail_n[0])
+    assert 0.2 < np.mean(q) < 0.4
+
+
+def test_fail_episode_frozen_shared_counted_and_off_identical():
+    cfg0 = GameConfig(**_B7)
+    th = _biased_theta(cfg0, 1)
+    r0 = run_episode(th, cfg0, 5)
+    assert r0["rule_fl"] == 0 and r0["n_ax_fail"] == 0
+    cfg = GameConfig(**{**_B7, "syn_fail": 0.3})
+    r1, r2 = run_episode(th, cfg, 5), run_episode(th, cfg, 5)              # snapshot assert inside (no writes in scoring)
+    assert r1["ret"] == r2["ret"] and r1["n_ax_fail"] > 0                  # deterministic given (theta, ep seed)
+    assert r1["rule_fl"] > 0 and r1["learn_fl"] == r0["learn_fl"] + r1["rule_fl"]
+    assert r1["N"] == r0["N"] and r1["axons"] == r0["axons"] and r1["grow_ret"] == r0["grow_ret"]   # growth unaffected
+    assert r1["ret"] != r0["ret"]
+    rh = run_episode(th, GameConfig(**{**_B7, "hn_fail": 1.0}), 5)
+    assert rh["rule_fl"] > 0 and rh["N"] == r0["N"]
+
+
+def test_birth1_one_decision_per_hn_life_at_first_step():
+    cfg = GameConfig(**{**_B7, "sched": "birth1"})
+    tr = {}
+    r = run_episode(_biased_theta(cfg, 1), cfg, 3, trace=tr)
+    seed = set(np.flatnonzero(cfg.net().role >= 0).tolist())
+    births = {}
+    for t, nb in tr.get("born", []):
+        for c in nb.tolist():
+            births.setdefault(c, []).append(t)
+    assert births, "no child born"
+    for t, dec, op, amt in tr["dec"]:
+        for i in dec.tolist():
+            assert (i in seed and t == 0) or (t - 1) in births.get(i, []), (i, t)
+    assert r["n_dec"] <= r["n_ever"]
+
+
+def test_eval_clean_logged_and_counted(tmp_path):
+    log = tmp_path / "c.log"
+    subprocess.run([sys.executable, "train_genome.py", "--H", "8", "--W", "24", "--T-g", "30", "--T-s", "20",
+                    "--K", "5", "--pairs", "2", "--workers", "1", "--iters", "1", "--es", "elite_ga", "--eval-seeds", "2",
+                    "--det", "2", "--syn-fail", "0.3", "--eval-clean", "1", "--log", str(log)], check=True, capture_output=True)
+    line = [l for l in log.read_text().splitlines() if l.startswith("it 0")][0]
+    assert " clean_centre " in line and " rule_fl/step " in line
+    assert f" steps {((1 + 4) * 2 + 2) * 50} " in line, line[:60]

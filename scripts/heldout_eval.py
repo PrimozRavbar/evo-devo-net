@@ -1,5 +1,9 @@
 """Held-out evaluation of a final checkpoint: the top parent (es.parents[0], declared before looking)
-scored on 16 episode seeds never used in training (9_000_000 + k). Forward only, as in training episodes."""
+scored on 16 episode seeds never used in training (9_000_000 + k). Forward only, as in training episodes.
+If the config has a scoring-phase failure rule (syn_fail / hn_fail), the rule-on and clean (rule off)
+scores are printed side by side; --rule-off prints only the clean score.
+
+  python scripts/heldout_eval.py LOG CKPT.pkl [--rule-off]"""
 import json, pickle, sys
 from multiprocessing import Pool
 import numpy as np
@@ -10,14 +14,22 @@ def work(job):
     r = run_episode(th, cfg, s)
     return r["score"], r["ret"], r["N"], r["axons"]
 
+def line(tag, out):
+    return (f"{tag} heldout16 score mean {out[:,0].mean():.1f} sd {out[:,0].std():.1f} min {out[:,0].min():.1f} "
+            f"max {out[:,0].max():.1f} ret mean {out[:,1].mean():.1f} N mean {out[:,2].mean():.1f} axons mean {out[:,3].mean():.1f}")
+
 if __name__ == "__main__":
-    log, ckpt = sys.argv[1], sys.argv[2]
+    args = [x for x in sys.argv[1:] if not x.startswith("--")]
+    rule_off = "--rule-off" in sys.argv[1:]
+    log, ckpt = args[0], args[1]
     conf = json.JSONDecoder().raw_decode(open(log).readline().split("config ", 1)[1])[0]
     fields = GameConfig().dict().keys()
     cfg = GameConfig(**{k: v for k, v in conf.items() if k in fields})
+    clean = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0})
+    has_rule = cfg.syn_fail > 0 or cfg.hn_fail > 0
     es = pickle.load(open(ckpt, "rb"))["es"]
     seeds = [9_000_000 + k for k in range(16)]
+    cfgs = ([] if rule_off or not has_rule else [("rule_on", cfg)]) + [("clean" if has_rule or rule_off else "", clean)]
     with Pool(4) as p:
-        out = np.array(p.map(work, [(cfg, es.parents[0], s) for s in seeds]))
-    print(f"{ckpt} heldout16 score mean {out[:,0].mean():.1f} sd {out[:,0].std():.1f} min {out[:,0].min():.1f} "
-          f"max {out[:,0].max():.1f} ret mean {out[:,1].mean():.1f} N mean {out[:,2].mean():.1f} axons mean {out[:,3].mean():.1f}")
+        outs = [(tag, np.array(p.map(work, [(c, es.parents[0], s) for s in seeds]))) for tag, c in cfgs]
+    print("  |  ".join(line(f"{ckpt} {tag}".strip(), o) for tag, o in outs))

@@ -59,6 +59,8 @@ def parse():
                         "0: legacy (openai: one seed per pair; cma/elite_ga: 1 shared seed)")
     p.add_argument("--ga-mu", type=int, default=4)
     p.add_argument("--elite", type=int, default=0, help="1: revert the update if the new centre scores < old centre - tol on the same seed")
+    p.add_argument("--eval-clean", type=int, default=0,
+                   help="1: also log clean_centre = the centre/top parent on the same seeds with syn_fail = hn_fail = 0 (episodes counted)")
     p.add_argument("--control-timing", type=int, default=0, help="CONTROL: time one episode at a forced net of ~N HNs")
     p.add_argument("--control-fanin", type=int, default=16)
     a = p.parse_args()
@@ -143,7 +145,15 @@ def main():
                                                  "for sleepers within R of a divide/die, or owning an axon removed by a death; "
                                                  f"bucket queue, all scheduler ops in learn_fl; c_dec {cfg.c_dec} fixed") if cfg.sleep else None,
                                 "sched_detail": (f"birth2: each HN calls the policy at its first step (seed t=0, child birth+1) and t2={cfg.t2} "
-                                                 "steps later, then never; bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth2" else None,
+                                                 "steps later, then never; bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth2" else
+                                                (f"birth1: each HN calls the policy once, at its first step (seed t=0, child birth+1); "
+                                                 "bucket queue, scheduler ops in learn_fl") if cfg.sched == "birth1" else None,
+                                "fail_detail": (f"scoring-phase gate drawn after growth (policy never sees it): syn_fail {cfg.syn_fail} per live axon, "
+                                                f"key hash(ep_seed, {netmod.SYN_FAIL_T}, (src, dst, born_src, born_dst)); hn_fail {cfg.hn_fail} per hidden-role HN, "
+                                                f"key hash(ep_seed, {netmod.HN_FAIL_T}, (cell, born)), all its outgoing axons gated; pair/generation share ep seeds; "
+                                                "silenced axons still counted in fan-in (norm/mean divisors); stored in_w never written (masked copy); "
+                                                f"gate ops ({netmod.FAIL_OPS}/hash + 1/axon) = rule_fl, added to learn_fl") if (cfg.syn_fail or cfg.hn_fail) else None,
+                                "eval_clean": a.eval_clean,
                                 "wire_count_detail": (f"WIRE count head c (separate output, tanh, no noise): n = round((c+1)/2 * {cfg.bundle}); "
                                                       "weight still from amount") if cfg.wc() else None,
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
@@ -186,6 +196,7 @@ def main():
         cum_fwd += f_rs
         cum_learn += l_rs
         log(msg)
+    assert not a.eval_clean or a.es != "openai", "--eval-clean is implemented for --es cma / elite_ga"
     if a.es != "openai":
         return run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_learn)
     for it in range(it0, a.iters):
@@ -316,7 +327,10 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
             cums.append(0)
         cums[3] += sum(r["noise_fl"] for r in res)
         extra += f"ratio_cum_incl_noise {cums[2] / max(cums[1] + cums[3], 1):.3f} "
-    if a.sched == "birth2" or a.bundle != netmod.BUNDLE or a.wire_count:   # decisions per HN (ever alive / at end), fan-in
+    if a.syn_fail or a.hn_fail:                                            # failure-gate ops (already inside learn_fl)
+        extra += (f"rule_fl/step {sum(r['rule_fl'] for r in res) / steps:.0f} "
+                  f"ax_fail frac {sum(r['n_ax_fail'] for r in pop) / max(sum(r['axons'] for r in pop), 1):.3f} ")
+    if a.sched in ("birth2", "birth1") or a.bundle != netmod.BUNDLE or a.wire_count:   # decisions per HN (ever alive / at end), fan-in
         extra += (f"centre_dec/HN_ever {cn['dpe']:.2f} centre_dec/HN_end {cn['dpn']:.2f} centre_fanin {cn['fanin']:.2f} "
                   f"dec/HN_ever mean {np.mean([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
                   f"dec/HN_ever max {np.max([r['n_dec'] / max(r['n_ever'], 1) for r in pop]):.2f} "
@@ -365,6 +379,14 @@ def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_lear
             es.tell(sc)
             extra = f"parents {n_par} "
             npop = len(cands) * K
+        if a.eval_clean:                                                   # same centre / top parent, same seeds, rule off (counted)
+            th_c = es.m if a.es == "cma" else cands[0]
+            c0 = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0})
+            jobs = [(c0, th_c, s) for s in sh]
+            rc = pool.map(_work_cfg, jobs) if pool else [_work_cfg(j) for j in jobs]
+            res = res + rc
+            extra += (f"clean_centre {np.mean([r['score'] for r in rc]):.1f} clean_centre_N {np.mean([r['N'] for r in rc]):.0f} "
+                      f"clean_centre_fanin {np.mean([r['fanin'] for r in rc]):.2f} ")
         log_it(a, it, t0, res, npop, sc, centre, False, cn, spec.P, log, es.flops(), cums, extra)
         if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
             os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
