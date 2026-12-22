@@ -285,3 +285,28 @@ def test_multi_divide_count_and_no_copy():
     _apply(net, [i], DIVIDE, amt=0.999, multi=1)                           # cap 24, limited by free cells
     assert net.n_alive() - n1 == free - 6
     net.check()
+
+
+def test_top_mu_weights_and_selection():
+    w = es_mod.top_mu_weights(4)
+    raw = np.log(4.5) - np.log([1, 2, 3, 4])
+    assert np.allclose(w, raw / raw.sum()) and np.isclose(w.sum(), 1) and (np.diff(w) < 0).all()
+    n, P, sig = 4, 8, 0.1
+    eps = np.random.default_rng(1).standard_normal((n, P))
+    sp, sm = np.array([5.0, 0, 1, 2]), np.array([0.0, 9, 3, -1])       # ranking: -1(9), +0(5), -2(3), +3(2)
+    g = es_mod.top_mu_grad(eps, sp, sm, sig, 4)
+    exp = (w[0] * -eps[1] + w[1] * eps[0] + w[2] * -eps[2] + w[3] * eps[3]) / sig
+    assert np.allclose(g, exp)
+    sp2 = sp.copy(); sp2[1] = -100                                          # change a score outside the top 4
+    assert np.allclose(es_mod.top_mu_grad(eps, sp2, sm, sig, 4), g)
+
+
+def test_rs_init_picks_best_min_and_counts_episodes(tmp_path):
+    assert es_mod.rs_pick(np.array([[10.0, -50], [3, 4], [100, -1]])) == 1
+    log = tmp_path / "l.log"
+    subprocess.run([sys.executable, "train_genome.py", "--H", "8", "--W", "24", "--T-g", "30", "--T-s", "20",
+                    "--K", "5", "--pairs", "2", "--workers", "1", "--iters", "1", "--rs-init", "3",
+                    "--log", str(log)], check=True, capture_output=True)
+    lines = log.read_text().splitlines()
+    assert lines[1].startswith("rs_init best") and "6 episodes" in lines[1]
+    assert " steps 600 " in lines[2]                                        # 6 rs + 4 perturbed + 2 centre, 50 steps each

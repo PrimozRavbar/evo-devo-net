@@ -16,7 +16,8 @@ import numpy as np
 import evo_devo_net.genome.net as netmod
 from evo_devo_net.genome.policy import AMT_NOISE
 from evo_devo_net.genome.episode import GameConfig, run_episode
-from evo_devo_net.genome.es import ELITE_TOL, Adam, elite_step, ep_seed, es_grad, es_update_flops, noise
+from evo_devo_net.genome.es import (ELITE_TOL, Adam, elite_step, ep_seed, es_grad, es_update_flops, noise,
+                                    rs_pick, top_mu_grad, top_mu_weights)
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
 _CFG = None
@@ -48,6 +49,8 @@ def parse():
     p.add_argument("--ckpt", type=str, default="")
     p.add_argument("--save-every", type=int, default=10)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--top-mu", type=int, default=0, help="M > 0: gradient from the top M perturbed scores, log-rank weights")
+    p.add_argument("--rs-init", type=int, default=0, help="R > 0: start at the best (min over 2 seeds, det2) of R random genomes")
     p.add_argument("--elite", type=int, default=0, help="1: revert the update if the new centre scores < old centre - tol on the same seed")
     p.add_argument("--control-timing", type=int, default=0, help="CONTROL: time one episode at a forced net of ~N HNs")
     p.add_argument("--control-fanin", type=int, default=16)
@@ -78,6 +81,26 @@ def control_timing(a, cfg):
           f"learn_fl/step={r['learn_fl'] / r['steps']:.0f} decisions/HN={r['n_dec'] / r['N']:.2f} ratio={r['learn_fl'] / r['fwd_fl']:.3f}", flush=True)
 
 
+def _work_cfg(job):
+    cfg, theta, es = job
+    return run_episode(theta, cfg, es)
+
+
+def rs_init(a, cfg, spec, pool):
+    """Random-search start: R genomes init_scale * spec.init(seed * 1000 + j), each with det=2 on the
+    same 2 episode seeds; the centre starts at the best min. Returns theta, steps, fwd and learn flops, log line."""
+    c2 = GameConfig(**{**cfg.dict(), "det": 2})
+    ths = [a.init_scale * spec.init(a.seed * 1000 + j) for j in range(a.rs_init)]
+    es2 = [ep_seed(a.seed, 10 ** 6, e) for e in range(2)]
+    jobs = [(c2, ths[j], es2[e]) for j in range(a.rs_init) for e in range(2)]
+    res = pool.map(_work_cfg, jobs) if pool else [_work_cfg(j) for j in jobs]
+    sc = np.array([r["score"] for r in res]).reshape(a.rs_init, 2)
+    b = rs_pick(sc)
+    msg = f"rs_init best {sc[b].min():.1f} {sc[b].mean():.1f} (genome {b} of {a.rs_init}, {len(jobs)} episodes)"
+    return (ths[b], sum(r["steps"] for r in res), sum(r["fwd_fl"] for r in res),
+            sum(r["learn_fl"] for r in res), msg)
+
+
 def main():
     a, cfg = parse()
     if a.control_timing:
@@ -106,12 +129,20 @@ def main():
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
                                 "EDIT_SCALE": netmod.EDIT_SCALE, "WIRE_SCALE": netmod.WIRE_SCALE,
                                 "N_SLOTS": netmod.N_SLOTS, "AMT_NOISE": AMT_NOISE, "elite": a.elite,
-                                "elite_tol": ELITE_TOL, "MULTI_K": netmod.MULTI_K, "MULTI_CAP": netmod.MULTI_CAP,
+                                "elite_tol": ELITE_TOL, "top_mu": a.top_mu,
+                                "top_mu_weights": [round(x, 4) for x in top_mu_weights(a.top_mu)] if a.top_mu else None,
+                                "rs_init": a.rs_init, "rs_pool": f"init_scale * init(seed*1000+j), j<{a.rs_init}, det2, 2 shared ep seeds, best min", "MULTI_K": netmod.MULTI_K, "MULTI_CAP": netmod.MULTI_CAP,
                                 "BODY_MAP_SEED": netmod.BODY_MAP_SEED, "body_map": "g_c ~ U[0.5,3], th_c ~ N(0,1) on obs/scale, per column", "multi_fill": "row-major over radius R",
                                 "child_init": netmod.CHILD_INIT}))
     pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
+    if a.rs_init and it0 == 0:
+        theta, n_st, f_rs, l_rs, msg = rs_init(a, cfg, spec, pool)
+        cum_steps += n_st
+        cum_fwd += f_rs
+        cum_learn += l_rs
+        log(msg)
     for it in range(it0, a.iters):
         t0 = time.time()
         eps = np.stack([noise(a.seed, it, k, P) for k in range(a.pairs)])
@@ -120,7 +151,10 @@ def main():
                [(theta - a.sigma * eps[k], seeds[k]) for k in range(a.pairs)]
         res = pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
         sc = np.array([r["score"] for r in res])
-        g = es_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma)
+        if a.top_mu:
+            g = top_mu_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma, a.top_mu)
+        else:
+            g = es_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma)
         # centre: old and new centres scored on the same episode seed (2 episodes, counted)
         cres = []
 
