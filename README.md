@@ -1,70 +1,43 @@
 # evo-devo-net
 
-Hyper-neuron agents grow a neural network together. Each of the 32 agents is one node of a
-network that must solve a task. All agents share one actor-critic network and are trained with
-**MAPPO** under a mixed cooperative/competitive reward:
+A neural network that grows itself. Every neuron is a **hyper-neuron (HN)**: an agent that runs one
+small **shared policy** (the "genome") to decide, from local information, how to change its part of
+the network: edit a weight, wire to a neighbour, cut an axon, set its bias, divide, or die. The
+network that emerges controls a MuJoCo HalfCheetah.
 
-    r_i = α·G + (1−α)·D_i
-    G   = task score − c·Σ|w|·distance        (global objective, wiring economy)
-    D_i = G − G(network without agent i)      (difference reward: agent i's own contribution)
+The shared policy is the only thing that learns. It is trained by **evolution strategies (ES)** on
+the body's reward. There is no backprop anywhere in the grown network, and no credit assigned to
+individual neurons, so learning cost does not grow with the network: the goal is a network much
+larger than the policy that grows it (N >> P), learned at a cost far below backprop.
 
-Over 16 growth steps every agent can create or re-weight an axon to another agent, set its own
-bias, prune an axon, or do nothing. Budgets on outgoing and incoming connections make agents
-compete for targets. The grown network (cycles allowed) is then tested on a task: either a Boolean
-function of 3 input bits, or **foraging**, where the network is the brain of an animal that has to
-find food in a Gaussian concentration field. Its 5 sensor agents form a tiny local patch, so it has to infer
-the gradient from its own movement. 9 motor agents stand for 8 directions relative to its heading plus
-stay, and the score is food eaten. With **lifetime learning** turned on, its weights are fine-tuned by a few gradient steps
-before scoring.
+## How an episode works
 
-See **[DESIGN.md](DESIGN.md)** for the full design, everything added during tuning, and findings so far.
+1. **Seed:** 17 sensor HNs, 6 motor HNs and a few hidden HNs.
+2. **Growth (not scored):** the growing network drives the body. Every few steps each HN runs the
+   shared policy on its local observation (own activity, a few of its axons, its neighbourhood, the
+   global dopamine signal) and acts. The network grows by division.
+3. **Scoring:** the network is frozen and only runs forward. Score = return minus a small cost per axon.
 
-## Quick start
+ES perturbs the shared policy (+/- pairs), every HN of a body uses the same perturbed policy, and the
+policy moves toward the perturbations that scored higher. The network is regrown every episode.
+
+## Status
+
+Branch `shared-genome` starts this design from scratch. The yardstick, from earlier backprop
+baselines (`baselines/ppo_cheetah.py`, see DESIGN.md): the hypernet architecture trained end to end
+with BPTT reaches +1081, a 64x64 MLP +1377, at 2.4M body steps. The target is >= +1081 with N >> P
+and learning cost < 0.1x the forward pass.
+
+Earlier work (per-neuron credit from dopamine, payments, economies, many game variants) lives on
+branch `claude/loving-shannon-g134h2`, with its full record in `docs/game_queue.md` there. Its main
+lesson: one global reward cannot assign credit to individual neurons at large N, so the learner must
+be the shared policy.
+
+## Setup
 
 ```bash
 pip install -e .
 pytest -q
 ```
 
-Train xor with 8 agents and lifetime learning:
-
-```bash
-python train.py --task xor --n-agents 8 --learn-steps 20 --wire-cost 0.002 --alpha 0.5 --lr 1e-3 --iterations 200
-```
-
-Continue the same policy with 32 agents:
-
-```bash
-python train.py --task xor --n-agents 32 --learn-steps 20 --wire-cost 0.002 --alpha 0.5 --lr 1e-3 --iterations 80 --init-from runs/xor_a0.5_s0/model.pt --out-dir runs/xor32
-```
-
-Foraging with 16 agents (needs at least 5 + 9 = 14 agents):
-
-```bash
-python train.py --task forage --n-agents 16 --local-phasic 2 --w-max 10 --learn-steps 20 --learn-lr 0.5 --wire-cost 0 --alpha 0.5 --lr 1e-3 --sparse-D --agent-subsample 8 --iterations 450
-```
-
-With these settings, the agents grow a run-and-tumble forager: a phasic sensor (2 of the 5 patch sensors report
-the *change* in concentration as the animal moves) excites the forward moves. The animal keeps going while
-food increases and turns when it decreases. After 450 iterations (~3 h on one CPU thread): score 0.20, 38% of
-trials end at the food, with 4–7 connections. The trained policy is `checkpoints/forage_phasic16.pt`,
-and the notebook loads it by default.
-
-![paths of the grown forager](docs/forage_paths.png)
-
-Options: `--local-phasic 0` (all tonic: the animal must remember the last reading itself; not learned yet), `--gru` (MLP encoder → GRU(512)), `--signal-dim 8` (learned signaling between agents),
-`--allow-move` (agents migrate, chemotaxis toward partners).
-
-Each run writes `config.json`, `log.csv` and `model.pt` to its output folder. It always runs on
-CPU; add `--cuda` to use a GPU when one is available.
-
-## Colab
-
-Open `notebooks/colab_demo.ipynb` in Colab. It always runs on CPU. To use a GPU, switch the
-runtime to a GPU **and** set `USE_CUDA = True` in the device cell. It clones this repo, trains with an agent-count curriculum
-(`TASK = "forage"` by default, or a Boolean task), plots the learning curves, draws grown networks,
-and shows the animal's paths (forage) or the truth table (Boolean).
-
-## Branches
-
-- `claude/loving-shannon-g134h2`: main development line (migration has been merged into it).
+CPU only. Rules for working on this repo: [CLAUDE.md](CLAUDE.md). Older design notes: [DESIGN.md](DESIGN.md).
