@@ -30,6 +30,9 @@ B_MAX = 1.0                                                                # fix
 EDIT_SCALE = 0.5                                                           # EDIT_W: w += 0.5 * amount
 WIRE_SCALE = 1.0                                                           # WIRE: w = 1.0 * amount
 N_SLOTS = 3                                                                # own outgoing axons in view
+MULTI_K, MULTI_CAP = 12, 24                                                # multi_divide: ceil(12 * (amount + 1)) children, cap 24
+BODY_MAP_SEED = 20261222                                                   # pools: fixed sensor map g_c ~ U[0.5, 3], th_c ~ N(0, 1)
+CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 
 
 # ---------------------------------------------------------------------------------------- kernels
@@ -160,8 +163,27 @@ def _remove_axon(i, j, in_src, in_w, in_cnt, out_dst, out_cnt):
 
 
 @njit
+def _birth(c, row, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt):
+    """A child in free cell c: fixed initial values, no axons. pools: role by grid row."""
+    if pools and row == 0:
+        role[c] = SENSOR
+    elif pools and row == H - 1:
+        role[c] = MOTOR
+    else:
+        role[c] = HIDDEN
+    bias[c] = 0.0
+    x[c] = 0.0
+    ema_m[c] = 0.0
+    ema_v[c] = 0.0
+    born[c] = t
+    quiet[c] = False
+    in_cnt[c] = 0
+    out_cnt[c] = 0
+
+
+@njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
-              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet):
+              out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, pools, multi):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes)."""
@@ -230,6 +252,26 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             if role[i] != HIDDEN:
                 continue
             y0, x0 = i // W, i % W
+            if multi:                                                      # several children, fixed row-major fill order
+                want = min(int(np.ceil(MULTI_K * (a + 1.0))), MULTI_CAP)
+                made = 0
+                for ey in range(-R, R + 1):
+                    for ex in range(-R, R + 1):
+                        fl += 4
+                        if made >= want:
+                            break
+                        yy, x2 = y0 + ey, x0 + ex
+                        if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                            continue
+                        c = yy * W + x2
+                        if role[c] >= 0:
+                            continue
+                        _birth(c, yy, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt)
+                        made += 1
+                        fl += 8
+                if made > 0:
+                    done[o] += 1
+                continue
             c = -1
             yy, x2 = y0 + dy[n], x0 + dx[n]
             if (dy[n] != 0 or dx[n] != 0) and 0 <= yy < H and 0 <= x2 < W and role[yy * W + x2] < 0:
@@ -248,15 +290,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                             break
             if c < 0:
                 continue                                                   # no free cell: no-op
-            role[c] = HIDDEN                                               # fixed initial values, no axons
-            bias[c] = 0.0
-            x[c] = 0.0
-            ema_m[c] = 0.0
-            ema_v[c] = 0.0
-            born[c] = t
-            quiet[c] = False
-            in_cnt[c] = 0
-            out_cnt[c] = 0
+            _birth(c, c // W, H, pools, t, role, bias, x, ema_m, ema_v, born, quiet, in_cnt, out_cnt)
             done[o] += 1
             fl += 8
         elif o == DIE:
@@ -283,8 +317,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
 
 # ---------------------------------------------------------------------------------------- the net
 class Net:
-    def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16):
+    def __init__(self, H: int, W: int, R: int, FI: int, FO: int, n_hidden0: int = 16, pools: int = 0,
+                 sensor_span: int = 272, motor_span: int = 96):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
+        self.pools = int(pools)
         C = H * W
         self.C = C
         self.role = np.full(C, FREE, np.int8)
@@ -300,13 +336,30 @@ class Net:
         self.out_dst = np.full((C, FO), -1, np.int32)
         self.out_cnt = np.zeros(C, np.int32)
         self.quiet = np.zeros(C, np.bool_)                                 # QUIESCE'd: no more decisions
-        # the fixed seed: sensors on row 0, motors on row H-1 (centred), hidden block at the centre
         cx = W // 2
-        self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
-        self.motors = np.array([(H - 1) * W + cx - 3 + k for k in range(6)], np.int64)
+        if self.pools:
+            # body map: sensor row 0, columns [s0, s0 + 17 bs) in 17 blocks; motor row H-1, [m0, m0 + 6 bm) in 6 blocks
+            bs, bm = sensor_span // 17, motor_span // 6
+            s0, m0 = cx - sensor_span // 2, cx - motor_span // 2
+            assert s0 >= 0 and m0 >= 0 and s0 + 17 * bs <= W, "grid too narrow for the body map"
+            self.s_blk = np.full(W, -1, np.int64)
+            self.s_blk[s0:s0 + 17 * bs] = np.arange(17 * bs) // bs
+            self.m_blk = np.full(W, -1, np.int64)
+            self.m_blk[m0:m0 + 6 * bm] = np.arange(6 * bm) // bm
+            rng = np.random.default_rng(BODY_MAP_SEED)
+            self.s_g = rng.uniform(0.5, 3.0, W)
+            self.s_th = rng.standard_normal(W)
+            self.sensors = np.array([s0 + bs * k + bs // 2 for k in range(17)], np.int64)        # one per block (seed)
+            self.motors = np.array([(H - 1) * W + m0 + bm * k + bm // 2 for k in range(6)], np.int64)
+        else:
+            self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
+            self.motors = np.array([(H - 1) * W + cx - 3 + k for k in range(6)], np.int64)
+        # hidden block at the centre, rows 1..H-2 only (never on the sensor or motor row)
         side = int(np.ceil(np.sqrt(n_hidden0)))
-        cy = H // 2
-        hid = [(cy - side // 2 + k // side) * W + cx - side // 2 + k % side for k in range(n_hidden0)]
+        rows = max(1, min(side, H - 2))
+        cols = int(np.ceil(n_hidden0 / rows))
+        r0 = max(1, H // 2 - rows // 2)
+        hid = [(r0 + k // cols) * W + cx - cols // 2 + k % cols for k in range(n_hidden0)]
         self.role[self.sensors] = SENSOR
         self.role[self.motors] = MOTOR
         self.role[np.array(hid, np.int64)] = HIDDEN
@@ -321,15 +374,34 @@ class Net:
         return tuple(a.copy() for a in (self.role, self.bias, self.in_src, self.in_w, self.in_cnt,
                                         self.out_dst, self.out_cnt))
 
-    def step(self, sensor_x: np.ndarray) -> int:
-        """Clamp sensors, one hop for everyone else. Returns forward flops."""
-        self.x[self.sensors] = sensor_x
-        fl = forward(self.x, self.xn, self.role, self.bias, self.in_src, self.in_w, self.in_cnt)
+    def step(self, obs_n: np.ndarray) -> int:
+        """obs_n = obs / scale (normalized observation). Sensors read the body, then one hop for
+        everyone else. Returns forward flops (incl. the sensor map)."""
+        fl = 0
+        if self.pools:
+            row = self.role[: self.W] == SENSOR
+            cols = np.flatnonzero(row & (self.s_blk >= 0))
+            xs = np.zeros(self.W)
+            xs[cols] = np.tanh(self.s_g[cols] * (obs_n[self.s_blk[cols]] - self.s_th[cols]))
+            self.x[np.flatnonzero(row)] = xs[np.flatnonzero(row)]           # sensors outside the map read 0
+            fl += 4 * cols.size
+        else:
+            self.x[self.sensors] = np.tanh(obs_n)
+            fl += 2 * self.sensors.size
+        fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, self.in_w, self.in_cnt)
         self.x, self.xn = self.xn, self.x
         return fl
 
-    def motor_out(self) -> np.ndarray:
-        return self.x[self.motors].copy()
+    def motor_out(self):
+        """Torques and their flops. pools: torque j = mean output of live motor-row HNs in block j (0 if none)."""
+        if not self.pools:
+            return self.x[self.motors].copy(), 0
+        base = (self.H - 1) * self.W
+        cols = np.flatnonzero((self.role[base:] == MOTOR) & (self.m_blk >= 0))
+        b = self.m_blk[cols]
+        s = np.bincount(b, weights=self.x[base + cols], minlength=6)
+        n = np.bincount(b, minlength=6)
+        return np.where(n > 0, s / np.maximum(n, 1), 0.0), cols.size + 6
 
     def check(self):
         """Invariants (tests): caps, mirror lists consistent, no axons at free cells."""
@@ -343,11 +415,14 @@ class Net:
 
 
 def force_fill_CONTROL(net: Net, fanin: int, rng: np.random.Generator):
-    """CONTROL ONLY (timing): fill every cell with a hidden HN and wire random neighbour axons
-    without any agent decision. Breaks the framework; used only to time the forward at large N."""
+    """CONTROL ONLY (timing): fill every cell with an HN (pools: role by row) and wire random
+    neighbour axons without any agent decision. Breaks the framework; timing/cost only."""
     H, W, R = net.H, net.W, net.R
     free = net.role < 0
     net.role[free] = HIDDEN
+    if net.pools:
+        net.role[:W][free[:W]] = SENSOR
+        net.role[(H - 1) * W:][free[(H - 1) * W:]] = MOTOR
     offs = [(a, b) for a in range(-R, R + 1) for b in range(-R, R + 1) if (a, b) != (0, 0)]
     for j in range(net.C):
         if net.role[j] == SENSOR:

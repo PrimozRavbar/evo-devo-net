@@ -59,9 +59,9 @@ class Body:
         mujoco.mj_forward(m, d)
 
     def sensors(self) -> np.ndarray:
-        """tanh(obs / scale), the clamped sensor activities."""
+        """obs / scale, the normalized observation (the net applies its sensor map)."""
         d = self.d
-        return np.tanh(np.concatenate([d.qpos[1:], d.qvel]) / self.scale)
+        return np.concatenate([d.qpos[1:], d.qvel]) / self.scale
 
     def step(self, u: np.ndarray) -> float:
         d = self.d

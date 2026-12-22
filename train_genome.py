@@ -16,7 +16,7 @@ import numpy as np
 import evo_devo_net.genome.net as netmod
 from evo_devo_net.genome.policy import AMT_NOISE
 from evo_devo_net.genome.episode import GameConfig, run_episode
-from evo_devo_net.genome.es import Adam, ep_seed, es_grad, es_update_flops, noise
+from evo_devo_net.genome.es import ELITE_TOL, Adam, elite_step, ep_seed, es_grad, es_update_flops, noise
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
 _CFG = None
@@ -48,10 +48,13 @@ def parse():
     p.add_argument("--ckpt", type=str, default="")
     p.add_argument("--save-every", type=int, default=10)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--elite", type=int, default=0, help="1: revert the update if the new centre scores < old centre - tol on the same seed")
     p.add_argument("--control-timing", type=int, default=0, help="CONTROL: time one episode at a forced net of ~N HNs")
     p.add_argument("--control-fanin", type=int, default=16)
     a = p.parse_args()
     cfg = GameConfig(**{k: getattr(a, k) for k in d.dict()})
+    if cfg.run_seed < 0:
+        cfg.run_seed = a.seed
     return a, cfg
 
 
@@ -59,13 +62,13 @@ def control_timing(a, cfg):
     """CONTROL (breaks the framework: net filled and wired without agents). Timing only."""
     W = max(cfg.W, int(np.ceil(a.control_timing / cfg.H)))
     cfg = GameConfig(**{**cfg.dict(), "W": W})
-    net = Net(cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, cfg.n_hidden0)
+    net = cfg.net()
     force_fill_CONTROL(net, a.control_fanin, np.random.default_rng(0))
     spec = cfg.spec()
     theta = spec.init(a.seed)
     b2 = spec.unpack(theta)[3]
     b2[NOOP] = b2[QUIESCE] = 3.0                                          # CONTROL: N stays ~fixed, most HNs QUIESCE after a few decisions
-    run_episode(theta, GameConfig(**{**cfg.dict(), "H": 16, "W": 64, "T_g": 2, "T_s": 2}), 0)   # compile
+    run_episode(theta, GameConfig(**{**cfg.dict(), "H": 16, "W": 64, "T_g": 2, "T_s": 2, "pools": 0}), 0)   # compile
     t0 = time.time()
     r = run_episode(theta, cfg, 1, net=net)
     dt = time.time() - t0
@@ -102,7 +105,10 @@ def main():
                                 "policy_flops_per_decision": spec.flops,
                                 "BUNDLE": netmod.BUNDLE, "W_MAX": netmod.W_MAX, "B_MAX": netmod.B_MAX,
                                 "EDIT_SCALE": netmod.EDIT_SCALE, "WIRE_SCALE": netmod.WIRE_SCALE,
-                                "N_SLOTS": netmod.N_SLOTS, "AMT_NOISE": AMT_NOISE}))
+                                "N_SLOTS": netmod.N_SLOTS, "AMT_NOISE": AMT_NOISE, "elite": a.elite,
+                                "elite_tol": ELITE_TOL, "MULTI_K": netmod.MULTI_K, "MULTI_CAP": netmod.MULTI_CAP,
+                                "BODY_MAP_SEED": netmod.BODY_MAP_SEED, "body_map": "g_c ~ U[0.5,3], th_c ~ N(0,1) on obs/scale, per column", "multi_fill": "row-major over radius R",
+                                "child_init": netmod.CHILD_INIT}))
     pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
@@ -115,10 +121,19 @@ def main():
         res = pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
         sc = np.array([r["score"] for r in res])
         g = es_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma)
-        theta = opt.step(theta, g)
-        ret = np.array([r["ret"] for r in res])
-        N = np.array([r["N"] for r in res])
-        ax = np.array([r["axons"] for r in res])
+        # centre: old and new centres scored on the same episode seed (2 episodes, counted)
+        cres = []
+
+        def centre_eval(th_old, th_new):
+            cj = [(th_old, seeds[0]), (th_new, seeds[0])]
+            cres.extend(pool.map(_work, cj) if pool else [_work(j) for j in cj])
+            return cres[0]["score"], cres[1]["score"]
+
+        theta, centre, reverted = elite_step(theta, opt, g, centre_eval, bool(a.elite))
+        res = res + cres
+        ret = np.array([r["ret"] for r in res[: 2 * a.pairs]])
+        N = np.array([r["N"] for r in res[: 2 * a.pairs]])
+        ax = np.array([r["axons"] for r in res[: 2 * a.pairs]])
         steps = sum(r["steps"] for r in res)
         cum_steps += steps
         ops = sum(r["ops"] for r in res)
@@ -127,7 +142,7 @@ def main():
         cum_fwd += fwd
         cum_learn += learn
         opf = " ".join(f"{n}={c / max(ops.sum(), 1):.2f}" for n, c in zip(OP_NAMES, ops))
-        log(f"it {it} steps {cum_steps} ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} "
+        log(f"it {it} steps {cum_steps} centre {centre:.1f}{' reverted' if reverted else ''} ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} "
             f"score mean {sc.mean():.1f} N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} "
             f"ops [{opf}] wall {time.time() - t0:.1f}s fwd_fl/step {fwd / steps:.0f} "
             f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f} ratio_cum {cum_learn / max(cum_fwd, 1):.3f}")

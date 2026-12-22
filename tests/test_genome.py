@@ -6,21 +6,22 @@ import sys
 import numpy as np
 
 from evo_devo_net.genome import es as es_mod
-from evo_devo_net.genome.episode import GameConfig, run_episode
+from evo_devo_net.genome.episode import GameConfig, episode_uniforms, run_episode
 from evo_devo_net.genome.net import (BUNDLE, CUT, DIE, DIVIDE, EDIT_W, HIDDEN, N_OPS, NOOP, QUIESCE, SET_BIAS,
-                                     WIRE, Net, apply_ops)
+                                     MOTOR, SENSOR, WIRE, Net, apply_ops)
 from evo_devo_net.genome.policy import PolicySpec, hash_uniform
 
 SMALL = dict(H=8, W=24, T_g=60, T_s=40, K=5)
 
 
-def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0):
+def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0):
     n = len(ids)
     done = np.zeros(N_OPS, np.int64)
     f = lambda v, dt: np.full(n, v, dt)
     apply_ops(np.array(ids, np.int64), f(op, np.int64), f(slot, np.int64), f(dy, np.int64), f(dx, np.int64),
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
-              net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet)
+              net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
+              net.pools, multi)
     return done
 
 
@@ -192,3 +193,95 @@ def test_exact_resume(tmp_path):
                    capture_output=True)
     za, zb = np.load(a), np.load(b)
     assert np.array_equal(za["theta"], zb["theta"]) and int(za["it"]) == int(zb["it"]) == 2
+
+
+def test_seed_layout_keeps_io_at_small_H():
+    for H in (4, 8, 16):
+        for pools in (0, 1):
+            net = GameConfig(H=H, W=1024, pools=pools).net()
+            assert (net.role[net.sensors] == SENSOR).all() and (net.role[net.motors] == MOTOR).all()
+            assert (net.role == SENSOR).sum() == 17 and (net.role == MOTOR).sum() == 6
+            assert (net.role == HIDDEN).sum() == 16
+
+
+def test_elite_revert_exact():
+    P = 6
+    opt = es_mod.Adam(P, 0.1)
+    th = np.arange(P, dtype=float)
+    th = opt.step(th, np.ones(P))                                         # some Adam state
+    m0, v0, t0, th0 = opt.m.copy(), opt.v.copy(), opt.t, th.copy()
+    th2, c, rev = es_mod.elite_step(th, opt, np.ones(P), lambda a, b: (5.0, 3.0), True)
+    assert rev and c == 5.0 and np.array_equal(th2, th0)
+    assert np.array_equal(opt.m, m0) and np.array_equal(opt.v, v0) and opt.t == t0
+    th3, c, rev = es_mod.elite_step(th, opt, np.ones(P), lambda a, b: (5.0, 4.5), True)   # within tol 1: accept
+    assert not rev and c == 4.5 and not np.array_equal(th3, th0) and opt.t == t0 + 1
+    th4, c, rev = es_mod.elite_step(th0, es_mod.Adam(P, 0.1), np.ones(P), lambda a, b: (5.0, 0.0), False)
+    assert not rev and c == 0.0
+
+
+def test_det2_same_uniforms_across_episodes_and_pairs():
+    dec = np.arange(40)
+    c2 = GameConfig(det=2, run_seed=7)
+    a, b = episode_uniforms(c2, 111, 5, dec, 20), episode_uniforms(c2, 222, 5, dec, 20)
+    assert np.array_equal(a, b) and (a[:, -2:] == 0.25).all()
+    assert not np.array_equal(a, episode_uniforms(GameConfig(det=2, run_seed=8), 111, 5, dec, 20))
+    assert not np.array_equal(a, episode_uniforms(c2, 111, 6, dec, 20))
+    c0 = GameConfig(det=0)
+    assert not np.array_equal(episode_uniforms(c0, 111, 5, dec, 20), episode_uniforms(c0, 222, 5, dec, 20))
+    cfg = GameConfig(**SMALL, det=2, run_seed=3)
+    th = _biased_theta(cfg)
+    r1, r2 = run_episode(th, cfg, 11), run_episode(th.copy(), cfg, 11)
+    assert r1["score"] == r2["score"]
+
+
+def test_pools_roles_and_means():
+    cfg = GameConfig(H=4, W=512, pools=1, R=2)
+    net = cfg.net()
+    W = net.W
+    # seed: one sensor per sensor block, one motor per motor block
+    assert sorted(net.s_blk[net.sensors]) == list(range(17))
+    assert sorted(net.m_blk[net.motors - 3 * W]) == list(range(6))
+    # children take their role from the row
+    h = [i for i in np.flatnonzero(net.role == HIDDEN) if i // W == 1][0]
+    _apply(net, [h], DIVIDE, dy=-1, dx=0)
+    assert net.role[h - W] == SENSOR and net.in_cnt[h - W] == 0
+    h2 = [i for i in np.flatnonzero(net.role == HIDDEN) if i // W == 2][0]
+    _apply(net, [h2], DIVIDE, dy=1, dx=0)
+    assert net.role[h2 + W] == MOTOR
+    # WIRE into a sensor stays a no-op
+    _apply(net, [h], WIRE, dy=-1, dx=0)
+    assert net.in_cnt[h - W] == 0
+    # motor j = mean of live motor-row HNs in block j
+    net.x[:] = 0
+    m = net.motors[2]
+    extra = m + 1 if net.role[m + 1] < 0 else m - 1
+    net.role[extra] = MOTOR                                                # test setup only
+    net.x[m], net.x[extra] = 0.2, 0.6
+    u, fl = net.motor_out()
+    row = np.arange(3 * W, 4 * W)
+    inb = row[(net.role[row] == MOTOR) & (net.m_blk == 2)]
+    assert len(inb) >= 2 and np.isclose(u[2], net.x[inb].mean()) and np.isclose(net.x[inb].sum(), 0.8) and fl > 0
+    # sensor map: x_c = tanh(g_c (o_i - th_c))
+    o = np.linspace(-1, 1, 17)
+    net.step(o)
+    c = net.sensors[5]
+    assert np.isclose(net.x[c], np.tanh(net.s_g[c] * (o[5] - net.s_th[c])))
+    net.check()
+
+
+def test_multi_divide_count_and_no_copy():
+    net = Net(8, 32, 2, 32, 32, 16)
+    i = np.flatnonzero(net.role == HIDDEN)[0]
+    _apply(net, [i], WIRE, dy=0, dx=1)
+    net.bias[i] = 0.9
+    n0 = net.n_alive()
+    free = sum(1 for a in range(-2, 3) for b in range(-2, 3) if (a, b) != (0, 0) and net.role[i + a * 32 + b] < 0)
+    d = _apply(net, [i], DIVIDE, amt=-0.5, multi=1)                        # ceil(12 * 0.5) = 6
+    assert d[DIVIDE] == 1 and net.n_alive() - n0 == min(6, free)
+    new = [c for c in np.flatnonzero(net.role >= 0) if net.born[c] == 0 and c not in net.sensors]
+    kids = np.flatnonzero((net.role == HIDDEN) & (net.in_cnt == 0) & (net.out_cnt == 0) & (net.bias == 0))
+    assert len(kids) >= 6
+    n1 = net.n_alive()
+    _apply(net, [i], DIVIDE, amt=0.999, multi=1)                           # cap 24, limited by free cells
+    assert net.n_alive() - n1 == free - 6
+    net.check()

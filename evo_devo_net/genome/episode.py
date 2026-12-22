@@ -31,6 +31,16 @@ class GameConfig:
     ema_stride: int = 5
     dopa_rate: float = 0.01        # reward EMA for dopamine (fixed, reset each episode)
     det: int = 0                   # 1: deterministic development (argmax op/slot/dir, no amount noise); exploration only via ES perturbation
+                                   # 2: Gumbel uniforms keyed on (run_seed, cell, t) only (same every episode and pair), no amount noise
+    run_seed: int = -1             # det=2 key; -1: set to --seed by train_genome
+    pools: int = 0                 # 1: sensor/motor rows with body map (role by row at birth; motor j = mean of its block)
+    sensor_span: int = 272         # pools: columns of the sensor map (17 blocks)
+    motor_span: int = 96           # pools: columns of the motor pools (6 blocks)
+    multi_divide: int = 0          # 1: DIVIDE makes ceil(12 (amount + 1)) children (cap 24), fixed fill order
+
+    def net(self) -> Net:
+        return Net(self.H, self.W, self.R, self.FI, self.FO, self.n_hidden0, self.pools, self.sensor_span,
+                   self.motor_span)
 
     def spec(self) -> PolicySpec:
         return PolicySpec(self.hidden, self.R)
@@ -49,12 +59,26 @@ def _body():
     return _BODY
 
 
+def episode_uniforms(cfg: GameConfig, ep_seed: int, t: int, dec: np.ndarray, n_u: int) -> np.ndarray:
+    """Random numbers of the decisions at step t. det 0: keyed on the episode seed (shared by a +/- pair);
+    det 1: constant (argmax, no amount noise); det 2: keyed on (run_seed, cell, t) only, no amount noise.
+    (0.25 gives equal Gumbel noise and a zero normal.)"""
+    if cfg.det == 1:
+        return np.full((len(dec), n_u), 0.25)
+    if cfg.det == 2:
+        assert cfg.run_seed >= 0, "det=2 needs run_seed"
+        u = hash_uniform(cfg.run_seed, t, dec, n_u)
+        u[:, -2:] = 0.25
+        return u
+    return hash_uniform(ep_seed, t, dec, n_u)
+
+
 def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | None = None,
                 trace: dict | None = None) -> dict:
     spec = cfg.spec()
     body = _body()
     if net is None:
-        net = Net(cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, cfg.n_hidden0)
+        net = cfg.net()
     phase = np.arange(net.C) % cfg.K
     ops = np.zeros(N_OPS, np.int64)                                        # sampled ops
     done = np.zeros(N_OPS, np.int64)                                       # ops that changed the net
@@ -67,7 +91,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     t0 = time.time()
     for t in range(cfg.T_g):
         fwd_fl += net.step(body.sensors())
-        r = body.step(net.motor_out())
+        u_m, fl = net.motor_out()
+        fwd_fl += fl
+        r = body.step(u_m)
         grow_ret += r
         dopamine = r - r_ema
         r_ema += cfg.dopa_rate * (r - r_ema)
@@ -84,7 +110,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                               net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                               cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, cfg.T_g, base, dopamine)
-        u = np.full((len(dec), spec.n_u), 0.25) if cfg.det else hash_uniform(ep_seed, t, dec, spec.n_u)  # 0.25: equal Gumbel, zero normal
+        u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
         op, slot, dy, dx, amt = spec.act(theta, obs, u)
         learn_fl += dec.size * spec.flops
         n_dec += dec.size
@@ -93,7 +119,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             trace.setdefault("dec", []).append((t, dec.copy(), op.copy(), amt.copy()))
         learn_fl += apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
-                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet)
+                  cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, t, base, done, net.quiet,
+                  cfg.pools, cfg.multi_divide)
     n_end, ax_end = net.n_alive(), net.n_axons()
     t1 = time.time()
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
@@ -103,7 +130,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     ret = 0.0
     for t in range(cfg.T_s):
         fwd_fl += net.step(body.sensors())
-        ret += body.step(net.motor_out())
+        u_m, fl = net.motor_out()
+        fwd_fl += fl
+        ret += body.step(u_m)
     t2 = time.time()
     for a, b in zip(snap, net.snapshot()):
         assert np.array_equal(a, b), "net changed during scoring"

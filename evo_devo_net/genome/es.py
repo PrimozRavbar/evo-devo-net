@@ -45,3 +45,19 @@ class Adam:
 def es_update_flops(n_pairs: int, P: int) -> int:
     """Noise generation (~2P each) + rank-weighted sum (2P each) + Adam (~12P)."""
     return n_pairs * 4 * P + 12 * P
+
+
+ELITE_TOL = 1.0                                                            # fixed
+
+
+def elite_step(theta, opt: Adam, g, centre_eval, elite: bool, tol: float = ELITE_TOL):
+    """Adam step, then score old and new centres on the same episode (centre_eval(old, new) -> scores).
+    elite: if new < old - tol, revert theta and Adam's moments to their pre-step values.
+    Returns (theta, accepted centre's score, reverted)."""
+    old = (theta.copy(), opt.m.copy(), opt.v.copy(), opt.t)
+    new = opt.step(theta, g)
+    f_old, f_new = centre_eval(old[0], new)
+    if elite and f_new < f_old - tol:
+        opt.m, opt.v, opt.t = old[1], old[2], old[3]
+        return old[0], f_old, True
+    return new, f_new, False
