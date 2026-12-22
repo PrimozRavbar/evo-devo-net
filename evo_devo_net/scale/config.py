@@ -218,6 +218,23 @@ class ScaleEnvConfig:
     # the next claimed segment. Upkeep per step (hidden): T (tr_upkeep + tr_axon n_out + tr_wsum sum |w_out|). DIVIDE (bank >
     # tr_div_bank T, a dormant near place, checked at the op): fee tr_div_fee T, twins w + delta (parent) / w - delta
     # (child), delta = the decision's latent edit; bank 50/50. Death only by bankruptcy. Reward: own net income / T.
+    # game "ledger" (ledger lineages; ledger.py): ops NOOP, TRIAL (one own axon slot), TRIAL_G (own output gain), KEEP+,
+    # KEEP-, REVERT, EXTEND, DIVIDE. Money in units of T = tr_T. A trial perturbs its target by sigma * amp (sigma = own +-1,
+    # antithetic pairs, redrawn each segment); once per segment W_led += led_a * D * sigma, n += 1, savings += the same pay
+    # (D = segment sum of the LMS dopamine). Fixed: TRIAL / EXTEND fee led_fee T, energy led_c (amp / amp_max)^2 T per active
+    # segment, upkeep led_upkeep T per segment (live non-sensor HNs), timeout led_tmax segments (restores the committed value),
+    # DIVIDE when savings > led_div_bank T (child: W_led / 2, n / 2, half savings, committed weights). Death: savings <= 0.
+    led_a: float = 0.2          # pay sd ~1 T per segment at LMS D sd ~5.6 (N 1024 smoke)
+    led_c: float = 0.05
+    led_fee: float = 0.2
+    led_upkeep: float = 0.05
+    led_bank0: float = 100.0
+    led_div_bank: float = 200.0
+    led_tmax: int = 8
+    led_amp: float = 0.1         # max trial amplitude on an axon weight (amp = led_amp (1 + tanh u0) / 2)
+    led_gain_amp: float = 0.2    # max trial amplitude on the output gain
+    led_gain_max: float = 2.0    # gain kept in [0, led_gain_max]
+    led_cap: float = 0.3         # event-rate cap: deciders per segment x policy MACs / seg <= led_cap x live axons
     tr_T: float = 1e-4
     tr_theta: float = 0.0
     tr_release: float = 0.1

@@ -54,6 +54,8 @@ N_OPS_EXT = 16
 OP_CONTEST = 16                                                    # game "clonal" only (cheetah.py); DIE uses OP_APOPTOSE (9)
 OP_DIE = OP_APOPTOSE
 N_OPS_CLONAL = 17
+OP_TRIAL, OP_TRIAL_G, OP_KEEP_P, OP_KEEP_M, OP_REVERT, OP_EXTEND = 17, 18, 19, 20, 21, 22   # game "ledger" only (ledger.py)
+N_OPS_LEDGER = 23
 ROLE_IN, ROLE_HID, ROLE_OUT = 0, 1, 2
 # moves relative to the heading: forward, forward-left, left, back-left, back, back-right, right, forward-right, stay
 EGO_DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (0, 0)]

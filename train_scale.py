@@ -147,7 +147,7 @@ def parse() -> ScaleConfig:
     ap.add_argument("--init-from", default=None)
     ap.add_argument("--save-every", type=int, default=0, help="write a full resumable state to <out-dir>/ckpt.pt every K iterations")
     ap.add_argument("--resume", action="store_true", help="continue from <out-dir>/ckpt.pt if it exists (appends to log.csv)")
-    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic", "e1"], default=e.game,
+    ap.add_argument("--game", choices=["none", "twins", "castes", "colonies", "junctions", "clonal", "trophic", "e1", "ledger"], default=e.game,
                     help="cheetah: twins (TWIN, APOPTOSE); castes (SET_ROLE explorer/consolidator); colonies (DIVIDE, POLICE, pooled pay); "
                          "junctions (JUNCTION, POLICE: gap-junction ensembles); clonal (DIVIDE, DIE, CONTEST; frozen weights)")
     ap.add_argument("--slot-pay", type=float, default=e.slot_pay, help="clonal: income per own out axon per step x tanh(L)")
@@ -175,6 +175,9 @@ def parse() -> ScaleConfig:
     ap.add_argument("--snr-groups", type=int, default=0, help="SNRDIAG-G CONTROL: hidden noise shared within G groups (diagnostic only)")
     ap.add_argument("--snr-diag", type=int, default=0, help="SNRDIAG CONTROL: frozen net, R segments of all-NOOP, credit SNR (snr_diag.py)")
     ap.add_argument("--e1-random-policy", action="store_true", help="e1 CONTROL: uniform valid ops, no PPO (cost dry run)")
+    for k in ("a", "c", "fee", "upkeep", "bank0", "div_bank", "amp", "gain_amp", "gain_max", "cap"):
+        ap.add_argument(f"--led-{k.replace('_', '-')}", type=float, default=getattr(e, f"led_{k}"), help=f"ledger: led_{k} (fixed)")
+    ap.add_argument("--led-tmax", type=int, default=e.led_tmax, help="ledger: trial timeout (segments)")
     ap.add_argument("--trophic-wake", choices=["full", "lean"], default=e.tr_wake, help="trophic: wake events (lean: no churn wakes)")
     ap.add_argument("--junction-g", type=float, default=e.junction_g, help="junctions: activity mixing per step")
     ap.add_argument("--junction-cost", type=float, default=e.junction_cost, help="junctions: holder pays this per channel per step")
@@ -224,6 +227,8 @@ def parse() -> ScaleConfig:
     e.tr_T, e.tr_theta, e.tr_release, e.tr_bank0, e.tr_plus_edit = (a.trophic_T, a.trophic_theta, a.trophic_release,
                                                                     a.trophic_bank0, a.trophic_plus_edit)
     e.tr_wake = a.trophic_wake
+    for k in ("a", "c", "fee", "upkeep", "bank0", "div_bank", "amp", "gain_amp", "gain_max", "cap", "tmax"):
+        setattr(e, f"led_{k}", getattr(a, f"led_{k}"))
     for k in ("K", "W", "D", "M", "S", "C", "init_active", "R", "f", "cw", "s0", "bank0", "T"):
         setattr(e, f"e1_{k}", getattr(a, f"e1_{k}"))
     e.e1_v2 = not a.e1_v1_design
@@ -399,7 +404,9 @@ def _run(cfg, algo, fh, writer, recent, best, save_every, ck_path, n_iter):
                       + (f"  game ops {rec['or_games']:.4f} wall {rec['tr_games']:.3f}" if cfg.env.game in ("castes", "colonies") else "")
                       + (f"  ext ops {rec['or_ext']:.4f} wall {rec['tr_ext']:.3f}" if ext_on else "")
                       + (f"  clonal ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "clonal" else "")
-                      + (f"  trophic ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "trophic" else ""), flush=True)
+                      + (f"  trophic ops {rec['or_clonal']:.4f} wall {rec['tr_clonal']:.3f}" if cfg.env.game == "trophic" else "")
+                      + (f"  ledger ops {rec['or_ledger']:.4f} wall {rec['tr_ledger']:.3f} kill/clone ops {rec['or_kill_clone']:.4f} dop ops {rec['or_dop']:.4f}"
+                         f"  ALL non-fwd ops/fwd {rec['or_learn_all']:.4f}" if cfg.env.game == "ledger" else ""), flush=True)
             if cfg.env.value_port:
                 print(f"  value port: ev_v {rec['ev_v']:+.3f}  ev_lin {rec['ev_lin']:+.3f}  ev_port {rec['ev_port']:+.3f}  vp_std {rec['vp_std']:.3f}", flush=True)
             if cfg.env.task == "csc":
@@ -420,6 +427,11 @@ def _run(cfg, algo, fh, writer, recent, best, save_every, ck_path, n_iter):
                       f"  bank/T {rec.get('t_bank', 0):.1f}  inc/T {rec.get('t_inc', 0):.3f}  stock {rec.get('t_stock', 0):.3f}"
                       f"  claimed {rec.get('t_claim', 0):.3f}  out/HN {rec.get('t_out', 0):.1f}"
                       f"  wakes inc/axon/bank/born/dop/bg {rec.get('t_wake', '')}", flush=True)
+            if cfg.env.game == "ledger":
+                print(f"  ledger: live/env {rec.get('l_live', 0):.1f}  on {rec.get('l_on', 0):.3f}  bank/T {rec.get('l_bank', 0):.1f}"
+                      f"  W_led {rec.get('l_W', 0):+.3f} sd {rec.get('l_Wsd', 0):.3f}  n {rec.get('l_n', 0):.2f}  gain {rec.get('l_gain', 0):.3f}"
+                      f"  D sd {rec.get('l_Dsd', 0):.2f}  ops trial/trial_g/keep+/keep-/revert/extend/timeout/divide/death {rec.get('l_ops', '')}"
+                      f"  cap drops {rec.get('l_cap', 0)}  wakes {rec.get('l_wake', 0)}", flush=True)
             if cfg.env.game == "junctions":
                 print(f"  junctions: mean degree {rec.get('j_deg', 0):.3f}  coupled frac {rec.get('j_frac', 0):.3f}  junctions/env {rec.get('j_n', 0):.1f}"
                       f"  opens {rec.get('j_open', 0)}  closes {rec.get('j_close', 0)}  police {rec.get('police', 0)}", flush=True)

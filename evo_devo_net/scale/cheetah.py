@@ -85,6 +85,7 @@ import torch
 from . import fastk
 from .config import ScaleEnvConfig
 from .csc import CueSchedule, TaskReturns, csc_reward
+from .ledger import LedgerMixin
 from .env import (OP_APOPTOSE, OP_CAPTURE, OP_CONTEST, OP_CUT, OP_DIE, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_NOOP, OP_POLICE, OP_SET_B,
                   OP_SET_ROLE, OP_SET_W, OP_TUNE, OP_TWIN, N_OPS, N_OPS_CLONAL, N_OPS_CONS, N_OPS_EXT, N_OPS_GAMES, N_OPS_TWINS,
                   ROLE_HID, ROLE_IN,
@@ -116,7 +117,7 @@ def _ports(device, csc: bool = False) -> torch.Tensor:
     return torch.tensor(rows, dtype=torch.float32, device=device)
 
 
-class CheetahEnv(ScaleEnv):
+class CheetahEnv(LedgerMixin, ScaleEnv):
     def __init__(self, cfg: ScaleEnvConfig, n_envs: int, device: torch.device, seed: int = 0):
         self.csc = cfg.task == "csc"
         if cfg.task not in ("cheetah", "csc"):
@@ -164,7 +165,7 @@ class CheetahEnv(ScaleEnv):
         Mk, pf, gf = cfg.n_markers, 2 if cfg.path_features else 0, int(cfg.grad_features)
         self.own_dim = 3 + 3 + 2 + 4 + Mk + 2 + 2 + 2 + 1 + gf + pf + 2                 # + savings, plasticity
         self.cand_dim = 2 + 1 + 3 + 3 + 2 + 2 + 1 + 2 + 2 + 1 + 1 + 1 + Mk + gf + pf + 3   # + what the axon earned (all, dopamine), target alive
-        if cfg.game not in ("none", "twins", "castes", "colonies", "junctions", "clonal", "trophic"):
+        if cfg.game not in ("none", "twins", "castes", "colonies", "junctions", "clonal", "trophic", "ledger"):
             raise ValueError(f"cheetah: unknown game {cfg.game}")
         self.castes, self.colonies = cfg.game == "castes", cfg.game == "colonies"
         self.games2 = self.castes or self.colonies                         # ops SET_ROLE, DIVIDE, POLICE (11..13)
@@ -263,6 +264,10 @@ class CheetahEnv(ScaleEnv):
             self.own_dim += 5                                              # bank, income EMA, trend, age, mean target stock
             self.cand_dim += 2                                             # target stock, own share of the target's budget
             self.fac_idx = [self.cand_dim - 5, 10, 16, 18, self.cand_dim - 2, self.cand_dim - 1]
+        # game "ledger": ledger lineages (ledger.py): trials, private ledger, KEEP+-/REVERT/EXTEND/DIVIDE, bankruptcy
+        self.lgame = cfg.game == "ledger"
+        if self.lgame:
+            self._led_check()
         self.alpha = torch.full((n_envs,), cfg.alpha, device=device)
         self.glob_dim = GLOB_DIM
         # bodies
@@ -444,6 +449,8 @@ class CheetahEnv(ScaleEnv):
             self.n_tdiv = self.n_tdeath = 0
             self.tr_wk = [0, 0, 0, 0, 0, 0]                               # wakes by cause: income, axon lost, bank, born, dop, chance
             self._tev = None
+        if self.lgame:                                                     # ledger: trials, ledgers, gains, savings
+            self._led_init()
         # twins game: per agent its sibling (-1: none), role (0 parent, 1 daughter: who is active first), control
         # steps since the pair formed, dopamine summed over its own active steps and their count, verdict reached
         self.tw_sib = torch.full((B, N), -1, dtype=torch.long, device=dev)
@@ -704,6 +711,12 @@ class CheetahEnv(ScaleEnv):
                 ops["fwd"] += self.seg * 20 * n_o                          # phase / amplitude update, sin, cos, r cos th
                 ops["ext"] += self.seg * 14 * n_o + 30 * n_o               # traces, evidence; pay once per segment
         slow_on = cfg.slow_obs and getattr(self, "x_slow", None) is not None
+        lg_on = self.lgame
+        if lg_on:
+            led_D = torch.zeros(B, device=self.device)
+            if tm is not None:                                             # gain x output (all HNs), dopamine sum; LMS dopamine
+                ops["ledger"] += self.seg * (BN + B)
+                ops["dop"] += self.seg * B * (6 * (S + 1) + 4)
         if slow_on and tm is not None:
             ops["ext"] += self.seg * 3 * BN
         if self.castes:                                                    # explorers (roles fixed within a segment)
@@ -766,6 +779,8 @@ class CheetahEnv(ScaleEnv):
             u_in = drive
             drive = drive + noise                                          # noisy neurons: motors make the body explore
             x = torch.cat([s, torch.tanh(drive)[:, S:]], -1)
+            if lg_on:                                                      # ledger: own output gain (sensors: 1)
+                x = x * self.gain
             if osc_on:                                                     # oscillators: x = r cos th (own phase noise)
                 te0 = clk()
                 x, post_osc = self._osc_forward(u_in, noise, x, oscm)
@@ -818,6 +833,8 @@ class CheetahEnv(ScaleEnv):
                 if tm is not None:
                     tm["games"] += clk() - tg0
             u = x[:, self.out_slice]
+            if lg_on:                                                      # torque limit (a motor's gain may exceed 1)
+                u = u.clamp(-1, 1)
             if cfg.snr_holders > 0:                                        # ENDPLATE pre-check CONTROL: holders -> own motor
                 if getattr(self, "_hold_idx", None) is None:
                     gh = torch.Generator(device=self.device); gh.manual_seed(12345)
@@ -851,6 +868,8 @@ class CheetahEnv(ScaleEnv):
                 self.r_base = self.r_base + cfg.base_rate * dop
             if self.clonal and cfg.trophic > 0:                            # clonal trophic budget: segment dopamine (O(B))
                 self._cl_dsum = self._cl_dsum + dop
+            if lg_on:                                                      # ledger: segment dopamine sum (O(B))
+                led_D = led_D + dop
             if tw_on:                                                      # each twin sums the dopamine of its own active steps
                 ttw = clk()
                 self.tw_dsum = self.tw_dsum + dop[:, None] * tw_act
@@ -950,6 +969,11 @@ class CheetahEnv(ScaleEnv):
             tr_up = self._tr_pay(live if live is not None else self._fc_live()[0])
             if tm is not None:
                 tm["clonal"] += clk() - tc0
+        if lg_on:                                                          # ledger update, pay, energy, upkeep (once per segment)
+            tl0 = clk()
+            self._led_post(led_D)
+            if tm is not None:
+                tm["ledger"] += clk() - tl0
         if osc_on:
             te0 = clk()
             self._osc_pay(z_osc.view(B, N, 3))
@@ -1041,6 +1065,9 @@ class CheetahEnv(ScaleEnv):
         if self.tgame:                                                     # own reward: net income per step / T (DIVIDE fee incl.)
             self.phi_own = self.phi_own + (self.credit - self.cost - self.tr_fee / self.seg) / cfg.tr_T
             self.tr_fee = torch.zeros_like(self.tr_fee)
+        elif self.lgame:                                                   # own reward: net savings change per step / T (fees incl.)
+            self.phi_own = self.phi_own + (self.credit - self.cost - self.led_fee / self.seg) / cfg.tr_T
+            self.led_fee = torch.zeros_like(self.led_fee)
         else:
             self.phi_own = self.phi_own + self.credit - self.cost
         if (cfg.upkeep > 0 or self.twins or self.clonal or self.tgame) and rewards:     # savings (twins: they go to the sibling on apoptosis)
@@ -1052,6 +1079,8 @@ class CheetahEnv(ScaleEnv):
                     self._jfresh()                                         # deaths / births change the junctions
                 if self.twins:
                     self._twin_dissolve(self._twin_broken())               # a twin died broke: its pair ends, unpaid
+        elif self.lgame and rewards:                                       # ledger: savings set in _led_post; bankruptcy
+            self._life()
         if self.ep_n == 0:
             self._first_G = self.G                                         # the segment before the first growth step
         self.ep_sum, self.ep_ret, self.ep_n = self.ep_sum + self.G, self.ep_ret + r.sum(0), self.ep_n + 1
@@ -1422,6 +1451,12 @@ class CheetahEnv(ScaleEnv):
         targets it can reach, and an axon from the parent. All local."""
         cfg, B, N, K, dev = self.cfg, self.B, self.N, self.K, self.device
         dead = self.alive & self.hidden & (self.bank < 0)
+        if self.lgame:                                                     # ledger: death at savings <= 0 (sparse); DIVIDE only
+            dead = self.alive & self.hidden & (self.bank <= 0)
+            if dead.any():
+                self.deaths += int(dead.sum())
+                self._rows_op(self._led_kill, dead)
+            return
         if self.tgame:                                                     # trophic: sparse death; division only by DIVIDE
             if dead.any():
                 self.deaths += int(dead.sum())
@@ -1518,7 +1553,7 @@ class CheetahEnv(ScaleEnv):
         place (the first claim wins). Returns (b, parent, child, parent's slot of the child) or None."""
         B, N, K, dev = self.B, self.N, self.K, self.device
         bb, ii = want.nonzero(as_tuple=True)                              # free places of the wanting rows only
-        if self.tgame:                                                     # trophic: random numbers for the rows only
+        if self.tgame or self.lgame:                                       # trophic / ledger: random numbers for the rows only
             rnd = torch.rand(len(bb), K, generator=self.gen, device=dev)
         else:
             rnd = torch.rand(B, N, K, generator=self.gen, device=dev)[bb, ii]
@@ -1526,7 +1561,7 @@ class CheetahEnv(ScaleEnv):
         pick = (rnd * free).argmax(-1)
         has = free.gather(-1, pick[:, None]).squeeze(-1)
         b, p, pick = bb[has], ii[has], pick[has]
-        if self.cfg.timing and (self.clonal or self.tgame):
+        if self.cfg.timing and (self.clonal or self.tgame or self.lgame):
             self.op_count["clonal"] += 4 * len(bb) * K
         if len(p) == 0:
             return None
@@ -2110,12 +2145,15 @@ class CheetahEnv(ScaleEnv):
         self.trace[gone] = 0.0
         self.z_obs.view(-1)[gone] = 0.0
         self.earn_avg_d.reshape(-1)[gone] = 0.0
-        self.tr_share[gone] = 0.0
+        if getattr(self, "tr_share", None) is not None:
+            self.tr_share[gone] = 0.0
         self.blocked = self.blocked.clone()
         self.blocked[b, i] = False
         self.alive = self.alive.clone()
         self.alive[b, i] = False
         for nm in ("bias", "x", "bank", "tr_S"):
+            if getattr(self, nm, None) is None:
+                continue
             t = getattr(self, nm).clone()
             t[b, i] = 0.0
             setattr(self, nm, t)
@@ -2384,6 +2422,8 @@ class CheetahEnv(ScaleEnv):
             return {"contests": self.n_contest, "c_won": self.n_won, "c_lost": self.n_lost, "c_div": self.n_cdiv,
                     "c_die": self.n_die, "c_L": (self.cl_L[h].mean().item() if h.any() else 0.0),
                     "c_live": h.sum().item() / self.B}
+        if self.lgame:
+            return self._led_stats()
         if self.tgame and getattr(self, "tr_S", None) is not None:
             h = self.alive & self.hidden
             nh = h.sum().clamp(min=1)
@@ -2777,6 +2817,8 @@ class CheetahEnv(ScaleEnv):
             op_mask = m
             if self.cfg.timing:                                            # set / cut / edit masks of the rows
                 self.op_count["cand_obs"] += 14 * set_mask.numel() + 10 * op_mask.shape[:-1].numel()
+        if self.lgame:                                                     # NOOP, TRIAL, TRIAL_G, KEEP+-, REVERT, EXTEND, DIVIDE
+            op_mask = self._led_masks(op_mask, prune_mask, rows)
         return op_mask, set_mask, prune_mask, cut_mask
 
     def _deciders(self, awake):
@@ -2786,6 +2828,8 @@ class CheetahEnv(ScaleEnv):
         """Event-driven decisions; a twin at its verdict is woken (a local event) so it can choose APOPTOSE."""
         if self.tgame:
             return self._tr_wake()
+        if self.lgame:
+            return self._led_wake()
         if self.spike and self.cfg.spike_wake > 0:                         # spiking HNs: own spike count, dopamine, max interval
             return self._spk.wake(self)
         w = super()._wake()
@@ -2814,6 +2858,10 @@ class CheetahEnv(ScaleEnv):
             obs["own"] = torch.cat([obs["own"], self._tr_own()], -1)
             if self.cfg.timing:                                            # building the own observations of all agents
                 self.op_count["cand_obs"] += 2 * obs["own"].numel()
+        if self.lgame:                                                     # own ledger, trial, gain, savings
+            obs["own"] = torch.cat([obs["own"], self._led_own()], -1)
+            if self.cfg.timing:
+                self.op_count["ledger"] += 20 * self.B * self.N
         if self.clonal:                                                    # own L, contests last segment; CONTEST targets
             L = self.cl_L if getattr(self, "cl_L", None) is not None else torch.zeros_like(self.bank)
             pr = self.cl_pr if getattr(self, "cl_L", None) is not None else torch.zeros_like(self.bank)
@@ -2919,6 +2967,9 @@ class CheetahEnv(ScaleEnv):
             ok = (op == OP_NOOP) | (op == OP_EDIT) | (op == OP_SET_W) | (op == OP_CUT) | (op == OP_SET_B) | (op == OP_DIVIDE)
             op = torch.where(ok, op, torch.full_like(op, OP_NOOP))
             self._rows_op(self._tr_ops, op, value)
+        if self.lgame:                                                     # ledger ops; nothing else changes the net
+            self._rows_op(self._led_ops, op, target, value)
+            op = torch.full_like(op, OP_NOOP)
         if self.games2:
             self._game_ops(op, target, value)
         if self.junc and getattr(self, "jopen", None) is not None:

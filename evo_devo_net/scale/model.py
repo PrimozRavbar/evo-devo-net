@@ -9,7 +9,7 @@ from torch.distributions import Categorical, Normal, kl_divergence
 
 from .config import ScaleModelConfig
 from .env import (N_OPS, N_OPS_GAMES, OP_CONTEST, OP_CUT, OP_DIVIDE, OP_EDIT, OP_JUNCTION, OP_PLAST, OP_POLICE, OP_PRICE,
-                  OP_PRUNE, OP_SET_ROLE, OP_SET_W, OP_TUNE, OP_TWIN)
+                  OP_PRUNE, OP_SET_ROLE, OP_SET_W, OP_TRIAL, OP_TRIAL_G, OP_TUNE, OP_TWIN)
 
 NEG = -1e9
 
@@ -118,7 +118,7 @@ class LocalActorCritic(nn.Module):
     def _target_dist(op, tl, obs, jl=None):
         """Target slot for set (own axon), prune (own axon) or cut (incoming axon from that candidate); JUNCTION (jl: its
         own scores, junc_mask)."""
-        is_p, is_c = (op == OP_PRUNE)[..., None], (op == OP_CUT)[..., None]
+        is_p, is_c = ((op == OP_PRUNE) | (op == OP_TRIAL))[..., None], (op == OP_CUT)[..., None]   # TRIAL (ledger): own axon
         cut_m = obs["cut_mask"]
         if "police_mask" in obs:                                           # game colonies: POLICE scores like CUT, own mask
             is_po = (op == OP_POLICE)[..., None]
@@ -143,8 +143,10 @@ class LocalActorCritic(nn.Module):
 
     @staticmethod
     def _uses(op):
-        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE) | (op == OP_JUNCTION) | (op == OP_CONTEST), \
-            (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST) | (op == OP_SET_ROLE)   # target, value used
+        return (op == OP_SET_W) | (op == OP_PRUNE) | (op == OP_CUT) | (op == OP_POLICE) | (op == OP_JUNCTION) | (op == OP_CONTEST) \
+            | (op == OP_TRIAL), \
+            (op <= 1) | (op == OP_PRICE) | (op == OP_PLAST) | (op == OP_SET_ROLE) | (op == OP_TRIAL) | (op == OP_TRIAL_G)   # target, value used
+            # (ledger: TRIAL's slot from the target head, TRIAL / TRIAL_G amplitude from the scalar value)
 
     def _vmean(self, h, op, b_mean):
         """The scalar value's mean: SET_ROLE (games castes / colonies) has its own head; the rest use the bias head."""

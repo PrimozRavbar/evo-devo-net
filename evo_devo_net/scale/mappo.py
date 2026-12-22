@@ -92,6 +92,8 @@ class ScaleMAPPO:
         self.alpha_opt = torch.optim.Adam(self.alpha.parameters(), lr=cfg.ppo.alpha_lr)
         self.iteration = 0
         self.agent_keys = AGENT_KEYS + tuple(getattr(self.env, "extra_agent_keys", ()))   # (colonies: + police_mask)
+        if getattr(self.env, "lgame", False):                             # ledger: event-rate cap needs the policy's MACs
+            self.env.led_pmacs = self.policy_flops() / 2
 
     def ramp(self, it: int) -> float:
         p = self.cfg.ppo
@@ -507,7 +509,7 @@ class ScaleMAPPO:
         pf = self.policy_flops()
         n_dec = self._n_dec if sampled else 0
         n_tr = self._n_train if sampled else 0
-        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"] + tm["ext"] + tm["clonal"],
+        wall = {"fwd": tm["fwd"] + 0.5 * tm["fwd_noise"], "hebb": tm["hebb"] + 0.5 * tm["fwd_noise"] + tm["credit"] + tm["corr"] + tm["twins"] + tm["cons"] + tm["games"] + tm["ext"] + tm["clonal"] + tm["ledger"],
                 "policy": getattr(self, "_t_policy", 0.0) + tm["obs"], "ppo": t_ppo, "body": tm["body_dop"]}
         ex_act, ex_ppo = getattr(self, "_ex_act", {"edit": 0.0, "target": 0.0}), getattr(self, "_ex_ppo", 0.0)
         n_proc = getattr(self, "_ppo_samples", p.epochs * n_tr) if sampled else 0   # samples trained on (target-kl may stop early)
@@ -516,9 +518,16 @@ class ScaleMAPPO:
         if p.policy_anchor > 0:                                            # pi_slow forward (no backward) + KL terms; EMA of params
             n_par = sum(q.numel() for q in self.model.parameters())
             anc = n_proc * (pf + 10 * (self.model.n_ops + 2 * env.K)) + (4 * n_par if sampled else 0)
-        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"] + oc["ext"] + oc["clonal"],
+        flops = {"fwd": oc["fwd"], "hebb": oc["hebb"] + oc["credit"] + oc["corr"] + oc["twins"] + oc["cons"] + oc["games"] + oc["ext"] + oc["clonal"] + oc["ledger"],
                  "policy": n_dec * pf + oc["cand_obs"] + ex_act["edit"] + ex_act["target"],
                  "ppo": ppo_fl + anc, "body": 0.0}
+        if getattr(env, "lgame", False):                                  # ledger: every non-forward op, as one ratio (C6)
+            fw = max(flops["fwd"], 1.0)
+            out_l = {"or_ledger": oc["ledger"] / fw, "or_dop": oc["dop"] / fw, "tr_ledger": tm["ledger"] / max(tm["fwd"] + 0.5 * tm["fwd_noise"], 1e-9),
+                     "or_kill_clone": oc["clonal"] / fw,
+                     "or_learn_all": (flops["hebb"] + flops["policy"] + flops["ppo"] + oc["dop"]) / fw}
+        else:
+            out_l = {}
         out = {"t_fwd": wall["fwd"]}
         for k in ("hebb", "policy", "ppo", "body"):
             out[f"tr_{k}"] = wall[k] / max(wall["fwd"], 1e-9)
@@ -549,6 +558,7 @@ class ScaleMAPPO:
         out["or_edit"] = ex_act["edit"] / max(flops["fwd"], 1.0)           # latent: per-axon clip(f_k . z) of the deciders
         out["or_target"] = ex_act["target"] / max(flops["fwd"], 1.0)
         out["pf_dec"] = pf
+        out.update(out_l)
         out["fl_policy_dec"] = flops["policy"] / max(n_dec, 1)             # policy ops per decision (incl. factors, expansion)
         return out
 
