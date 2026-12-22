@@ -1,0 +1,131 @@
+"""Genome game trained by OpenAI-ES (the only learner). See evo_devo_net/genome.
+
+  python train_genome.py --iters 100 --pairs 16 --workers 4 --log runs/genome_s0.log --ckpt checkpoints/genome_s0.npz
+  python train_genome.py --control-timing 65536      # CONTROL: forced ~64k-HN net, timing only
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import os
+import time
+
+import numpy as np
+
+from evo_devo_net.genome.episode import GameConfig, run_episode
+from evo_devo_net.genome.es import Adam, ep_seed, es_grad, es_update_flops, noise
+from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, Net, force_fill_CONTROL
+
+_CFG = None
+
+
+def _init(cfg):
+    global _CFG
+    _CFG = cfg
+
+
+def _work(job):
+    theta, es = job
+    return run_episode(theta, _CFG, es)
+
+
+def parse():
+    p = argparse.ArgumentParser()
+    d = GameConfig()
+    for k, v in d.dict().items():
+        p.add_argument("--" + k.replace("_", "-"), type=type(v), default=v)
+    p.add_argument("--iters", type=int, default=100)
+    p.add_argument("--pairs", type=int, default=16)
+    p.add_argument("--sigma", type=float, default=0.02)
+    p.add_argument("--lr", type=float, default=0.01)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--log", type=str, default="")
+    p.add_argument("--ckpt", type=str, default="")
+    p.add_argument("--save-every", type=int, default=10)
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--control-timing", type=int, default=0, help="CONTROL: time one episode at a forced net of ~N HNs")
+    p.add_argument("--control-fanin", type=int, default=16)
+    a = p.parse_args()
+    cfg = GameConfig(**{k: getattr(a, k) for k in d.dict()})
+    return a, cfg
+
+
+def control_timing(a, cfg):
+    """CONTROL (breaks the framework: net filled and wired without agents). Timing only."""
+    W = max(cfg.W, int(np.ceil(a.control_timing / cfg.H)))
+    cfg = GameConfig(**{**cfg.dict(), "W": W})
+    net = Net(cfg.H, cfg.W, cfg.R, cfg.FI, cfg.FO, cfg.n_hidden0)
+    force_fill_CONTROL(net, a.control_fanin, np.random.default_rng(0))
+    spec = cfg.spec()
+    theta = spec.init(a.seed)
+    spec.unpack(theta)[3][NOOP] = 10.0                                    # CONTROL: mostly NOOP so N stays ~fixed
+    run_episode(theta, GameConfig(**{**cfg.dict(), "H": 16, "W": 64, "T_g": 2, "T_s": 2}), 0)   # compile
+    t0 = time.time()
+    r = run_episode(theta, cfg, 1, net=net)
+    dt = time.time() - t0
+    print(f"CONTROL timing H={cfg.H} W={cfg.W} N={r['N']} axons={r['axons']} steps={r['steps']} "
+          f"wall={dt:.1f}s steps/s={r['steps'] / dt:.1f} growth steps/s={cfg.T_g / r['wall_g']:.1f} "
+          f"scoring steps/s={cfg.T_s / r['wall_s']:.1f} fwd_fl/step={r['fwd_fl'] / r['steps']:.0f} "
+          f"learn_fl/step={r['learn_fl'] / r['steps']:.0f} ratio={r['learn_fl'] / r['fwd_fl']:.3f}", flush=True)
+
+
+def main():
+    a, cfg = parse()
+    if a.control_timing:
+        return control_timing(a, cfg)
+    spec = cfg.spec()
+    P = spec.P
+    logf = open(a.log, "a") if a.log else None
+
+    def log(s):
+        print(s, flush=True)
+        if logf:
+            logf.write(s + "\n")
+            logf.flush()
+
+    theta, opt, it0, cum_steps = spec.init(a.seed), Adam(P, a.lr), 0, 0
+    if a.resume and a.ckpt and os.path.exists(a.ckpt):
+        z = np.load(a.ckpt)
+        theta, opt.m, opt.v, opt.t = z["theta"], z["m"], z["v"], int(z["t"])
+        it0, cum_steps = int(z["it"]) + 1, int(z["cum_steps"])
+        log(f"resumed from {a.ckpt} at iter {it0}")
+    log("config " + json.dumps({**cfg.dict(), "P": P, "N_cap": cfg.H * cfg.W, "pairs": a.pairs, "sigma": a.sigma,
+                                "lr": a.lr, "seed": a.seed, "workers": a.workers, "numba": HAVE_NUMBA,
+                                "policy_flops_per_decision": spec.flops}))
+    pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
+    if pool is None:
+        _init(cfg)
+    for it in range(it0, a.iters):
+        t0 = time.time()
+        eps = np.stack([noise(a.seed, it, k, P) for k in range(a.pairs)])
+        seeds = [ep_seed(a.seed, it, k) for k in range(a.pairs)]
+        jobs = [(theta + a.sigma * eps[k], seeds[k]) for k in range(a.pairs)] + \
+               [(theta - a.sigma * eps[k], seeds[k]) for k in range(a.pairs)]
+        res = pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
+        sc = np.array([r["score"] for r in res])
+        g = es_grad(eps, sc[: a.pairs], sc[a.pairs:], a.sigma)
+        theta = opt.step(theta, g)
+        ret = np.array([r["ret"] for r in res])
+        N = np.array([r["N"] for r in res])
+        ax = np.array([r["axons"] for r in res])
+        steps = sum(r["steps"] for r in res)
+        cum_steps += steps
+        ops = sum(r["ops"] for r in res)
+        fwd = sum(r["fwd_fl"] for r in res)
+        learn = sum(r["learn_fl"] for r in res) + es_update_flops(a.pairs, P)
+        opf = " ".join(f"{n}={c / max(ops.sum(), 1):.2f}" for n, c in zip(OP_NAMES, ops))
+        log(f"it {it} steps {cum_steps} ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} "
+            f"score mean {sc.mean():.1f} N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} "
+            f"ops [{opf}] wall {time.time() - t0:.1f}s fwd_fl/step {fwd / steps:.0f} "
+            f"learn_fl/step {learn / steps:.0f} ratio {learn / max(fwd, 1):.3f}")
+        if a.ckpt and ((it + 1) % a.save_every == 0 or it + 1 == a.iters):
+            os.makedirs(os.path.dirname(a.ckpt) or ".", exist_ok=True)
+            np.savez(a.ckpt, theta=theta, m=opt.m, v=opt.v, t=opt.t, it=it, cum_steps=cum_steps)
+    if pool:
+        pool.close()
+
+
+if __name__ == "__main__":
+    main()
