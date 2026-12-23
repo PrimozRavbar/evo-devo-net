@@ -23,7 +23,7 @@ from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, fo
 
 _CFG = None
 _FWD1 = [0]                                                                # cumulative 1-tick-equivalent forward ops (--ticks; not resumed)
-_SPLIT = [0, 0, 0, 0, 0]                                                   # humanoid log: cumulative learn split obs/pol/es/other + fwd (ES iterations; not resumed)
+_NETC = [0, 0, 0, 0, 0, 0]                                                 # cumulative learn, net forward, pol, obs, es, other (rs-init incl.; not resumed)
 SLEEP_C_DEC = 2e-3
 
 
@@ -177,7 +177,7 @@ def rs_init(a, cfg, spec, pool):
     sc = np.array([r["score"] for r in res]).reshape(a.rs_init, 2)
     b = rs_pick(sc)
     _FWD1[0] += sum(r.get("fwd1_fl", r["fwd_fl"]) for r in res)
-    msg = f"rs_init best {sc[b].min():.1f} {sc[b].mean():.1f} (genome {b} of {a.rs_init}, {len(jobs)} episodes)"
+    msg = f"rs_init best {sc[b].min():.1f} {sc[b].mean():.1f} (genome {b} of {a.rs_init}, {len(jobs)} episodes) {net_cost(res)}"
     return (ths[b], sum(r["steps"] for r in res), sum(r["fwd_fl"] for r in res),
             sum(r["learn_fl"] for r in res), msg)
 
@@ -391,6 +391,19 @@ def evaluate(thetas, seeds, pool):
     return np.array([d["score"] for d in info]), res, info
 
 
+def net_cost(res, es_fl=0):
+    """Headline cost: learn_fl / net forward (forward minus sensor encoding and action scaling), this iteration and
+    cumulative, with the split policy calls / observation / ES update / other (writes, scheduler, dopamine)."""
+    lrn = sum(r["learn_fl"] for r in res) + es_fl
+    fn = sum(r["fwd_net_fl"] for r in res)
+    p_, o_ = sum(r["pol_fl"] for r in res), sum(r["obs_fl"] for r in res)
+    for k, v in enumerate((lrn, fn, p_, o_, es_fl, lrn - es_fl - p_ - o_)):
+        _NETC[k] += v
+    d = max(_NETC[1], 1)
+    return (f"ratio_net {lrn / max(fn, 1):.3f} ratio_net_cum {_NETC[0] / d:.3f} (pol {_NETC[2] / d:.3f} obs {_NETC[3] / d:.3f} "
+            f"es {_NETC[4] / d:.3f} other {_NETC[5] / d:.3f}) fwd_net_fl/step {fn / max(sum(r['steps'] for r in res), 1):.0f} ")
+
+
 def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, extra=""):
     """One log line; updates cums = [steps, fwd, learn] in place (all episodes counted)."""
     pop = res[:npop]
@@ -442,11 +455,6 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
     if a.env == "humanoid":                                                # terminating task: scoring length, growth resets
         extra += (f"centre_ret {cn['ret']:.1f} centre_len {cn['len_s']:.0f} centre_hidN {cn['n_hidden']:.0f} "
                   f"len mean {np.mean([r['len_s'] for r in pop]):.0f} grow_resets mean {np.mean([r['n_reset'] for r in pop]):.1f} ")
-        o_, p_ = sum(r["obs_fl"] for r in res), sum(r["pol_fl"] for r in res)
-        for k, v in enumerate((o_, p_, es_fl, learn - es_fl - o_ - p_, fwd)):
-            _SPLIT[k] += v
-        extra += ("ratio_cum split pol {:.3f} obs {:.3f} es {:.3f} other {:.3f} ".format(*(v / max(_SPLIT[4], 1) for v in
-                  (_SPLIT[1], _SPLIT[0], _SPLIT[2], _SPLIT[3]))))
     if a.env == "minatar":                                                 # pixel genome: hidden N, wired sensors, fan-in, dec/HN, scoring length
         extra += (f"centre_ret {cn['ret']:.1f} centre_hidN {cn['n_hidden']:.0f} centre_wired_s {cn['n_wired_s']:.0f} "
                   f"centre_fanin {cn['fanin']:.2f} centre_dec/HN {cn['dpn']:.2f} centre_len {cn['len_s']:.0f} "
@@ -459,7 +467,8 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
         if a.ticks != 1:
             extra += (f"fwd_fl/tick {fwd / steps / a.ticks:.0f} fwd1_fl/step {sum(r['fwd1_fl'] for r in res) / steps:.0f} "
                       f"ratio_cum_1tick {cums[2] / max(_FWD1[0], 1):.3f} ")
-    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
+    net_c = net_cost(res, es_fl)
+    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} {net_c}"
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
         f"N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} {extra}ops [{opf}] wall {time.time() - t0:.1f}s "

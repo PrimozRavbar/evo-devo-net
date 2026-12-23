@@ -396,6 +396,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     grow_q = np.zeros(4)                                                   # growth return per quarter (log only)
     net.noise_seed = ep_seed
     net.noise_acc = 0
+    net.enc_acc = 0
+    act_fl = 0                                                             # humanoid action scaling ops (inside fwd_fl; log split)
     n_dec = 0
     obs_buf = np.zeros((net.C, spec.obs_dim))
     # ---- growth
@@ -456,6 +458,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             r = body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_g[t])
             if hm:
                 fwd_fl += H_ACT                                            # action = ACT_HI * x(motor)
+                act_fl += H_ACT
                 gd = body.terminated
                 if gd:                                                     # growth: auto-reset on fall (stream [ep_seed, 0, k])
                     n_reset += 1
@@ -675,6 +678,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             body.set_push(None)
         if hm:
             fwd_fl += H_ACT
+            act_fl += H_ACT
             if body.terminated:                                            # scoring: stop at the fall
                 n_s = t + 1
                 break
@@ -714,7 +718,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 ops=ops, done=done, steps=cfg.T_g + n_s, grow_q=grow_q, len_s=n_s, n_reset=n_reset,
                 fwd1_fl=fwd_fl - extra_fl, act_H=ent_sum / max(n_s, 1) if mx else 0.0,
                 act_Hemp=_ent(act_cnt) if mx else 0.0, n_policy=int(((net.role == 1) | (net.role == 2)).sum()),
-                n_hidden=int((net.role == 2).sum()), n_wired_s=int((net.out_cnt[net.sensors] > 0).sum()), fwd_fl=fwd_fl, learn_fl=learn_fl, obs_fl=obs_fl, pol_fl=pol_fl, n_dec=n_dec,
+                n_hidden=int((net.role == 2).sum()), n_wired_s=int((net.out_cnt[net.sensors] > 0).sum()), fwd_fl=fwd_fl, learn_fl=learn_fl, obs_fl=obs_fl, pol_fl=pol_fl,
+                fwd_net_fl=fwd_fl - net.enc_acc - act_fl, enc_fl=net.enc_acc, act_fl=act_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1,
                 n_xcall=n_xcall, n_xev=n_xev, xops=xops,
                 n_rf=int(rf_stat[0]), rf_q=int(rf_stat[1]), rf_ax=int(rf_stat[2]))

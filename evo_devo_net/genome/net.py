@@ -696,6 +696,7 @@ class Net:
         assert not (self.periph_noise and (self.pop or self.unit_noise)), "periph_noise excludes pop / unit_noise"
         self.io_rep_CONTROL = 1                                            # CONTROL only (ideal averaging); 1 in the system
         self.noise_acc = 0                                                 # sensor-noise ops (logged as noise, not forward)
+        self.enc_acc = 0                                                   # sensor-encoding ops inside step()'s forward count (log split)
         self.noise_seed = 0                                                # set per episode (episode seed)
         self.mu_mask = None                                                # CONTROL lesion only (never set in the system)
         self.in_w_fwd = None                                               # scoring-phase gate (syn_fail / hn_fail): masked COPY of in_w
@@ -868,6 +869,7 @@ class Net:
         else:
             self.x[self.sensors] = np.tanh(obs_n)
             fl += 2 * self.sensors.size
+        self.enc_acc += fl                                                 # everything before the hop = sensor encoding
         w = self.in_w if self.in_w_fwd is None else self.in_w_fwd           # gate: stored in_w never written
         fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, w, self.in_cnt,
                       self.norm, self.motor_mean, self.binary)

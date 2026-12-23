@@ -75,3 +75,17 @@ def test_obs_lazy_slot_shows_current_activity():
                   net.pos_scale, 3.0, 1, lazy)
         out.append(obs[0, 11])
     assert out == [-0.3, 0.7]
+
+
+def test_net_forward_excludes_encoding_and_action_scaling():
+    cfg = GameConfig(**dict(CFG, sensor_passive=1, wire_recv=1, obs_lazy=1))
+    r = run_episode(3.0 * cfg.spec().init(0), cfg, 7)
+    assert r["enc_fl"] == 2 * N_OBS * r["steps"]                           # tanh(obs) per sensor per step
+    assert r["act_fl"] == N_ACT * r["steps"]                               # 0.4 x motor per step
+    assert r["fwd_net_fl"] == r["fwd_fl"] - r["enc_fl"] - r["act_fl"] > 0
+    import train_genome as tg
+    tg._NETC[:] = [0] * 6
+    msg = tg.net_cost([r], es_fl=10)
+    lrn = r["learn_fl"] + 10
+    assert f"ratio_net {lrn / r['fwd_net_fl']:.3f} ratio_net_cum {lrn / r['fwd_net_fl']:.3f}" in msg
+    assert tg._NETC[0] == tg._NETC[2] + tg._NETC[3] + tg._NETC[4] + tg._NETC[5]
