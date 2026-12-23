@@ -76,6 +76,13 @@ CMD_SEG = 250
 CMD_LO, CMD_HI = -1.5, 3.0
 CMD_BASE = 1.5
 CMD_OBS = 3.0                      # the command channel reads v* / CMD_OBS
+# Crippled actuator (--cripple 1): each CRIP_SEG-step segment, one actuator j ~ U{0..5} has its gear (column 0,
+# on top of the episode's dr factor) scaled by g ~ U{CRIP_G}; the others stay at the episode's gear. Growth and scoring
+# phases draw from [ep_seed, CRIP_KEY, 0] / [ep_seed, CRIP_KEY, 1] (pair-shared). Never observed. Reward unchanged.
+CRIP_KEY = 10
+CRIP_SEG = 250
+CRIP_G = (0.0, 0.3, 1.0)
+CRIP_OPS = 10                      # per segment: 2 draws + 6 gear writes + 2 index ops
 DR_FIELDS = ("body_mass", "body_inertia", "geom_friction", "dof_damping", "actuator_gear")
 
 
@@ -106,6 +113,16 @@ def cmd_targets(ep_seed: int, phase: int, T: int) -> np.ndarray:
     return np.repeat(vs, CMD_SEG)[:T]
 
 
+def cripple_schedule(ep_seed: int, phase: int, T: int) -> tuple[np.ndarray, np.ndarray]:
+    """(j, g) per segment of one phase (0 growth, 1 scoring; 1 also for a PPO episode): ceil(T / CRIP_SEG) segments,
+    actuator j ~ U{0..N_ACT-1}, gear factor g ~ U{CRIP_G}, rng [ep_seed, CRIP_KEY, phase]. Fixed distribution."""
+    n = max(-(-T // CRIP_SEG), 1)
+    rng = np.random.default_rng([ep_seed, CRIP_KEY, phase])
+    j = rng.integers(0, N_ACT, n)
+    g = np.asarray(CRIP_G, dtype=np.float64)[rng.integers(0, len(CRIP_G), n)]
+    return j, g
+
+
 def cmd_reward(vx: float, vstar: float, u: np.ndarray) -> float:
     """Commanded-velocity reward (shared by the genome game and the PPO baseline)."""
     return CMD_BASE - abs(vx - vstar) - CTRL_COST * float(np.dot(u, u))
@@ -129,11 +146,23 @@ class Body:
         self.torso = mujoco.mj_name2id(self.m0, mujoco.mjtObj.mjOBJ_BODY, "torso")
         self.sim_wall = 0.0                                                # wall time of dr/push simulator-side work
 
-    def set_params(self, ep_seed: int, D: float) -> int:
+    def set_params(self, ep_seed: int, D: float, copy_: bool = False) -> int:
         """Choose the episode's body: D = 0 -> the standard model (bit-identical to nominal, asserted);
         D > 0 -> the randomized copy, factors keyed on the episode seed. Never seen by the policy or net.
+        copy_ (cripple): D = 0 uses the copy mr reset to nominal, so per-segment gear writes never touch m0.
         Returns the count of parameter draws + writes (logged by the caller as rule_fl)."""
         t0 = time.time()
+        if D <= 0 and copy_:
+            if self.mr is None:
+                self.mr = copy.deepcopy(self.m0)
+                self.dr_ = mujoco.MjData(self.mr)
+            for f in DR_FIELDS:
+                getattr(self.mr, f)[:] = self.nominal[f]
+            mujoco.mj_setConst(self.mr, self.dr_)
+            self.m, self.d = self.mr, self.dr_
+            self.gear_ep = self.mr.actuator_gear[:, 0].copy()
+            self.sim_wall += time.time() - t0
+            return self.mr.nu
         if D <= 0:
             self.m, self.d = self.m0, self.d0
             for f in DR_FIELDS:
@@ -161,8 +190,19 @@ class Body:
         n = 3 * (m.nbody + m.ngeom + m.nv + m.nu) + 3 * m.nbody + 3 * m.ngeom   # draw, exp, write (+ inertia/friction cols)
         mujoco.mj_setConst(m, self.dr_)
         self.m, self.d = self.mr, self.dr_
+        self.gear_ep = m.actuator_gear[:, 0].copy()                        # the episode's gear (cripple scales on top)
         self.sim_wall += time.time() - t0
         return n
+
+    def set_cripple(self, j: int, g: float) -> int:
+        """Segment gear: actuator j at g x the episode's gear, the others at the episode's gear (copy mr only)."""
+        assert self.m is self.mr and self.mr is not self.m0
+        t0 = time.time()
+        gear = self.mr.actuator_gear
+        gear[:, 0] = self.gear_ep
+        gear[j, 0] = self.gear_ep[j] * g
+        self.sim_wall += time.time() - t0
+        return CRIP_OPS
 
     def set_push(self, f) -> None:
         """xfrc on the torso for the next step (5 frames); None zeroes it."""

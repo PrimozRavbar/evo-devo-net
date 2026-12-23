@@ -10,6 +10,11 @@ optionally no direct sensor -> motor). Every candidate axon is trainable. Traine
 (evo_devo_net.genome.body.cmd_targets / cmd_reward, the scoring-phase stream [ep_seed, 9, 1]; 4 segments of 250 steps
 in a 1000-step episode). Bodies stay scale.cheetah's (same MuJoCo model); CmdCheetah wraps _obs/_act only. The policy
 and critic see tanh(v*/3) as an 18th observation. Episode seed of env b in iteration it: seed * 10^7 + it * n_envs + b.
+--task cripple: the SAME damage schedule and gear code as the genome game (genome.body.cripple_schedule / Body.set_cripple,
+scoring-phase stream [ep_seed, 10, 1]; 4 segments of 250 steps: one actuator's gear x g ~ U{0, 0.3, 1}) on top of the
+SAME per-episode body randomization (Body.set_params(ep_seed, dr), default --dr 0.3 for this task; one genome Body,
+with its own MjModel copy, per env). Standard reward; nothing about the damage or body is observed (17 obs). Reset
+from [ep_seed, 1] as the genome scoring phase. Episode seeds as in cmd.
 Both use the same bodies, reward, observation transform and an MLP critic on the observation.
 
 It tells us what this architecture can reach with backprop, a yardstick for the agents.
@@ -25,7 +30,7 @@ import torch.nn as nn
 import mujoco
 import numpy as np
 
-from evo_devo_net.genome.body import CMD_OBS, cmd_reward, cmd_targets
+from evo_devo_net.genome.body import CMD_OBS, CRIP_SEG, Body, cmd_reward, cmd_targets, cripple_schedule
 from evo_devo_net.scale.cheetah import FRAME_SKIP, CheetahEnv
 from evo_devo_net.scale.config import ScaleEnvConfig
 
@@ -87,6 +92,37 @@ class CmdCheetah(CheetahEnv):
         return torch.as_tensor(r, dtype=torch.float32, device=self.device)
 
 
+class CrippleCheetah(CheetahEnv):
+    """--task cripple: one genome Body (own MjModel copy) per env; per-episode dr + per-segment crippled gear.
+    Before the first new_task (inside env.reset, the scale env's own setup) it behaves as CheetahEnv."""
+    bodies = None
+
+    def new_task(self, ep_seeds, T, dr):
+        if self.bodies is None:
+            self.bodies = [Body() for _ in range(self.B)]
+        self.crip = []
+        for b, e in enumerate(ep_seeds):
+            body = self.bodies[b]
+            body.set_params(int(e), dr, copy_=True)
+            body.reset(np.random.default_rng([int(e), 1]))
+            self.data[b] = body.d
+            self.crip.append(cripple_schedule(int(e), 1, T))
+        self.t_cmd = 0
+
+    def _act(self, u):
+        if self.bodies is None:
+            return super()._act(u)
+        u = u.detach().cpu().numpy().astype(np.float64)
+        r = np.empty(self.B)
+        for b, body in enumerate(self.bodies):
+            if self.t_cmd % CRIP_SEG == 0:
+                j, g = self.crip[b]
+                body.set_cripple(int(j[self.t_cmd // CRIP_SEG]), float(g[self.t_cmd // CRIP_SEG]))
+            r[b] = body.step(u[b])
+        self.t_cmd += 1
+        return torch.as_tensor(r, dtype=torch.float32, device=self.device)
+
+
 class MLPPolicy(nn.Module):
     def __init__(self, S, M, h=64, layers=2):
         super().__init__()
@@ -107,7 +143,8 @@ class MLPPolicy(nn.Module):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--policy", choices=["hypernet", "mlp"], default="hypernet")
-    ap.add_argument("--task", choices=["plain", "cmd"], default="plain")
+    ap.add_argument("--task", choices=["plain", "cmd", "cripple"], default="plain")
+    ap.add_argument("--dr", type=float, default=None, help="cripple: body randomization (default 0.3)")
     ap.add_argument("--hidden", type=int, default=64, help="mlp: units per hidden layer")
     ap.add_argument("--layers", type=int, default=2, help="mlp: hidden layers")
     ap.add_argument("--n-agents", type=int, default=512)
@@ -128,8 +165,9 @@ def main():
     dev = torch.device("cpu")
     cfg = ScaleEnvConfig(n_agents=a.n_agents, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
                          no_direct=a.no_direct)
-    assert a.task == "plain" or a.policy == "mlp", "--task cmd: mlp only"
-    env = (CmdCheetah if a.task == "cmd" else CheetahEnv)(cfg, a.n_envs, dev, seed=a.seed)
+    assert a.task == "plain" or a.policy == "mlp", "--task cmd/cripple: mlp only"
+    dr = (0.3 if a.dr is None else a.dr) if a.task == "cripple" else 0.0
+    env = {"cmd": CmdCheetah, "cripple": CrippleCheetah}.get(a.task, CheetahEnv)(cfg, a.n_envs, dev, seed=a.seed)
     env.reset(layout_seed=a.seed)                                          # the wiring candidates of a hypernet
     S, M, B, T, L = env.S, env.M, a.n_envs, a.steps, a.chunk
     S = S + (1 if a.task == "cmd" else 0)
@@ -139,13 +177,15 @@ def main():
     opt = torch.optim.Adam(list(pi.parameters()) + list(vf.parameters()), lr=a.lr)
     n_par = sum(int(p.numel()) for p in pi.parameters()) if a.policy == "mlp" else int(pi.mask.sum()) + pi.N + M
     print(f"policy {a.policy}" + (f" hidden {a.hidden} layers {a.layers}" if a.policy == "mlp" else "")
-          + f" task {a.task}: {n_par} trainable parameters", flush=True)
+          + f" task {a.task}" + (f" dr {dr}" if a.task == "cripple" else "") + f": {n_par} trainable parameters", flush=True)
     gamma, lam, clip = 0.99, 0.95, 0.2
     t0 = time.time()
     for it in range(1, a.iterations + 1):
         env._new_bodies()
         if a.task == "cmd":
             env.new_cmd([a.seed * 10 ** 7 + it * B + b for b in range(B)], T)
+        if a.task == "cripple":
+            env.new_task([a.seed * 10 ** 7 + it * B + b for b in range(B)], T, dr)
         x = pi.init_state(B)
         ss, xs, acts, logps, rs, vs = [], [], [], [], [], []
         with torch.no_grad():

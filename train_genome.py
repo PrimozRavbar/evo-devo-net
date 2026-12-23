@@ -169,6 +169,9 @@ def main():
                                                f"r = {bodymod.CMD_BASE} - |v_x - v*| - {bodymod.CTRL_COST}|u|^2; "
                                                + ("18th sensor HN (row 0, col cx+9) clamped to tanh(v*/3); " if cfg.cmd == 1 else "CONTROL command-blind (17 sensors); ")
                                                + "schedule ops in rule_fl (learn_fl)") if cfg.cmd else None,
+                                "cripple_detail": (f"cripple: per {bodymod.CRIP_SEG}-step segment one actuator j ~ U{{0..5}} gear x g ~ U{bodymod.CRIP_G} "
+                                                   f"(on top of dr), rng [ep_seed, {bodymod.CRIP_KEY}, 0] growth / [ep_seed, {bodymod.CRIP_KEY}, 1] scoring "
+                                                   "(pair-shared); per-Body MjModel copy; never observed; reward unchanged; ops in rule_fl (learn_fl)") if cfg.cripple else None,
                                 "eval_clean": a.eval_clean,
                                 "wire_count_detail": (f"WIRE count head c (separate output, tanh, no noise): n = round((c+1)/2 * {cfg.bundle}); "
                                                       "weight still from amount") if cfg.wc() else None,
@@ -343,7 +346,7 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
             cums.append(0)
         cums[3] += sum(r["noise_fl"] for r in res)
         extra += f"ratio_cum_incl_noise {cums[2] / max(cums[1] + cums[3], 1):.3f} "
-    if a.dr or a.push:                                                     # dr/push ops (inside learn_fl) + simulator-side wall
+    if a.dr or a.push or a.cripple:                                                  # dr/push ops (inside learn_fl) + simulator-side wall
         extra += (f"rule_fl/step {sum(r['rule_fl'] for r in res) / steps:.1f} "
                   f"sim_wall_dr_push {sum(r['sim_wall'] for r in res):.3f}s ")
     if a.syn_fail or a.hn_fail:                                            # failure-gate ops (already inside learn_fl)
@@ -400,7 +403,7 @@ def run_pop_es(a, cfg, spec, theta, pool, log, it0, cum_steps, cum_fwd, cum_lear
             npop = len(cands) * K
         if a.eval_clean:                                                   # same centre / top parent, same seeds, rule off (counted)
             th_c = es.m if a.es == "cma" else cands[0]
-            c0 = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0, "dr": 0.0, "push": 0})
+            c0 = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0, "dr": 0.0, "push": 0, "cripple": 0})
             jobs = [(c0, th_c, s) for s in sh]
             rc = pool.map(_work_cfg, jobs) if pool else [_work_cfg(j) for j in jobs]
             res = res + rc

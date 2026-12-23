@@ -1197,3 +1197,48 @@ def test_cmd_episode_runs_and_differs():
     r2 = run_episode(th, GameConfig(**SMALL, cmd=2), 3)
     assert np.isfinite(r1["score"]) and np.isfinite(r2["score"]) and r0["score"] != r2["score"]
     assert run_episode(th, GameConfig(**SMALL, cmd=1), 3)["score"] == r1["score"]
+
+
+def test_cripple_schedule_gear_and_copy():
+    """cripple: (j, g) per 250-step segment from independent pair-shared streams; gear written only on the per-Body
+    copy, on top of dr; g = 0 removes that actuator's force; m0 and the global model stay nominal."""
+    import mujoco
+    import evo_devo_net.genome.body as bm
+    j, g = bm.cripple_schedule(5, 1, 1000)
+    assert len(j) == 4 and set(g.tolist()) <= {0.0, 0.3, 1.0} and j.min() >= 0 and j.max() < 6
+    j2, g2 = bm.cripple_schedule(5, 1, 1000)
+    assert np.array_equal(j, j2) and np.array_equal(g, g2)
+    assert len(bm.cripple_schedule(5, 0, 500)[0]) == 2
+    js = np.concatenate([bm.cripple_schedule(s, 1, 1000)[0] for s in range(300)])
+    gs = np.concatenate([bm.cripple_schedule(s, 1, 1000)[1] for s in range(300)])
+    assert np.all(np.bincount(js, minlength=6) > 150) and all(abs((gs == v).mean() - 1 / 3) < 0.05 for v in bm.CRIP_G)
+    g0 = bm.nominal_params(bm.model())
+    b = bm.Body()
+    for D in (0.0, 0.3):
+        b.set_params(7, D, copy_=True)
+        assert b.m is b.mr and b.m is not b.m0
+        ep = b.m.actuator_gear[:, 0].copy()
+        b.set_cripple(2, 0.3)
+        assert np.isclose(b.m.actuator_gear[2, 0], 0.3 * ep[2]) and np.array_equal(np.delete(b.m.actuator_gear[:, 0], 2), np.delete(ep, 2))
+        b.set_cripple(4, 0.0)
+        b.reset(np.random.default_rng(0))
+        b.d.ctrl[:] = 1.0
+        mujoco.mj_step(b.m, b.d, 1)
+        dof = b.m.jnt_dofadr[b.m.actuator_trnid[:, 0]]
+        assert b.d.qfrc_actuator[dof[4]] == 0.0 and abs(b.d.qfrc_actuator[dof[2]]) > 0
+    for f in bm.DR_FIELDS:
+        assert np.array_equal(getattr(b.m0, f), g0[f]) and np.array_equal(getattr(bm.model(), f), g0[f])
+    b.set_params(7, 0.0)
+    assert b.m is b.m0
+
+
+def test_cripple_episode_shared_counted_and_clean_identical():
+    cfg0 = GameConfig(**{**_B7, "T_s": 300})
+    th = _biased_theta(cfg0, 1)
+    rc = run_episode(th, cfg0, 5)
+    c = GameConfig(**{**_B7, "T_s": 300, "cripple": 1})
+    r1, r2 = run_episode(th, c, 5), run_episode(th, c, 5)
+    assert r1["score"] == r2["score"] and r1["rule_fl"] > 0 and r1["ret"] != rc["ret"]
+    rd = run_episode(th, GameConfig(**{**_B7, "T_s": 300, "cripple": 1, "dr": 0.3}), 5)
+    assert rd["ret"] != r1["ret"]
+    assert run_episode(th, cfg0, 5)["score"] == rc["score"]                  # back to the standard model afterwards

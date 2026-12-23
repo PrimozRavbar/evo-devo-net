@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from .body import CMD_OBS, Body, cmd_targets, push_schedule
+from .body import CMD_OBS, CRIP_OPS, CRIP_SEG, Body, cmd_targets, cripple_schedule, push_schedule
 from .net import (BUNDLE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, OBS_DIM, OBS_MORPH, SLEEP, Net, apply_ops,
                   birth1e_trigger, build_obs, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
@@ -72,6 +72,9 @@ class GameConfig:
     cmd: int = 0                   # 1: commanded velocity (body.cmd_targets: 250-step segments, v* ~ U[-1.5, 3], growth stream
                                    #    [ep_seed, 9, 0], scoring [ep_seed, 9, 1]); 18th sensor HN (row 0, column cx + 9) reads v*/3;
                                    #    r = 1.5 - |v_x - v*| - 0.1 |u|^2. 2: CONTROL only, same task, command-blind (17 sensors)
+    cripple: int = 0               # 1: per 250-step segment one random actuator's gear x g ~ U{0, 0.3, 1} (body.cripple_schedule,
+                                   #    growth [ep_seed, 10, 0], scoring [ep_seed, 10, 1], pair-shared) on the per-Body model copy
+                                   #    (on top of dr); never observed; reward unchanged; schedule + gear writes in rule_fl
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
 
     def wc(self) -> int:
@@ -239,7 +242,13 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     obs_buf = np.zeros((net.C, spec.obs_dim))
     # ---- growth
     sim_w0 = body.sim_wall
-    rule_fl = body.set_params(ep_seed, cfg.dr)                             # dr = 0: the standard model (asserted nominal)
+    rule_fl = (body.set_params(ep_seed, cfg.dr, copy_=True) if cfg.cripple else
+               body.set_params(ep_seed, cfg.dr))                           # dr = 0: the standard model (asserted nominal)
+    assert cfg.cripple in (0, 1)
+    if cfg.cripple:                                                        # damage schedule: game side, ops in rule_fl
+        cj_g, cg_g = cripple_schedule(ep_seed, 0, cfg.T_g)
+        cj_s, cg_s = cripple_schedule(ep_seed, 1, cfg.T_s)
+        rule_fl += CRIP_OPS * (len(cj_g) + len(cj_s)) + cfg.T_g + cfg.T_s   # draws/writes per segment + 1 check per step
     assert cfg.cmd in (0, 1, 2)
     if cfg.cmd:                                                            # command schedule: game side, ops logged in rule_fl
         v_g, v_s = cmd_targets(ep_seed, 0, cfg.T_g), cmd_targets(ep_seed, 1, cfg.T_s)
@@ -248,6 +257,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     r_ema, grow_ret = 0.0, 0.0
     t0 = time.time()
     for t in range(cfg.T_g):
+        if cfg.cripple and t % CRIP_SEG == 0:
+            body.set_cripple(int(cj_g[t // CRIP_SEG]), float(cg_g[t // CRIP_SEG]))
         fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_g[t] / CMD_OBS), t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(t)
@@ -370,6 +381,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     net.x[:] = 0.0
     ret = 0.0
     for t in range(cfg.T_s):
+        if cfg.cripple and t % CRIP_SEG == 0:
+            body.set_cripple(int(cj_s[t // CRIP_SEG]), float(cg_s[t // CRIP_SEG]))
         fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_s[t] / CMD_OBS), cfg.T_g + t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(cfg.T_g + t)
