@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 from .body import CMD_OBS, CRIP_OPS, CRIP_SEG, Body, cmd_targets, cripple_schedule, push_schedule
+from .net import (HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMAX, RF_WIRE, lat_obs, rf_wire_apply)
 from .net import (BUNDLE, ELIG_OBS, ELIG_RATE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, N_SLOTS, OBS_DIM,
                   OBS_MORPH, SLEEP, Net, apply_ops, birth1e_trigger, build_obs, elig_obs, elig_update, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
@@ -93,6 +94,14 @@ class GameConfig:
                                    #    future decision keeps, for the 3 input slots it will observe then, e1 = ema(pre*post) and
                                    #    e2 = ema(pre*post*(dopamine - da_bar)) (rate ELIG_RATE; da_bar one global EMA, same rate);
                                    #    reset when the slot's axon changes; the 6 values are appended to the policy obs (P grows)
+    rf_wire: int = 0               # 1 (minatar, morph, wire_recv, sched birth2/birth1/birth1e, no sleep): extra op RF_WIRE (last op
+                                   #    logit); r = RF_RADII[slot head] <= RF_RMAX; genome head (RF_HEAD_P params) queried once per
+                                   #    candidate source (sensor or HN) in the disc: weight and keep gate (> RF_GATE_TH); fan-in/out
+                                   #    caps apply; one rf-wire per HN life; all head MACs in learn_fl (net.rf_wire_apply)
+    hn_id: int = 0                 # D > 0 (= HNID_DIM, sched birth2/birth1/birth1e): identity obs 2 u - 1, u = hash(ep_seed, HNID_T,
+                                   #    birth index) (seed HNs 0.. in cell order, then newborns in birth order); never from the parent
+    lat_sig: int = 0               # 1 (sched birth2/birth1/birth1e): obs += per op logit the fraction of neighbour cells within R whose
+                                   #    live HN's last decision was that op within the last LAT_T steps (built for deciders only)
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -106,6 +115,11 @@ class GameConfig:
             lay = _px_layout(self.px_stride, self.game, self.n_hidden0, self.motor_tile)
             return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, norm=self.norm,
                        n_obs=lay[2].size, px_layout=lay, motor_tile=self.motor_tile)
+        if self.env == "humanoid":                                         # humanoid.py: 348 sensors, 17 motors, plain layout
+            from .humanoid import place_io
+            assert not (self.pools or self.motor_units or self.rf_sensors or self.pop or self.binary or self.cmd)
+            return place_io(Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, norm=self.norm,
+                                motor_mean=self.motor_mean, FI_motor=self.FI_motor, unit_noise=self.unit_noise))
         assert self.env == "cheetah"
         assert not (self.act_softmax or self.motor_tile or self.ticks != 1 or self.sensor_code != "pm1"), \
             "act_softmax / motor_tile / ticks / sensor_code: minatar only"
@@ -114,15 +128,21 @@ class GameConfig:
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
                    self.pop, self.pop_noise, self.binary, self.periph_noise, n_obs=18 if self.cmd == 1 else 17)
 
+    def n_op_logits(self) -> int:
+        return (N_OPS_ALL if self.morph else N_OPS) + (1 if self.sleep else 0) + (1 if self.rf_wire else 0)
+
     def spec(self) -> PolicySpec:
         s = 1 if self.sleep else 0                                         # SLEEP is the last op logit
+        assert not (self.sleep and self.rf_wire), "rf_wire: no sleep"
         c = self.wc()
         e = ELIG_OBS if self.elig_obs else 0                               # trace obs appended last
+        assert self.hn_id in (0, HNID_DIM), f"hn_id: 0 or {HNID_DIM}"
+        e += self.hn_id + (self.n_op_logits() if self.lat_sig else 0)      # then id, then lateral op histogram
+        no = self.n_op_logits()
+        rf = 1 if self.rf_wire else 0
         if self.morph:
-            return PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, N_OPS_ALL + s, M_DIM + KEY_DIM, n_count=c)
-        if s:
-            return PolicySpec(self.hidden, self.R, OBS_DIM + e, N_OPS + 1, n_count=c)
-        return PolicySpec(self.hidden, self.R, OBS_DIM + e, n_count=c)
+            return PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf)
+        return PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf)
 
     def dict(self):
         return asdict(self)
@@ -156,6 +176,17 @@ def _body():
     if _BODY is None:
         _BODY = Body()
     return _BODY
+
+
+_HBODY = None
+
+
+def _hbody():
+    global _HBODY
+    if _HBODY is None:
+        from .humanoid import HumanoidBody
+        _HBODY = HumanoidBody()
+    return _HBODY
 
 
 def _ent(cnt) -> float:
@@ -253,7 +284,12 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         mg = _game(cfg.game)
         body = None
     else:
-        body = _body()
+        body = _body() if cfg.env == "cheetah" else _hbody()
+    hm = cfg.env == "humanoid"                                             # terminating task: growth auto-resets, scoring stops
+    if hm:
+        from .humanoid import N_ACT as H_ACT
+        assert not (cfg.pools or cfg.motor_units or cfg.rf_sensors or cfg.pop or cfg.binary or cfg.periph_noise
+                    or cfg.dr or cfg.push or cfg.cmd or cfg.cripple or cfg.syn_fail or cfg.hn_fail), "humanoid: plain rules only"
     assert cfg.ticks >= 1 and (mx or not (cfg.act_softmax or cfg.motor_tile or cfg.ticks != 1))
     extra_fl = 0                                                           # forward ops of ticks 2..K (fwd1 = fwd_fl - extra_fl)
     sp = bool(cfg.sensor_passive)
@@ -261,10 +297,11 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if net is None:
         net = cfg.net()
     phase = np.arange(net.C) % cfg.K
-    n_ops_log = N_OPS_TOT if cfg.sleep else N_OPS_ALL
+    n_ops_log = N_OPS_RF if cfg.rf_wire else (N_OPS_TOT if cfg.sleep else N_OPS_ALL)
     ops = np.zeros(n_ops_log, np.int64)                                    # sampled ops
     done = np.zeros(n_ops_log, np.int64)                                   # ops that changed the net
     fwd_fl = learn_fl = noise_fl = ro_fl = 0
+    obs_fl = pol_fl = 0                                                    # learn_fl split (log only): observation, policy calls
     no_ev = np.zeros(0, np.int64)
     ev_n = np.zeros(1, np.int64)
     if cfg.sleep:                                                          # bucket queue keyed by decision step
@@ -321,6 +358,28 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             learn_fl += alive0.size
         da_bar = 0.0
         e_off = OBS_DIM + (OBS_MORPH if cfg.morph else 0)
+    rf = bool(cfg.rf_wire)
+    assert cfg.rf_wire in (0, 1) and cfg.lat_sig in (0, 1)
+    assert not (rf or cfg.hn_id or cfg.lat_sig) or b2, "rf_wire / hn_id / lat_sig: sched birth2/birth1/birth1e"
+    assert not rf or (mx and cfg.morph and cfg.wire_recv and not cfg.sleep and not xs), "rf_wire: minatar, morph, wire_recv, no sleep/dopa_sched"
+    assert max(RF_RADII) <= RF_RMAX and len(RF_RADII) == 3
+    rf_stat = np.zeros(3, np.int64)                                        # rf-wires done, head queries, axons made
+    if rf:
+        rf_t = np.full(net.C, -1, np.int64)                                # step of the HN's rf-wire (used iff rf_t >= born)
+        hA1, ha1, hA2, ha2 = spec.head(theta)
+        radii = np.array(RF_RADII, np.int64)
+    off = OBS_DIM + (OBS_MORPH if cfg.morph else 0) + (ELIG_OBS if cfg.elig_obs else 0)
+    id_off, lat_off = off, off + cfg.hn_id
+    n_lo = cfg.n_op_logits()
+    if cfg.hn_id:                                                          # birth index: seed HNs 0.. in cell order (one-off)
+        bidx = np.full(net.C, -1, np.int64)
+        a0 = np.flatnonzero(net.role >= 0)
+        bidx[a0] = np.arange(a0.size)
+        n_born = a0.size
+        learn_fl += 2 * a0.size
+    if cfg.lat_sig:
+        last_op = np.zeros(net.C, np.int64)
+        last_t = np.full(net.C, -1, np.int64)
     grow_q = np.zeros(4)                                                   # growth return per quarter (log only)
     net.noise_seed = ep_seed
     net.noise_acc = 0
@@ -382,6 +441,12 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 n_reset += 1
         else:
             r = body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_g[t])
+            if hm:
+                fwd_fl += H_ACT                                            # action = ACT_HI * x(motor)
+                gd = body.terminated
+                if gd:                                                     # growth: auto-reset on fall (stream [ep_seed, 0, k])
+                    n_reset += 1
+                    body.reset(np.random.default_rng([ep_seed, 0, n_reset]))
         grow_ret += r
         grow_q[min(4 * t // max(cfg.T_g, 1), 3)] += r
         dopamine = r - r_ema
@@ -393,7 +458,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             learn_fl += 4 + elig_update(t, net.x, net.role, net.quiet, net.in_src, net.in_cnt, net.born, nd, cfg.K,
                                         0 if b2 else 1, cfg.T_g, da_c, ELIG_RATE, tr_src, tr_born, e1, e2)
         if t % cfg.ema_stride == 0:
-            learn_fl += ema_update(net.x, net.ema_m, net.ema_v, net.role, cfg.ema_rate)
+            f_e = ema_update(net.x, net.ema_m, net.ema_v, net.role, cfg.ema_rate)
+            learn_fl += f_e
+            obs_fl += f_e                                                  # activity stats: observation side
         dec = no_ev
         if b2:                                                             # pop this step's bucket; stale entries (died/reborn) dropped
             if buckets[t]:
@@ -435,12 +502,21 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 continue
             base = (t // cfg.K) * 3
             obs = obs_buf[: dec.size]
+            l_o0 = learn_fl                                                # cost split: observation build
             learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, cfg.T_g, base, dopamine,
                                   cfg.morph, net.m, net.chem, net.cx, net.pos_scale, cfg.w_max, cfg.wire_recv)
             if el:
                 learn_fl += elig_obs(dec, obs, e_off, net.in_src, net.in_cnt, net.born, base, tr_src, tr_born, e1, e2)
+            if cfg.hn_id:                                                  # identity: hashed from (ep seed, birth index) only
+                obs[:, id_off:id_off + cfg.hn_id] = 2.0 * hash_uniform(ep_seed, HNID_T, bidx[dec], cfg.hn_id) - 1.0
+                learn_fl += dec.size * (12 * cfg.hn_id + 4)
+            if cfg.lat_sig:
+                learn_fl += lat_obs(dec, obs, lat_off, n_lo, t, net.role, last_op, last_t, cfg.H, cfg.W, cfg.R)
+            if trace is not None and (cfg.hn_id or cfg.lat_sig):
+                trace.setdefault("obs", []).append((t, dec.copy(), obs.copy()))
+            obs_fl += learn_fl - l_o0
             u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
             acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
             if spec.n_count:                                                   # policy's WIRE count head -> 0..bundle
@@ -455,9 +531,14 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 op, slot, dy, dx, amt = acted
                 m_out, key = np.zeros((dec.size, M_DIM)), np.zeros((dec.size, KEY_DIM))
             learn_fl += dec.size * spec.flops
+            pol_fl += dec.size * (spec.flops + (4 if spec.n_count else 0))  # cost split: policy calls (incl. count head)
             n_dec += dec.size
+            op_raw = op.copy() if cfg.lat_sig else None                    # op logit index (lateral signal)
             if cfg.sleep:
                 op[op == spec.n_ops - 1] = SLEEP
+            if rf:
+                op[op == spec.n_ops - 1] = RF_WIRE
+                born0 = net.born[dec].copy()
             ops += np.bincount(op, minlength=n_ops_log)
             if xc:
                 xops += np.bincount(op, minlength=n_ops_log)
@@ -480,11 +561,26 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
                       no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv)
+            if rf:                                                         # receptive-field WIRE (after the other ops, id order)
+                learn_fl += 2 * dec.size + rf_wire_apply(dec, born0, op, slot, t, hA1, ha1, hA2, ha2, radii, net.role, net.born, net.m,
+                                                         net.sens_ch, net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
+                                                         cfg.H, cfg.W, cfg.FI, net.FI_m, cfg.fo(), cfg.w_max, rf_t, done, rf_stat)
+            if cfg.lat_sig:                                                # visible to neighbours for LAT_T steps
+                last_op[dec] = op_raw
+                last_t[dec] = t
+                learn_fl += 2 * dec.size
             if b2:
                 f3, nb = (birth1e_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first, und) if b1e else
                           birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first))
                 learn_fl += f3
                 n_ever += nb.size
+                if cfg.hn_id:                                              # newborns: next birth indices (never the parent's)
+                    bidx[nb] = n_born + np.arange(nb.size)
+                    n_born += nb.size
+                    learn_fl += 2 * nb.size
+                if cfg.lat_sig:
+                    last_t[nb] = -1
+                    learn_fl += nb.size
                 if el:                                                     # next decision: t + t2 after the first, else none; newborns t + 1
                     nxt = t + cfg.t2
                     nd[dec] = np.where((first[dec] == t) & (not b1) & (nxt < cfg.T_g), nxt, -1)
@@ -548,6 +644,11 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         ret += body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_s[t])
         if f_push is not None:
             body.set_push(None)
+        if hm:
+            fwd_fl += H_ACT
+            if body.terminated:                                            # scoring: stop at the fall
+                n_s = t + 1
+                break
     if mx:                                                                 # frozen scoring to game over or the T_s cap
         for t in range(cfg.T_s):
             obs_s = mg.sensors(cfg.sensor_code)
@@ -577,11 +678,14 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         assert np.array_equal(a, b), "net changed during scoring"
     if trace is not None:
         trace["net"] = net
+        if cfg.hn_id:
+            trace["bidx"] = bidx
     return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret,
                 ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, fanout=fanout, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, rule_fl=rule_fl, n_ax_fail=n_ax_fail, n_push=len(pushes), sim_wall=(body.sim_wall - sim_w0) if not mx else 0.0, grow_ret=grow_ret, N=n_end, axons=ax_end,
                 ops=ops, done=done, steps=cfg.T_g + n_s, grow_q=grow_q, len_s=n_s, n_reset=n_reset,
                 fwd1_fl=fwd_fl - extra_fl, act_H=ent_sum / max(n_s, 1) if mx else 0.0,
                 act_Hemp=_ent(act_cnt) if mx else 0.0, n_policy=int(((net.role == 1) | (net.role == 2)).sum()),
-                n_hidden=int((net.role == 2).sum()), n_wired_s=int((net.out_cnt[net.sensors] > 0).sum()), fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
+                n_hidden=int((net.role == 2).sum()), n_wired_s=int((net.out_cnt[net.sensors] > 0).sum()), fwd_fl=fwd_fl, learn_fl=learn_fl, obs_fl=obs_fl, pol_fl=pol_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1,
-                n_xcall=n_xcall, n_xev=n_xev, xops=xops)
+                n_xcall=n_xcall, n_xev=n_xev, xops=xops,
+                n_rf=int(rf_stat[0]), rf_q=int(rf_stat[1]), rf_ax=int(rf_stat[2]))

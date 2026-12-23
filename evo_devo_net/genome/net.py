@@ -29,6 +29,21 @@ OP_NAMES = OP_NAMES + ["SECRETE", "SET_STATE"]
 SLEEP = 10                                                                 # sleep op (scheduler only, never writes the net)
 N_OPS_TOT = 11
 OP_NAMES = OP_NAMES + ["SLEEP"]
+RF_WIRE = 11                                                               # --rf-wire: receptive-field WIRE (last op logit)
+N_OPS_RF = 12
+OP_NAMES = OP_NAMES + ["RF_WIRE"]
+RF_RADII = (3, 5, 8)                                                       # --rf-wire: r = RF_RADII[slot head] (policy picks r)
+RF_RMAX = 8                                                                # fixed cap R_max (assert max(RF_RADII) <= RF_RMAX)
+RF_NCLS = 7                                                                # source class one-hot: sensor channel 0..5, 6 = HN (hidden/motor)
+RF_IN = 2 + RF_NCLS + 4                                                    # head input: dy, dx (/ R_max), class one-hot 7, receiver m (4)
+RF_H = 4                                                                   # head hidden width (tanh); outputs (weight, gate)
+RF_GATE_TH = 0.0                                                           # keep the source iff gate output > 0 (fixed threshold)
+RF_HEAD_P = RF_IN * RF_H + RF_H + RF_H * 2 + 2                             # 66 params appended to theta
+RF_MACS = RF_IN * RF_H + RF_H * 2                                          # 60 multiply-adds per candidate
+RF_CAND_FL = 2 * RF_MACS + RF_H + 2 + 1 + RF_IN                            # per candidate: MACs x2, tanh hidden, tanh(w), compare, input build
+HNID_DIM = 8                                                               # --hn-id: identity vector size (obs)
+HNID_T = 5 * 10 ** 7                                                       # --hn-id hash key offset (never a decision/noise draw key)
+LAT_T = 10                                                                 # --lat-sig: a neighbour's last op is visible for 10 steps
 EV_CENTRE, EV_OWN_AXON, EV_BIRTH = 0, 1, 2                                 # event kinds recorded for the sleep scheduler
 OBS_MORPH = 12                                                             # morph obs: pos 2, chem 2, grad 4, m 4
 M_DIM, KEY_DIM = 4, 6                                                      # type state m; WIRE key (m 4 + chem 2)
@@ -712,8 +727,12 @@ class Net:
         self.n_obs = n_obs
         self.mt = int(motor_tile)                                          # minatar motor tile (minatar_game.motor_rows / motor_group)
         assert not self.mt or self.px, "motor_tile needs the minatar pixel sheet"
+        self.sens_ch = np.full(C, -1, np.int64)                            # --rf-wire: channel of each sensor cell (minatar)
         if self.px:
             self.sensors, self.motors = ps.copy(), pm.copy()
+            n_ch = n_obs // 100                                            # sensor k = (r * 10 + c) * n_ch + ch
+            assert n_ch * 100 == n_obs and n_ch <= RF_NCLS - 1
+            self.sens_ch[ps] = np.arange(n_obs) % n_ch
         elif self.pools:
             # body map: sensor row 0, columns [s0, s0 + 17 bs) in 17 blocks; motor row H-1, [m0, m0 + 6 bm) in 6 blocks
             bs, bm = sensor_span // 17, motor_span // 6
@@ -1029,3 +1048,129 @@ def birth1e_trigger(cells, t, H, W, R, role, und, first, out):
             und[c] = True
         fl += 3
     return n, fl
+
+
+# ---------------------------------------------------------------------------------------- rf-wire / lat-sig
+@njit
+def rf_wire_apply(dec, born0, op, slot, t, A1, a1, A2, a2, radii, role, born, m, sens_ch, in_src, in_w, in_cnt,
+                  out_dst, out_cnt, H, W, FI, FI_m, FO, wm, rf_t, done, stat):
+    """--rf-wire: for each decider n with op RF_WIRE (in id order, after apply_ops): if it is a live hidden/motor HN
+    that has not rf-wired in this life (rf_t[i] < born[i]) and is the same HN that decided (born[i] == born0[n],
+    born0 = born before apply_ops: a cell freed and refilled this step is skipped), query the genome's head once
+    per candidate source j within the Euclidean disc of radius r = radii[slot[n]] (<= RF_RMAX): j live (sensor or HN),
+    j != i, out_cnt[j] < FO, not already an input of i. Head input: (dy, dx) / RF_RMAX, class one-hot (sensor channel
+    or 6 = HN), m[i] (4); h = tanh(x A1 + a1), o = h A2 + a2. Weight = wm * tanh(o0) (no default weight); keep iff
+    o1 > RF_GATE_TH. Kept sources are added in descending gate order until i's fan-in cap. One rf-wire per HN life:
+    rf_t[i] = t even if nothing was kept. stat[0] += rf-wires done, stat[1] += candidates queried, stat[2] += axons made.
+    Returns the op count (scan, every head MAC x2, selection, writes)."""
+    fl = 0
+    nmax = (2 * RF_RMAX + 1) ** 2
+    cand = np.empty(nmax, np.int64)
+    wgt = np.empty(nmax)
+    gate = np.empty(nmax)
+    xin = np.empty(RF_IN)
+    h = np.empty(RF_H)
+    for n in range(dec.shape[0]):
+        if op[n] != RF_WIRE:
+            continue
+        i = dec[n]
+        fl += 4
+        if (role[i] != MOTOR and role[i] != HIDDEN) or born[i] != born0[n] or rf_t[i] >= born[i]:
+            continue
+        rf_t[i] = t
+        stat[0] += 1
+        r = radii[slot[n]]
+        cap_i = FI_m if role[i] == MOTOR else FI
+        y0, x0 = i // W, i % W
+        nk = 0
+        for ey in range(-r, r + 1):
+            for ex in range(-r, r + 1):
+                fl += 4
+                if ey * ey + ex * ex > r * r or (ey == 0 and ex == 0):
+                    continue
+                yy, x2 = y0 + ey, x0 + ex
+                if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                j = yy * W + x2
+                if role[j] < 0 or out_cnt[j] >= FO:
+                    continue
+                fl += in_cnt[i]
+                if _find_in(in_src, in_cnt, i, j) >= 0:
+                    continue
+                for k in range(RF_IN):
+                    xin[k] = 0.0
+                xin[0] = ey / RF_RMAX
+                xin[1] = ex / RF_RMAX
+                c = sens_ch[j] if role[j] == SENSOR else RF_NCLS - 1
+                xin[2 + c] = 1.0
+                for k in range(4):
+                    xin[2 + RF_NCLS + k] = m[i, k]
+                for q in range(RF_H):
+                    s = a1[q]
+                    for k in range(RF_IN):
+                        s += xin[k] * A1[k, q]
+                    h[q] = np.tanh(s)
+                o0, o1 = a2[0], a2[1]
+                for q in range(RF_H):
+                    o0 += h[q] * A2[q, 0]
+                    o1 += h[q] * A2[q, 1]
+                fl += RF_CAND_FL
+                stat[1] += 1
+                if o1 > RF_GATE_TH:
+                    cand[nk] = j
+                    wgt[nk] = wm * np.tanh(o0)
+                    gate[nk] = o1
+                    nk += 1
+        while nk > 0 and in_cnt[i] < cap_i:                                # highest gate first (ties: scan order)
+            b = 0
+            for q in range(1, nk):
+                if gate[q] > gate[b]:
+                    b = q
+            fl += nk
+            j = cand[b]
+            in_src[i, in_cnt[i]] = j
+            in_w[i, in_cnt[i]] = wgt[b]
+            in_cnt[i] += 1
+            out_dst[j, out_cnt[j]] = i
+            out_cnt[j] += 1
+            stat[2] += 1
+            fl += 6
+            for q in range(b, nk - 1):
+                cand[q] = cand[q + 1]
+                wgt[q] = wgt[q + 1]
+                gate[q] = gate[q + 1]
+            fl += nk - 1 - b
+            nk -= 1
+        done[RF_WIRE] += 1
+        fl += 8
+    return fl
+
+
+@njit
+def lat_obs(dec, obs, off, n_lo, t, role, last_op, last_t, H, W, R):
+    """--lat-sig: obs[n, off + o] = fraction of the in-grid neighbour cells within R (Chebyshev, excluding self) holding a
+    live HN whose last decision (op logit o) was at a step in [t - LAT_T, t). Built only for deciders. Returns ops."""
+    fl = 0
+    for n in range(dec.shape[0]):
+        i = dec[n]
+        y, xx = i // W, i % W
+        for o in range(n_lo):
+            obs[n, off + o] = 0.0
+        ncell = 0
+        for dy in range(-R, R + 1):
+            for dx in range(-R, R + 1):
+                if dy == 0 and dx == 0:
+                    continue
+                yy, x2 = y + dy, xx + dx
+                fl += 4
+                if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                ncell += 1
+                j = yy * W + x2
+                if role[j] >= 0 and last_t[j] >= 0 and t - last_t[j] <= LAT_T and last_t[j] < t:
+                    obs[n, off + last_op[j]] += 1.0
+                    fl += 2
+        for o in range(n_lo):
+            obs[n, off + o] /= max(ncell, 1)
+        fl += n_lo + 2
+    return fl

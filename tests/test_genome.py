@@ -1547,3 +1547,192 @@ def test_elig_obs_zero_weights_same_development_counted():
             assert r1["steps"] == c1.T_g + r1["len_s"] and r1["grow_q"].sum() == r1["grow_ret"]
     with pytest.raises(AssertionError):
         run_episode(3 * s1.init(0), GameConfig(**{**kw, "wire_recv": 0}, elig_obs=1), 0)
+
+
+# ---------------------------------------------------------------- G1 rf-wire, G3 hn-id + lat-sig
+_RF = dict(env="minatar", H=40, W=60, T_g=150, T_s=150, det=2, run_seed=0, morph=1, hidden=11, multi_divide=1, norm=1,
+           bundle=24, sched="birth2", t2=50, c_axon=1e-4, wire_recv=1, sensor_passive=1, motor_tile=8)
+
+
+def _rf_net():
+    return GameConfig(**_RF).net()
+
+
+def _rf_call(net, i, slot, head, t=5, born0=None, rf_t=None, wm=3.0):
+    from evo_devo_net.genome.net import N_OPS_RF, RF_RADII, RF_WIRE, rf_wire_apply
+    done, stat = np.zeros(N_OPS_RF, np.int64), np.zeros(3, np.int64)
+    rf_t = np.full(net.C, -1, np.int64) if rf_t is None else rf_t
+    b0 = np.array([net.born[i] if born0 is None else born0], np.int64)
+    fl = rf_wire_apply(np.array([i], np.int64), b0, np.array([RF_WIRE]), np.array([slot]), t, *head, np.array(RF_RADII, np.int64),
+                       net.role, net.born, net.m, net.sens_ch, net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
+                       net.H, net.W, net.FI, net.FI_m, net.FO, wm, rf_t, done, stat)
+    return fl, stat, done, rf_t
+
+
+def _head(o0, o1, rng=None):
+    from evo_devo_net.genome.net import RF_H, RF_IN
+    if rng is None:
+        return [np.zeros((RF_IN, RF_H)), np.zeros(RF_H), np.zeros((RF_H, 2)), np.array([o0, o1], float)]
+    return [rng.standard_normal((RF_IN, RF_H)), rng.standard_normal(RF_H), rng.standard_normal((RF_H, 2)), np.array([o0, o1], float)]
+
+
+def _disc(net, i, r):
+    from evo_devo_net.genome.net import RF_RMAX
+    y0, x0 = divmod(i, net.W)
+    out = []
+    for ey in range(-r, r + 1):
+        for ex in range(-r, r + 1):
+            yy, xx = y0 + ey, x0 + ex
+            if ey * ey + ex * ex <= r * r and (ey, ex) != (0, 0) and 0 <= yy < net.H and 0 <= xx < net.W and net.role[yy * net.W + xx] >= 0:
+                out.append((yy * net.W + xx, ey / RF_RMAX, ex / RF_RMAX))
+    return out
+
+
+def test_rf_spec_params_and_head_slice():
+    from evo_devo_net.genome.net import RF_HEAD_P, RF_MACS
+    c0, c1 = GameConfig(**_RF), GameConfig(**_RF, rf_wire=1)
+    s0, s1 = c0.spec(), c1.spec()
+    assert s1.n_ops == s0.n_ops + 1 and s1.P == s0.P + RF_HEAD_P + (c0.hidden + 1) and RF_HEAD_P == 66 and RF_MACS == 60
+    th = s1.init(3)
+    h = s1.head(th)
+    assert sum(a.size for a in h) == RF_HEAD_P and np.array_equal(np.concatenate([a.ravel() for a in h]), th[-RF_HEAD_P:])
+    with pytest.raises(AssertionError):
+        GameConfig(**{**_RF, "sched": "k"}, rf_wire=1).spec() and run_episode(th, GameConfig(**{**_RF, "sched": "k"}, rf_wire=1), 1)
+
+
+def test_rf_wire_gate_weight_radius_caps_once_and_cost():
+    from evo_devo_net.genome.net import RF_CAND_FL, RF_NCLS, RF_RADII, RF_RMAX
+    net = _rf_net()
+    i = int(np.flatnonzero(net.role == HIDDEN)[3])
+    # gate closed: nothing kept, but the HN's one rf-wire of this life is used; cost = scan + every head query
+    fl, st, done, rf_t = _rf_call(net, i, 2, _head(0.5, -1.0))
+    q = len([c for c in _disc(net, i, RF_RADII[2]) if c[0] != i])
+    r = RF_RADII[2]
+    assert net.in_cnt[i] == 0 and st[0] == 1 and st[1] == q > 0 and done.sum() == 1
+    assert fl == 4 + 4 * (2 * r + 1) ** 2 + q * RF_CAND_FL + 8
+    fl2, st2, _, _ = _rf_call(net, i, 2, _head(0.5, 1.0), rf_t=rf_t)       # one per life: second call is a no-op
+    assert st2.sum() == 0 and net.in_cnt[i] == 0 and fl2 == 4
+    # gate open: weight = w_max tanh(o0), all within radius, stops at fan-in cap; sources' fan-out cap respected
+    net = _rf_net()
+    fl, st, _, _ = _rf_call(net, i, 2, _head(0.5, 1.0))
+    k = net.in_cnt[i]
+    assert k == min(q, net.FI) and st[2] == k and np.allclose(net.in_w[i, :k], 3.0 * np.tanh(0.5))
+    y0, x0 = divmod(i, net.W)
+    for j in net.in_src[i, :k]:
+        y, x = divmod(int(j), net.W)
+        assert (y - y0) ** 2 + (x - x0) ** 2 <= r * r <= RF_RMAX ** 2
+    net.check()
+    net = _rf_net()
+    net.FO = 0                                                             # every source at its fan-out cap: nothing queried
+    _, st, _, _ = _rf_call(net, i, 2, _head(0.5, 1.0))
+    assert st[1] == 0 and net.in_cnt[i] == 0
+    # random head: kept set and weights match an independent evaluation; source activity is not an input
+    rng = np.random.default_rng(0)
+    hd = _head(0.1, 0.0, rng)
+    res = []
+    for xval in (0.0, 0.7):
+        net = _rf_net()
+        net.m[i] = [0.3, -0.2, 0.5, 0.1]
+        net.x[:] = xval
+        _rf_call(net, i, 1, hd)
+        res.append((net.in_src[i, :net.in_cnt[i]].copy(), net.in_w[i, :net.in_cnt[i]].copy()))
+    assert np.array_equal(res[0][0], res[1][0]) and np.array_equal(res[0][1], res[1][1])
+    exp = {}
+    for j, dy, dx in _disc(net, i, RF_RADII[1]):
+        v = np.zeros(2 + RF_NCLS + 4)
+        v[0], v[1] = dy, dx
+        v[2 + (net.sens_ch[j] if net.role[j] == SENSOR else RF_NCLS - 1)] = 1
+        v[2 + RF_NCLS:] = net.m[i]
+        o = np.tanh(v @ hd[0] + hd[1]) @ hd[2] + hd[3]
+        if o[1] > 0:
+            exp[j] = (o[1], 3.0 * np.tanh(o[0]))
+    top = sorted(exp, key=lambda j: -exp[j][0])[: net.FI]
+    assert set(res[0][0].tolist()) == set(top) and len(top) > 0
+    for j, w in zip(*res[0]):
+        assert np.isclose(w, exp[int(j)][1])
+    # a cell refilled in the same step (born != born before the step) is skipped
+    net = _rf_net()
+    _, st, _, _ = _rf_call(net, i, 2, _head(0.5, 1.0), born0=-7)
+    assert st.sum() == 0 and net.in_cnt[i] == 0
+
+
+def test_rf_episode_deterministic_frozen_counted():
+    cfg = GameConfig(**_RF, rf_wire=1)
+    spec = cfg.spec()
+    th = 3 * spec.init(4)
+    b2 = spec.unpack(th)[3]
+    b2[spec.n_ops - 1] = 4.0                                               # favour the RF_WIRE logit
+    r1, r2 = run_episode(th, cfg, 9), run_episode(th, cfg, 9)
+    for k in ("score", "ret", "N", "axons", "learn_fl", "fwd_fl", "n_rf", "rf_q", "rf_ax", "n_wired_s"):
+        assert r1[k] == r2[k]
+    from evo_devo_net.genome.net import RF_CAND_FL, RF_WIRE
+    assert r1["n_rf"] > 0 and r1["rf_q"] > 0 and r1["done"][RF_WIRE] == r1["n_rf"] and r1["ops"][RF_WIRE] >= r1["n_rf"]
+    assert r1["learn_fl"] > r1["rf_q"] * RF_CAND_FL
+    assert r1["n_rf"] <= r1["n_ever"]                                      # at most one per HN life
+    r0 = run_episode(th[: GameConfig(**_RF).spec().P], GameConfig(**_RF), 9)
+    assert r0["n_rf"] == 0
+
+
+def test_hn_id_hashed_from_seed_and_birth_index_not_parent():
+    from evo_devo_net.genome.net import HNID_T
+    cfg = GameConfig(**_RF, hn_id=8)
+    spec = cfg.spec()
+    off = spec.obs_dim - 8
+    th = _biased_theta(cfg, 2) * 3
+    eps = np.random.default_rng(1).standard_normal(spec.P) * 0.05
+    trs = []
+    for s in (1, -1):                                                      # antithetic pair: same episode seed
+        tr = {}
+        run_episode(th + s * eps, cfg, 11, trace=tr)
+        trs.append(tr)
+        net, bidx = tr["net"], tr["bidx"]
+        live = np.flatnonzero(net.role >= 0)
+        assert len(set(bidx[live].tolist())) == live.size                   # unique birth indices
+        assert (bidx[live[net.born[live] > 0]] >= 622).all()
+        nb = np.concatenate([b for _, b in tr["born"]]) if tr["born"] else np.zeros(0, int)
+        assert nb.size > 0
+        for t, dec, obs in tr["obs"]:
+            ok = (net.born[dec] < t) | (t == 0)                            # cell not refilled at or after t
+            exp = 2 * hash_uniform(11, HNID_T, bidx[dec[ok]], 8) - 1
+            assert np.allclose(obs[ok, off:off + 8], exp)
+        ids = 2 * hash_uniform(11, HNID_T, bidx[live], 8) - 1
+        assert len({tuple(np.round(v, 12)) for v in ids}) == live.size     # a child's id never equals its parent's
+    o0 = [(t, d, o) for t, d, o in trs[0]["obs"] if t == 0][0]
+    o1 = [(t, d, o) for t, d, o in trs[1]["obs"] if t == 0][0]
+    assert np.array_equal(o0[1], o1[1]) and np.array_equal(o0[2][:, off:], o1[2][:, off:])
+    r1, r2 = run_episode(th, cfg, 11), run_episode(th, cfg, 11)
+    assert r1["learn_fl"] == r2["learn_fl"] and r1["score"] == r2["score"]
+
+
+def test_lat_sig_window_radius_and_cost():
+    from evo_devo_net.genome.net import LAT_T, lat_obs
+    net = _rf_net()
+    W = net.W
+    i = 20 * W + 30
+    net.role[:] = -1
+    net.role[i] = HIDDEN
+    last_op, last_t = np.zeros(net.C, np.int64), np.full(net.C, -1, np.int64)
+    cells = {i - 1: (3, 95), i + 2 * W: (5, 100 - LAT_T), i + 1: (4, 100 - LAT_T - 1), i + 3: (2, 99), i - W: (6, 100), i + W: (1, 98)}
+    for c, (o, tt) in cells.items():
+        net.role[c] = HIDDEN
+        last_op[c], last_t[c] = o, tt
+    net.role[i + W] = -1                                                   # dead neighbour: not visible
+    obs = np.zeros((1, 20))
+    fl = lat_obs(np.array([i], np.int64), obs, 5, 11, 100, net.role, last_op, last_t, net.H, W, 2)
+    v = obs[0, 5:16] * 24
+    exp = np.zeros(11)
+    exp[3] = exp[5] = 1                                                    # in window and radius; i+1 too old, i+3 outside R, i-W same step
+    assert np.allclose(v, exp) and obs[0, :5].sum() == 0 and fl > 0
+
+
+def test_lat_sig_episode_obs_and_determinism():
+    cfg = GameConfig(**_RF, rf_wire=1, hn_id=8, lat_sig=1)
+    spec = cfg.spec()
+    assert spec.obs_dim == GameConfig(**_RF).spec().obs_dim + 8 + cfg.n_op_logits()
+    th = 3 * spec.init(6)
+    tr = {}
+    r1 = run_episode(th, cfg, 13, trace=tr)
+    r2 = run_episode(th, cfg, 13)
+    assert r1["score"] == r2["score"] and r1["learn_fl"] == r2["learn_fl"]
+    lat = np.concatenate([o[:, -cfg.n_op_logits():] for _, _, o in tr["obs"]])
+    assert (lat >= 0).all() and (lat.sum(1) <= 1 + 1e-9).all() and lat.sum() > 0

@@ -23,6 +23,7 @@ from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, fo
 
 _CFG = None
 _FWD1 = [0]                                                                # cumulative 1-tick-equivalent forward ops (--ticks; not resumed)
+_SPLIT = [0, 0, 0, 0, 0]                                                   # humanoid log: cumulative learn split obs/pol/es/other + fwd (ES iterations; not resumed)
 SLEEP_C_DEC = 2e-3
 
 
@@ -117,6 +118,23 @@ def pixel_detail(cfg):
                                 f"rate {ELIG_RATE}; da = dopamine (r - reward ema), da_bar one global ema (rate {ELIG_RATE}); trace reset to 0 when "
                                 "its slot's axon changes (source id or birth step); 6 values appended to the policy obs (0 for an empty or "
                                 "untracked slot); EDIT_W/CUT unchanged (policy decides); all trace ops in learn_fl; growth steps counted")
+    if cfg.rf_wire:
+        d["rf_wire_detail"] = (f"op RF_WIRE (last op logit) by a live hidden/motor HN: r = {netmod.RF_RADII}[slot head], R_max {netmod.RF_RMAX} "
+                               f"(fixed cap); candidates = live sensors and HNs j != i in the Euclidean disc r with fan-out < {cfg.fo()}, "
+                               f"not already inputs; genome head ({netmod.RF_HEAD_P} params in theta: {netmod.RF_IN} -> tanh {netmod.RF_H} -> 2) "
+                               "queried once per candidate on (dy, dx)/R_max, class one-hot (sensor channel 0..5 or 6 = HN), own m (4); "
+                               f"source activity not an input; w = {cfg.w_max} tanh(o0) (no default weight); keep iff o1 > {netmod.RF_GATE_TH} "
+                               f"(fixed threshold); kept added by descending o1 until own fan-in cap {cfg.FI}; one rf-wire per HN life "
+                               f"(fixed rule); applied after the other ops of the step; {netmod.RF_CAND_FL} ops per head query "
+                               f"(2 x {netmod.RF_MACS} MACs + tanh/input) + scan/selection/writes in learn_fl")
+    if cfg.hn_id:
+        d["hn_id_detail"] = (f"{cfg.hn_id}-dim identity obs 2u-1, u = hash_uniform(ep_seed, {netmod.HNID_T}, birth index): seed HNs "
+                             "0.. in cell order, newborns next in birth order; never from the parent; same map for both pair members; "
+                             "computed for deciders at observation time, ops in learn_fl")
+    if cfg.lat_sig:
+        d["lat_sig_detail"] = (f"obs += {cfg.n_op_logits()} values: per op logit, fraction of neighbour cells within R={cfg.R} whose live HN's "
+                               f"last decision took that op at a step in [t-{netmod.LAT_T}, t); reset at birth; built for deciders only, "
+                               "ops in learn_fl")
     if cfg.ticks != 1:
         d["ticks_detail"] = (f"{cfg.ticks} forward hops per env step on the same frame, action after the last; decisions and "
                              "step budget in env steps; ratio_cum vs K-tick forward and ratio_cum_1tick vs the first tick only")
@@ -421,6 +439,14 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
         extra += (f"centre_xcall/HN {cn['xpn']:.2f} centre_xev {cn['xev']:.0f} "
                   f"xcall/HN mean {np.mean([r['n_xcall'] / max(r['N'], 1) for r in pop]):.2f} "
                   f"xcall frac of dec {sum(r['n_xcall'] for r in res) / max(sum(r['n_dec'] for r in res), 1):.3f} xops [{xof}] ")
+    if a.env == "humanoid":                                                # terminating task: scoring length, growth resets
+        extra += (f"centre_ret {cn['ret']:.1f} centre_len {cn['len_s']:.0f} centre_hidN {cn['n_hidden']:.0f} "
+                  f"len mean {np.mean([r['len_s'] for r in pop]):.0f} grow_resets mean {np.mean([r['n_reset'] for r in pop]):.1f} ")
+        o_, p_ = sum(r["obs_fl"] for r in res), sum(r["pol_fl"] for r in res)
+        for k, v in enumerate((o_, p_, es_fl, learn - es_fl - o_ - p_, fwd)):
+            _SPLIT[k] += v
+        extra += ("ratio_cum split pol {:.3f} obs {:.3f} es {:.3f} other {:.3f} ".format(*(v / max(_SPLIT[4], 1) for v in
+                  (_SPLIT[1], _SPLIT[0], _SPLIT[2], _SPLIT[3]))))
     if a.env == "minatar":                                                 # pixel genome: hidden N, wired sensors, fan-in, dec/HN, scoring length
         extra += (f"centre_ret {cn['ret']:.1f} centre_hidN {cn['n_hidden']:.0f} centre_wired_s {cn['n_wired_s']:.0f} "
                   f"centre_fanin {cn['fanin']:.2f} centre_dec/HN {cn['dpn']:.2f} centre_len {cn['len_s']:.0f} "

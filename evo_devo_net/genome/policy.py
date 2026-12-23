@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .net import N_OPS, N_SLOTS, OBS_DIM
+from .net import N_OPS, N_SLOTS, OBS_DIM, RF_H, RF_HEAD_P, RF_IN
 
 AMT_NOISE = 0.3                                                            # fixed exploration noise of the amount
 _M = (1 << 64) - 1
@@ -14,14 +14,18 @@ _M = (1 << 64) - 1
 
 class PolicySpec:
     def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0,
-                 n_count: int = 0):
+                 n_count: int = 0, rf_head: int = 0):
         self.n_count = n_count                                             # 1: extra last output = WIRE count head (tanh, no noise)
         self.obs_dim, self.hidden, self.R = obs_dim, hidden, R
         self.n_ops, self.n_extra = n_ops, n_extra                          # morph: 10 ops, 10 extra outputs (m 4, key 6)
         self.nd = 2 * R + 1
         self.n_out = n_ops + N_SLOTS + 2 * self.nd + 1 + n_extra + n_count
         self.shapes = [(obs_dim, hidden), (hidden,), (hidden, self.n_out), (self.n_out,)]
+        self.rf_head = int(rf_head)                                        # --rf-wire: receptive-field head (RF_HEAD_P params) appended
+        if self.rf_head:
+            self.shapes = self.shapes + [(RF_IN, RF_H), (RF_H,), (RF_H, 2), (2,)]
         self.P = sum(int(np.prod(s)) for s in self.shapes)
+        assert not self.rf_head or self.P == sum(int(np.prod(s)) for s in self.shapes[:4]) + RF_HEAD_P
         self.n_u = n_ops + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
         # flops per decision: 2 per weight, 1 per hidden tanh, 3 per sampled logit (Gumbel), ~6 amount
         self.flops = 2 * (obs_dim * hidden + hidden * self.n_out) + hidden + self.n_out \
@@ -43,10 +47,15 @@ class PolicySpec:
             k += n
         return out
 
+    def head(self, theta):
+        """--rf-wire head (A1, a1, A2, a2): part of the shared genome, perturbed by ES with the rest."""
+        assert self.rf_head
+        return [np.ascontiguousarray(a) for a in self.unpack(theta)[4:]]
+
     def act(self, theta, obs, u, extra: bool = False):
         """obs (n, obs_dim), u (n, n_u) uniforms -> op, slot, dy, dx, amount (+ m_out (n, 4) in [-1, 1],
         key (n, 6) if extra)."""
-        W1, b1, W2, b2 = self.unpack(theta)
+        W1, b1, W2, b2 = self.unpack(theta)[:4]
         z = np.tanh(obs @ W1 + b1) @ W2 + b2
         g = -np.log(-np.log(u[:, :-2]))                                    # Gumbel noise
         a, k = 0, 0
