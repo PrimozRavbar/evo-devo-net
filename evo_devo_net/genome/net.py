@@ -1056,6 +1056,45 @@ def birth1e_trigger(cells, t, H, W, R, role, und, first, out):
     return n, fl
 
 
+CONTACT_REF = 100                                                          # --contact-dec: refractory (steps) per HN, fixed
+CONTACT_NEVER = -(10 ** 9)                                                 # --contact-dec: no triggered call in this HN's life
+
+
+@njit
+def contact_trigger(cells, t, H, W, R, role, quiet, first, t2, b1, ctrig, refr, out):
+    """--contact-dec: for each newborn cell of step t, every live non-quiet hidden/motor HN j within radius R
+    (Chebyshev window, j != cell) is scheduled for one ordinary decision at t + 1 (ctrig[j] = t + 1, out), unless
+    j already decides at t + 1 (first[j] == t + 1, which covers this step's newborns, or birth2's second decision
+    first[j] + t2 == t + 1) or j had a triggered call less than refr steps before t + 1. Sensors are never
+    triggered. Touches only windows around the newborns. Returns (n scheduled into out, ops)."""
+    n = 0
+    fl = 0
+    for e in range(cells.shape[0]):
+        c = cells[e]
+        if role[c] < 0:
+            continue
+        y0, x0 = c // W, c % W
+        for ey in range(-R, R + 1):
+            for ex in range(-R, R + 1):
+                yy, x2 = y0 + ey, x0 + ex
+                fl += 4
+                if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                j = yy * W + x2
+                if (role[j] != MOTOR and role[j] != HIDDEN) or quiet[j]:
+                    continue
+                fl += 4
+                if first[j] == t + 1 or (b1 == 0 and first[j] + t2 == t + 1):
+                    continue
+                if ctrig[j] != CONTACT_NEVER and t + 1 - ctrig[j] < refr:
+                    continue
+                ctrig[j] = t + 1
+                out[n] = j
+                n += 1
+                fl += 2
+    return n, fl
+
+
 # ---------------------------------------------------------------------------------------- rf-wire / lat-sig
 @njit
 def rf_wire_apply(dec, born0, op, slot, t, A1, a1, A2, a2, radii, role, born, m, sens_ch, in_src, in_w, in_cnt,

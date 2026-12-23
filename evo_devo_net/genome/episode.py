@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 from .body import CMD_OBS, CRIP_OPS, CRIP_SEG, Body, cmd_targets, cripple_schedule, push_schedule
+from .net import (CONTACT_NEVER, CONTACT_REF, contact_trigger)
 from .net import (HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMAX, RF_WIRE, lat_obs, rf_wire_apply)
 from .net import (BUNDLE, ELIG_OBS, ELIG_RATE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, N_SLOTS, OBS_DIM,
                   OBS_MORPH, SLEEP, Net, apply_ops, birth1e_trigger, build_obs, elig_obs, elig_update, ema_update, wake_events)
@@ -110,6 +111,12 @@ class GameConfig:
                                    #    birth index) (seed HNs 0.. in cell order, then newborns in birth order); never from the parent
     lat_sig: int = 0               # 1 (sched birth2/birth1/birth1e): obs += per op logit the fraction of neighbour cells within R whose
                                    #    live HN's last decision was that op within the last LAT_T steps (built for deciders only)
+    io_fold: int = 0               # 1 (humanoid): compact I/O fold (humanoid.fold_cells): 348 sensors in a 12 x 29 block, row-major
+                                   #    obs order, the 17 motors + 16 seed hidden HNs in one row through its middle; needs H >= 13
+    contact_dec: int = 0           # 1 (sched birth2/birth1, no elig_obs/dopa_sched/sleep): when an HN is born, every live non-quiet
+                                   #    hidden/motor HN within R of it gets one ordinary policy decision at t + 1 (all ops), unless it
+                                   #    already decides at t + 1; refractory CONTACT_REF steps per HN (from its last triggered call);
+                                   #    sensors never triggered; trigger scan ops in learn_fl, the calls in pol_fl
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -119,6 +126,7 @@ class GameConfig:
 
     def net(self) -> Net:
         if self.env == "minatar":
+            assert not self.io_fold, "io_fold: humanoid only"
             assert self.sensor_code in ("pm1", "01"), self.sensor_code
             lay = _px_layout(self.px_stride, self.game, self.n_hidden0, self.motor_tile)
             return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, norm=self.norm,
@@ -127,8 +135,9 @@ class GameConfig:
             from .humanoid import place_io
             assert not (self.pools or self.motor_units or self.rf_sensors or self.pop or self.binary or self.cmd)
             return place_io(Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, norm=self.norm,
-                                motor_mean=self.motor_mean, FI_motor=self.FI_motor, unit_noise=self.unit_noise))
+                                motor_mean=self.motor_mean, FI_motor=self.FI_motor, unit_noise=self.unit_noise), fold=self.io_fold)
         assert self.env == "cheetah"
+        assert not self.io_fold, "io_fold: humanoid only"
         assert not (self.act_softmax or self.motor_tile or self.ticks != 1 or self.sensor_code != "pm1"), \
             "act_softmax / motor_tile / ticks / sensor_code: minatar only"
         return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
@@ -361,6 +370,11 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         intrk[trk] = True
         learn_fl += trk.size
         obs_fl += trk.size
+    cd = bool(cfg.contact_dec)
+    assert cfg.contact_dec in (0, 1) and (not cd or (b2 and not b1e and not cfg.elig_obs and not cfg.dopa_sched)), \
+        "contact_dec: sched birth2/birth1, no elig_obs/dopa_sched"
+    ctrig = np.full(net.C, CONTACT_NEVER, np.int64)                        # step of each HN's last triggered call
+    n_cdec = 0
     xs = bool(cfg.dopa_sched)
     assert cfg.dopa_sched in (0, 1) and (not xs or (mx and not cfg.sleep and cfg.sched != "birth1e")), \
         "dopa_sched: minatar, sched k/birth2/birth1, no sleep"
@@ -486,7 +500,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             learn_fl += 4 + elig_update(t, net.x, net.role, net.quiet, net.in_src, net.in_cnt, net.born, nd, cfg.K,
                                         0 if b2 else 1, cfg.T_g, da_c, ELIG_RATE, tr_src, tr_born, e1, e2)
         if t % cfg.ema_stride == 0 and lz:                                 # obs_lazy: EMA for pending deciders only
-            keep = (net.role[trk] >= 0) & ~net.quiet[trk] & (first[trk] + lz_off >= t)
+            keep = (net.role[trk] >= 0) & ~net.quiet[trk] & ((first[trk] + lz_off >= t) | (ctrig[trk] >= t))
             intrk[trk[~keep]] = False
             trk = trk[keep]
             dm = net.x[trk] - net.ema_m[trk]
@@ -505,7 +519,11 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 cand = np.unique(np.array(buckets[t], np.int64))
                 buckets[t] = []
                 learn_fl += 4 * cand.size
-                dec = cand[(net.role[cand] >= 0) & ~net.quiet[cand] & ((first[cand] == t) | ((not b1) & (first[cand] + cfg.t2 == t)))]
+                dec = cand[(net.role[cand] >= 0) & ~net.quiet[cand] & ((first[cand] == t) | ((not b1) & (first[cand] + cfg.t2 == t))
+                                                                       | (ctrig[cand] == t))]
+                if cd:
+                    n_cdec += int((ctrig[dec] == t).sum())                 # triggered calls (never also scheduled: see contact_trigger)
+                    learn_fl += dec.size
                 if sp:
                     dec = dec[net.role[dec] != 0]
                 if b1e:
@@ -611,6 +629,22 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 f3, nb = (birth1e_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first, und) if b1e else
                           birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first))
                 learn_fl += f3
+                if cd and nb.size:                                         # contact: live hidden/motor HNs within R of a newborn
+                    ctrig[nb] = CONTACT_NEVER                              # fresh HN in the cell (stale record dropped)
+                    c_out = np.empty(nb.size * (2 * cfg.R + 1) ** 2, np.int64)
+                    n_c, f_c = contact_trigger(nb, t, cfg.H, cfg.W, cfg.R, net.role, net.quiet, first, cfg.t2,
+                                               1 if b1 else 0, ctrig, CONTACT_REF, c_out)
+                    learn_fl += f_c + nb.size + n_c
+                    if t + 1 < cfg.T_g:
+                        buckets[t + 1].extend(int(c) for c in c_out[:n_c])
+                    if lz and n_c:                                         # triggered HNs rejoin the tracked list (EMA resumes)
+                        c_new = c_out[:n_c][~intrk[c_out[:n_c]]]
+                        intrk[c_new] = True
+                        trk = np.concatenate([trk, c_new])
+                        learn_fl += 2 * n_c
+                        obs_fl += 2 * n_c
+                    if trace is not None:
+                        trace.setdefault("ctrig", []).append((t, c_out[:n_c].copy()))
                 if lz and nb.size:                                         # newborns join the tracked list (pending deciders)
                     nb_new = nb[~intrk[nb]]
                     intrk[nb_new] = True
@@ -734,4 +768,4 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 fwd_net_fl=fwd_fl - net.enc_acc - act_fl, enc_fl=net.enc_acc, act_fl=act_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1,
                 n_xcall=n_xcall, n_xev=n_xev, xops=xops,
-                n_rf=int(rf_stat[0]), rf_q=int(rf_stat[1]), rf_ax=int(rf_stat[2]))
+                n_cdec=n_cdec, n_rf=int(rf_stat[0]), rf_q=int(rf_stat[1]), rf_ax=int(rf_stat[2]))

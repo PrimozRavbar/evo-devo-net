@@ -133,3 +133,120 @@ def test_wire_radius_and_fanin_cap():
     assert f4 > f0                                                         # larger scan counted
     nc, _, _ = _wire_one(4, 3, 4)
     assert nc == 3                                                         # fan-in cap binds
+
+
+# ---- G2 --io-fold 1 (compact I/O fold) and G3 --contact-dec 1 (contact-triggered decision)
+FOLD = dict(CFG, H=13, W=256, io_fold=1, sensor_passive=1, wire_recv=1, obs_lazy=1)
+
+
+def test_io_fold_layout_and_reach():
+    from evo_devo_net.genome.humanoid import FOLD_COLS, fold_cells, fold_reach
+    cfg = GameConfig(**FOLD)
+    net = cfg.net()
+    s, m, h = fold_cells(13, 256)
+    assert np.array_equal(net.sensors, s) and np.array_equal(net.motors, m)
+    assert (net.role == SENSOR).sum() == N_OBS and (net.role == MOTOR).sum() == N_ACT and (net.role == HIDDEN).sum() == 16
+    assert set(np.flatnonzero(net.role == HIDDEN).tolist()) == set(h.tolist())
+    assert net.in_cnt.sum() == 0 and net.out_cnt.sum() == 0                # seed HNs start with no axons
+    k = np.arange(N_OBS)
+    ys, xs = net.sensors // 256, net.sensors % 256
+    assert (ys != 6).all() and ys.max() == 12 and np.array_equal(xs - xs.min(), k % FOLD_COLS)   # row-major obs order
+    assert np.array_equal(np.where(ys > 6, ys - 1, ys), k // FOLD_COLS)
+    assert (net.motors // 256 == 6).all() and (h // 256 == 6).all() and np.all(np.diff(net.motors) == 1)
+    hx = np.sort(h % 256)
+    assert hx[7] + 1 == net.motors[0] % 256 and hx[8] - 1 == net.motors[-1] % 256   # next to the motors, 8 each side
+    assert np.array_equal(fold_reach(13, 256, 2), np.arange(116, 232))     # rows 4, 5, 7, 8 of the block
+    assert np.array_equal(fold_reach(13, 256, 4), np.arange(58, 290))
+    for w in (256, 2048):                                                  # function of the obs index only (W shifts, cx-relative)
+        a, b, c = fold_cells(13, w)
+        assert np.array_equal(a % w - w // 2, s % 256 - 128) and np.array_equal(a // w, s // 256)
+    try:
+        GameConfig(**dict(FOLD, H=12)).net()
+        assert False
+    except AssertionError as e:
+        assert "H >= 13" in str(e)
+
+
+def test_io_fold_wire_reaches_sensors_deterministic():
+    from evo_devo_net.genome.net import WIRE
+    cfg = GameConfig(**dict(FOLD, T_g=120))
+    spec = cfg.spec()
+    th = 3.0 * spec.init(2)
+    a, b = run_episode(th, cfg, 7), run_episode(th, cfg, 7)
+    for k in ("score", "ret", "N", "axons", "steps", "n_dec", "fwd_fl", "learn_fl", "pol_fl", "n_cdec"):
+        assert a[k] == b[k], k
+    assert a["n_cdec"] == 0
+
+
+def _contact_net():
+    """Fold net; returns net, the cfg and a hidden HN next to the motors."""
+    cfg = GameConfig(**dict(FOLD, contact_dec=1))
+    return cfg, cfg.net()
+
+
+def test_contact_trigger_refractory_and_sensor_exclusion():
+    from evo_devo_net.genome.net import CONTACT_NEVER, CONTACT_REF, contact_trigger
+    cfg, net = _contact_net()
+    W = cfg.W
+    m0 = int(net.motors[8])                                                # middle motor: its window holds sensors and motors only
+    first = np.zeros(net.C, np.int64)                                      # seed HNs: first decision at 0, second at t2
+    ctrig = np.full(net.C, CONTACT_NEVER, np.int64)
+    out = np.empty(64, np.int64)
+    cell = np.array([m0])
+    n, fl = contact_trigger(cell, 10, cfg.H, W, cfg.R, net.role, net.quiet, first, cfg.t2, 0, ctrig, CONTACT_REF, out)
+    got = set(out[:n].tolist())
+    want = {int(j) for j in np.concatenate([net.motors, np.flatnonzero(net.role == HIDDEN)])
+            if j != m0 and abs(j // W - m0 // W) <= 2 and abs(j % W - m0 % W) <= 2}
+    assert got == want and len(want) == 4                                  # 4 neighbour motors; no sensors (20 in the window)
+    assert (net.role[out[:n]] != SENSOR).all() and fl > 0
+    assert (ctrig[out[:n]] == 11).all()
+    n2, _ = contact_trigger(cell, 10 + CONTACT_REF - 1, cfg.H, W, cfg.R, net.role, net.quiet, first, cfg.t2, 0, ctrig, CONTACT_REF, out)
+    assert n2 == 0                                                         # refractory: 99 steps after the last triggered call
+    n3, _ = contact_trigger(cell, 10 + CONTACT_REF, cfg.H, W, cfg.R, net.role, net.quiet, first, cfg.t2, 0, ctrig, CONTACT_REF, out)
+    assert set(out[:n3].tolist()) == want                                  # 100 steps later: triggered again
+    ctrig[:] = CONTACT_NEVER
+    n4, _ = contact_trigger(cell, cfg.t2 - 1, cfg.H, W, cfg.R, net.role, net.quiet, first, cfg.t2, 0, ctrig, CONTACT_REF, out)
+    assert n4 == 0                                                         # already decides at t + 1 (birth2 second call)
+    q = np.array(sorted(want))[0]
+    net.quiet[q] = True
+    n5, _ = contact_trigger(cell, 10, cfg.H, W, cfg.R, net.role, net.quiet, first, cfg.t2, 0, ctrig, CONTACT_REF, out)
+    assert q not in set(out[:n5].tolist()) and n5 == 3                     # quiescent HNs are not triggered
+
+
+def test_contact_dec_episode_deterministic_and_counted():
+    cfg0 = GameConfig(**dict(FOLD, T_g=150))
+    cfg1 = GameConfig(**dict(FOLD, T_g=150, contact_dec=1))
+    spec = cfg1.spec()
+    assert spec.P == cfg0.spec().P                                         # no new parameters
+    hit = 0
+    for j in range(6):
+        th = 3.0 * spec.init(j)
+        tr = {}
+        a, b = run_episode(th, cfg1, 7, trace=tr), run_episode(th, cfg1, 7)
+        for k in ("score", "ret", "N", "axons", "n_dec", "n_cdec", "fwd_fl", "learn_fl", "pol_fl"):
+            assert a[k] == b[k], k
+        z = run_episode(th, cfg0, 7)
+        assert z["n_cdec"] == 0
+        if a["n_cdec"]:
+            hit += 1
+            net = tr["net"]
+            trig = np.concatenate([c for _, c in tr["ctrig"]])
+            assert (net.role[trig] != SENSOR).all()
+            # every triggered cell decides at t + 1 (the trigger runs after the step's last ops)
+            dec_at = {}
+            for t, d, _, _ in tr["dec"]:
+                dec_at[t] = set(d.tolist())
+            for t, c in tr["ctrig"]:
+                for x in c.tolist():
+                    assert t + 1 >= cfg1.T_g or x in dec_at.get(t + 1, set())
+            # pol_fl counts every call (scheduled + triggered)
+            assert a["pol_fl"] == a["n_dec"] * (spec.flops + (4 if spec.n_count else 0))
+            assert a["n_dec"] > a["n_cdec"]
+            # refractory per HN: triggered calls of one cell are >= CONTACT_REF apart
+            from evo_devo_net.genome.net import CONTACT_REF
+            last = {}
+            for t, c in tr["ctrig"]:
+                for x in c.tolist():
+                    assert x not in last or t - last[x] >= CONTACT_REF or net.born[x] > last[x]
+                    last[x] = t
+    assert hit > 0, "no genome triggered a contact decision"

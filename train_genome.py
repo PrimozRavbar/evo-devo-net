@@ -96,6 +96,18 @@ def pixel_detail(cfg):
                                  if cfg.morph else "sector scan (positive dot with (dy, dx)), row-major") +
                                  "; axon interface receiver-owned: the 3 obs slots show own inputs in_src[(base+s) % in_cnt] (w / w_max, source ema), "
                                  "EDIT_W / CUT act on the chosen input slot; scan and slot ops in learn_fl")
+    if cfg.io_fold:
+        from evo_devo_net.genome.humanoid import FOLD_COLS, fold_reach
+        d["io_fold_detail"] = (f"compact I/O fold (fixed function of obs/action index only): sensor k at block row k // {FOLD_COLS}, col "
+                               f"k % {FOLD_COLS} (row-major obs order, columns centred on cx); motor row inserted through the block's "
+                               "middle (row 6 of 13): 17 motors centred, 8 seed hidden HNs left and 8 right of them; seed HNs have no axons; "
+                               f"sensors within R={cfg.R} of a motor/seed hidden HN: {fold_reach(cfg.H, cfg.W, cfg.R).size}, "
+                               f"within wire_R {cfg.wire_R or cfg.R}: {fold_reach(cfg.H, cfg.W, cfg.wire_R or cfg.R).size}")
+    if cfg.contact_dec:
+        d["contact_dec_detail"] = (f"when an HN is born (step t), every live non-quiet hidden/motor HN within R={cfg.R} of it gets one ordinary "
+                                   "policy decision (all ops) at t + 1, unless it already decides at t + 1; refractory "
+                                   f"{netmod.CONTACT_REF} steps per HN from its last triggered call; sensors never triggered; trigger scans "
+                                   "in learn_fl (other), the calls counted in pol (and n_dec / c_dec)")
     if cfg.sensor_passive:
         d["sensor_passive_detail"] = "sensor HNs never scheduled (no policy calls, no ops, no bias/state); clamped; never divide/die"
     if cfg.act_softmax:
@@ -384,6 +396,8 @@ def evaluate(thetas, seeds, pool):
                          dec_cost=float(np.mean([r["dec_cost"] for r in rr])), n_wake=float(np.mean([r["n_wake"] for r in rr])),
                          dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr])),
                          xpn=float(np.mean([r.get("n_xcall", 0) / max(r["N"], 1) for r in rr])),
+                         cdec=float(np.mean([r.get("n_cdec", 0) for r in rr])),
+                         ndec=float(np.mean([r["n_dec"] for r in rr])),
                          xev=float(np.mean([r.get("n_xev", 0) for r in rr])),
                          dpe=float(np.mean([r["n_dec"] / max(r["n_ever"], 1) for r in rr])),
                          fanin=float(np.mean([r["fanin"] for r in rr])),
@@ -456,6 +470,13 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
         extra += (f"centre_xcall/HN {cn['xpn']:.2f} centre_xev {cn['xev']:.0f} "
                   f"xcall/HN mean {np.mean([r['n_xcall'] / max(r['N'], 1) for r in pop]):.2f} "
                   f"xcall frac of dec {sum(r['n_xcall'] for r in res) / max(sum(r['n_dec'] for r in res), 1):.3f} xops [{xof}] ")
+    if a.contact_dec or a.io_fold:                                         # decision rate: calls / (end policy HNs x growth steps)
+        dr_ = lambda r, k: r[k] / max(r["n_policy"], 1) / max(a.T_g, 1)
+        extra += (f"centre_dec {cn['ndec']:.0f} centre_cdec {cn['cdec']:.0f} centre_Npol {cn['n_policy']:.0f} "
+                  f"centre_dec/HN/step {cn['ndec'] / max(cn['n_policy'], 1) / max(a.T_g, 1):.4f} "
+                  f"centre_cdec/HN/step {cn['cdec'] / max(cn['n_policy'], 1) / max(a.T_g, 1):.4f} "
+                  f"dec/HN/step mean {np.mean([dr_(r, 'n_dec') for r in pop]):.4f} cdec/HN/step mean {np.mean([dr_(r, 'n_cdec') for r in pop]):.4f} "
+                  f"cdec frac of dec {sum(r['n_cdec'] for r in res) / max(sum(r['n_dec'] for r in res), 1):.3f} ")
     if a.env == "humanoid":                                                # terminating task: scoring length, growth resets
         extra += (f"centre_ret {cn['ret']:.1f} centre_len {cn['len_s']:.0f} centre_hidN {cn['n_hidden']:.0f} "
                   f"len mean {np.mean([r['len_s'] for r in pop]):.0f} grow_resets mean {np.mean([r['n_reset'] for r in pop]):.1f} ")
