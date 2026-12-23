@@ -84,6 +84,7 @@ class GameConfig:
     act_softmax: float = 0.0       # B > 0 (minatar): action ~ softmax(B u_motor), rng [ep_seed, 12, phase]; 0: argmax
     motor_tile: int = 0            # T > 0 (minatar): motor cells y % T == T-1, group (x // 4) % 6, group-mean readout
     ticks: int = 1                 # K >= 1 (minatar): forward hops per env step (action after the last); schedule in env steps
+    sensor_code: str = "pm1"       # minatar: "pm1" sensor output 2 bit - 1; "01" sensor output = bit
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -93,11 +94,13 @@ class GameConfig:
 
     def net(self) -> Net:
         if self.env == "minatar":
+            assert self.sensor_code in ("pm1", "01"), self.sensor_code
             lay = _px_layout(self.px_stride, self.game, self.n_hidden0, self.motor_tile)
             return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, norm=self.norm,
                        n_obs=lay[2].size, px_layout=lay, motor_tile=self.motor_tile)
         assert self.env == "cheetah"
-        assert not (self.act_softmax or self.motor_tile or self.ticks != 1), "act_softmax / motor_tile / ticks: minatar only"
+        assert not (self.act_softmax or self.motor_tile or self.ticks != 1 or self.sensor_code != "pm1"), \
+            "act_softmax / motor_tile / ticks / sensor_code: minatar only"
         return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
@@ -313,7 +316,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         if cfg.cripple and t % CRIP_SEG == 0:
             body.set_cripple(int(cj_g[t // CRIP_SEG]), float(cg_g[t // CRIP_SEG]))
         if mx:
-            obs_s = mg.sensors()
+            obs_s = mg.sensors(cfg.sensor_code)
             for k in range(cfg.ticks):                                     # K hops on the same frame; action after the last
                 f = net.step(obs_s, t)
                 fwd_fl += f
@@ -489,7 +492,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             body.set_push(None)
     if mx:                                                                 # frozen scoring to game over or the T_s cap
         for t in range(cfg.T_s):
-            obs_s = mg.sensors()
+            obs_s = mg.sensors(cfg.sensor_code)
             for k in range(cfg.ticks):
                 f = net.step(obs_s, cfg.T_g + t)
                 fwd_fl += f

@@ -101,6 +101,8 @@ def pixel_detail(cfg):
                                   "(only DIVIDE fills them); seed: 1 motor per group, motor row nearest H//2, col 4b+1 with b the "
                                   "group's block nearest the centre (ties lower); no premade axons; u_g = mean x of live group-g "
                                   "motors (0 if none); readout ops in fwd_fl")
+    if cfg.sensor_code != "pm1":
+        d["sensor_code_detail"] = "sensor HN output = screen bit (0/1) instead of 2 bit - 1; forward flop count unchanged (dense)"
     if cfg.ticks != 1:
         d["ticks_detail"] = (f"{cfg.ticks} forward hops per env step on the same frame, action after the last; decisions and "
                              "step budget in env steps; ratio_cum vs K-tick forward and ratio_cum_1tick vs the first tick only")

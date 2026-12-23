@@ -6,7 +6,8 @@ Game rules (fixed, same as the CONTROL PPO yardstick baselines/ppo_minatar.py):
   (phase 0 growth, 1 scoring): pair-shared via the shared episode seed; held-out seeds are fresh.
 - growth: T_g game steps, unscored, auto-reset on game over (same RNG stream continues);
   scoring: fresh reset (phase-1 RNG), frozen net, to termination or T_s steps (cap).
-- sensor HN k reads 2 * bit - 1 of screen cell (row r, col c, channel ch), k = (r * 10 + c) * n_ch + ch.
+- sensor HN k reads 2 * bit - 1 of screen cell (row r, col c, channel ch), k = (r * 10 + c) * n_ch + ch
+  (--sensor-code pm1, default); --sensor-code 01: it reads the bit (0/1). Forward flop count unchanged (dense).
 - action = argmax of the 6 motor HN outputs; ties -> lowest index (all equal, e.g. all zero -> action 0).
 - --act-softmax B > 0: action sampled from softmax(B u) (u = the 6 motor values) by inverse CDF of one uniform per
   step from np.random.default_rng([ep_seed, ACT_KEY, phase]) (pair-shared, growth and scoring).
@@ -103,8 +104,12 @@ class MinAtarGame:
     def reset(self) -> None:                                               # growth auto-reset: same rng stream
         self.env.reset()
 
-    def sensors(self) -> np.ndarray:
-        return 2.0 * self.env.state().reshape(-1).astype(np.float64) - 1.0
+    def sensors(self, code: str = "pm1") -> np.ndarray:
+        b = self.env.state().reshape(-1).astype(np.float64)
+        if code == "01":                                                   # --sensor-code 01: sensor output = bit
+            return b
+        assert code == "pm1"
+        return 2.0 * b - 1.0
 
     def step(self, a: int) -> tuple[float, bool]:
         r, d = self.env.act(int(a))
