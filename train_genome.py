@@ -96,6 +96,19 @@ def pixel_detail(cfg):
                                  if cfg.morph else "sector scan (positive dot with (dy, dx)), row-major") +
                                  "; axon interface receiver-owned: the 3 obs slots show own inputs in_src[(base+s) % in_cnt] (w / w_max, source ema), "
                                  "EDIT_W / CUT act on the chosen input slot; scan and slot ops in learn_fl")
+    if cfg.sf_wire:
+        from evo_devo_net.genome.net import SF_AXON_FL
+        r = cfg.wire_R or cfg.R
+        d["sf_wire_detail"] = (f"signed-field WIRE: 3 policy heads (b, c, d) = tanh(h Wsf + bsf) (Wsf, bsf zero-initialised, no rng draw; "
+                               f"rs-init / elite_ga start keep them 0; ES perturbs them like all params). Each axon j -> i made by a "
+                               f"receiver-owned WIRE gets w_j = clip(ws (a + b x_j + c ey/r + d ex/r), +-wm), ws = {cfg.w_max / 3.0:g} "
+                               f"(WIRE_SCALE * w_max / W_MAX), wm = {cfg.w_max}, a = amount, x_j = j's current activity (same x as "
+                               f"forward), (ey, ex) = j's grid offset from i, r = {r} (scan radius); same rule for every source role "
+                               f"(no per-sensor/per-role case). The offset carries source identity only through the fixed I/O layout "
+                               + ("(io_fold: sensor k at a fixed block cell, so (ey, ex) from a given decider encodes which obs index)"
+                                  if cfg.io_fold else "(fixed sensor/motor cells, so (ey, ex) from a given decider encodes which sensor)") +
+                               f"; computed only for made axons (<= count-head n), {SF_AXON_FL} ops each (read x_j + offset + field + "
+                               f"clip) in learn_fl; head flops in pol_fl; b = c = d = 0 -> identical to wire_recv")
     if cfg.io_fold:
         from evo_devo_net.genome.humanoid import FOLD_COLS, fold_reach
         d["io_fold_detail"] = (f"compact I/O fold (fixed function of obs/action index only): sensor k at block row k // {FOLD_COLS}, col "

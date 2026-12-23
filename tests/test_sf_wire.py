@@ -1,0 +1,106 @@
+"""--sf-wire 1 (signed-field WIRE): zero heads == wire_recv bit for bit; heads zero at init; per-axon field weights; cost counted."""
+import numpy as np
+
+from evo_devo_net.genome.episode import GameConfig, run_episode
+from evo_devo_net.genome.es import EliteGA
+from evo_devo_net.genome.net import HIDDEN, N_OPS_ALL, SENSOR, SF_AXON_FL, SF_HEADS, WIRE, apply_ops
+
+BASE = dict(R=2, hidden=11, det=2, run_seed=0, norm=1, morph=1, multi_divide=1, sched="birth2", bundle=24,
+            sensor_passive=1, wire_recv=1, obs_lazy=1, T_g=150, T_s=60)
+HUM = dict(BASE, env="humanoid", H=4, W=1024)
+HUM_FOLD = dict(BASE, env="humanoid", H=13, W=2048, io_fold=1, wire_R=8)
+CHE = dict(BASE, env="cheetah", H=4, W=1024)
+KEYS = ("score", "ret", "N", "axons", "steps", "n_dec", "fwd_fl")
+NET = ("role", "bias", "in_src", "in_w", "in_cnt", "out_dst", "out_cnt")
+
+
+def _pair(base, seed, **kw):
+    c0, c1 = GameConfig(**dict(base, **kw)), GameConfig(**dict(base, sf_wire=1, **kw))
+    s0, s1 = c0.spec(), c1.spec()
+    th0, th1 = 3.0 * s0.init(seed), 3.0 * s1.init(seed)
+    return c0, c1, s0, s1, th0, th1
+
+
+def test_init_zero_heads_and_same_other_params():
+    for base in (HUM, CHE):
+        _, _, s0, s1, th0, th1 = _pair(base, 4)
+        assert s1.P == s0.P + s1.hidden * SF_HEADS + SF_HEADS
+        assert np.array_equal(th1[:s0.P], th0) and (th1[s0.P:] == 0).all()
+        for j in range(5):                                                 # rs-init pool: init_scale * init(seed * 1000 + j)
+            assert (3.0 * s1.init(4000 + j))[s0.P:].max() == 0 and np.array_equal(s1.init(4000 + j)[:s0.P], s0.init(4000 + j))
+        ga = EliteGA(th1, 0.05, 4, 8, 0)                                   # elite_ga start: parents = [theta0] (copy)
+        assert (ga.parents[0][s0.P:] == 0).all()
+
+
+def _check_identical(base, seed, **kw):
+    c0, c1, s0, s1, th0, th1 = _pair(base, seed, **kw)
+    t0, t1 = {}, {}
+    a, b = run_episode(th0, c0, 7, trace=t0), run_episode(th1, c1, 7, trace=t1)
+    for k in KEYS:
+        assert a[k] == b[k], k
+    for k in NET:
+        assert np.array_equal(getattr(t0["net"], k), getattr(t1["net"], k)), k
+    return a, b
+
+
+def test_zero_heads_bit_identical_humanoid_cheetah():
+    tot = 0
+    for base in (HUM, HUM_FOLD, CHE):
+        for seed in (0, 1, 2):
+            a, b = _check_identical(base, seed)
+            tot += a["axons"]
+            assert b["pol_fl"] - a["pol_fl"] == b["n_dec"] * GameConfig(**dict(base, sf_wire=1)).spec().sf_flops
+            assert b["learn_fl"] >= a["learn_fl"] + (b["pol_fl"] - a["pol_fl"])   # axon field ops counted on top
+    assert tot > 0                                                         # some WIRE made axons
+    _check_identical(CHE, 1, staged_heads=1)                               # staged heads: sf only on WIRE rows
+
+
+def test_nonzero_heads_change_weights():
+    changed = 0
+    for base in (HUM, CHE):
+        for seed in (0, 1, 2):
+            c0, c1, s0, s1, th0, th1 = _pair(base, seed)
+            th1 = th1.copy()
+            th1[-SF_HEADS:] = 2.0                                          # bsf: b = c = d = tanh(2)
+            t0, t1 = {}, {}
+            a, b = run_episode(th0, c0, 7, trace=t0), run_episode(th1, c1, 7, trace=t1)
+            if a["axons"]:
+                changed += not np.array_equal(t0["net"].in_w, t1["net"].in_w)
+    assert changed > 0
+
+
+def test_field_formula_and_cost():
+    net = GameConfig(**CHE).net()
+    W, i = net.W, 2 * net.W + 300
+    net.role[i] = HIDDEN
+    srcs = np.array([1 * W + 299, 2 * W + 302, 3 * W + 300])               # offsets (-1,-1), (0,2), (1,0)
+    net.role[srcs] = HIDDEN
+    net.role[1 * W + 300] = SENSOR                                         # a sensor source: same rule
+    srcs = np.append(srcs, 1 * W + 300)
+    net.x[srcs] = [0.5, -0.25, 0.75, -1.0]
+
+    def run(sfw, sf):
+        n2 = GameConfig(**CHE).net()
+        for k in ("role", "x"):
+            getattr(n2, k)[:] = getattr(net, k)
+        done = np.zeros(N_OPS_ALL, np.int64)
+        no = np.zeros(0, np.int64)
+        fl = apply_ops(np.array([i]), np.array([WIRE]), np.zeros(1, np.int64), np.zeros(1, np.int64), np.zeros(1, np.int64),
+                       np.array([0.3]), n2.x, n2.ema_m, n2.ema_v, n2.bias, n2.born, n2.role, n2.in_src, n2.in_w, n2.in_cnt,
+                       n2.out_dst, n2.out_cnt, n2.H, W, 2, 32, 32, 0, 0, done, n2.quiet, n2.birth_role, 0, n2.FI_m, 1,
+                       n2.m, n2.chem, np.zeros((1, 4)), np.zeros((1, 6)), no, no, np.zeros(1, np.int64),
+                       np.array([24]), 3.0, 1, 0, sfw, sf)
+        return n2, fl
+    sf = np.array([[0.4, -0.6, 0.8]])
+    n0, f0 = run(0, sf)
+    n1, f1 = run(1, sf)
+    nz, fz = run(1, np.zeros((1, 3)))
+    k = n1.in_cnt[i]
+    assert k == 4 == n0.in_cnt[i]
+    assert np.array_equal(n0.in_w, nz.in_w) and (n0.in_w[i, :k] == 0.3).all()
+    for q in range(k):
+        j = n1.in_src[i, q]
+        ey, ex = j // W - i // W, j % W - i % W
+        w = np.clip(0.3 + 0.4 * net.x[j] - 0.6 * ey / 2 + 0.8 * ex / 2, -3, 3)
+        assert np.isclose(n1.in_w[i, q], w)
+    assert f1 - f0 == fz - f0 == k * SF_AXON_FL

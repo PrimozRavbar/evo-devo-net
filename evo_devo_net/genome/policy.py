@@ -8,7 +8,7 @@ import numpy as np
 from numba import njit, types
 from numba.extending import intrinsic
 
-from .net import N_OPS, N_SLOTS, OBS_DIM, RF_H, RF_HEAD_P, RF_IN
+from .net import N_OPS, N_SLOTS, OBS_DIM, RF_H, RF_HEAD_P, RF_IN, SF_HEADS
 
 AMT_NOISE = 0.3                                                            # fixed exploration noise of the amount
 _M = (1 << 64) - 1
@@ -16,7 +16,7 @@ _M = (1 << 64) - 1
 
 class PolicySpec:
     def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0,
-                 n_count: int = 0, rf_head: int = 0):
+                 n_count: int = 0, rf_head: int = 0, n_sf: int = 0):
         self.staged = 0                                                    # --staged-heads: op head first, then only the chosen op's arg heads
         self.icdf = 0                                                      # --icdf-sample: one uniform per categorical (inverse CDF)
         self.needs = None                                                  # staged: {group: bool (n_ops,)} arg heads each op logit consumes
@@ -30,6 +30,12 @@ class PolicySpec:
         self.rf_head = int(rf_head)                                        # --rf-wire: receptive-field head (RF_HEAD_P params) appended
         if self.rf_head:
             self.shapes = self.shapes + [(RF_IN, RF_H), (RF_H,), (RF_H, 2), (2,)]
+        assert not (self.rf_head and n_sf), "sf_wire: not with rf_wire"
+        self.n_sf = int(n_sf)                                              # --sf-wire: 3 heads (b, c, d) = tanh(h Wsf + bsf), appended last
+        self.sf_k = len(self.shapes)                                       # index of Wsf in shapes; Wsf, bsf zero-initialised
+        if self.n_sf:
+            assert self.n_sf == SF_HEADS
+            self.shapes = self.shapes + [(hidden, self.n_sf), (self.n_sf,)]
         self.P = sum(int(np.prod(s)) for s in self.shapes)
         assert not self.rf_head or self.P == sum(int(np.prod(s)) for s in self.shapes[:4]) + RF_HEAD_P
         self.n_u = n_ops + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
@@ -37,13 +43,23 @@ class PolicySpec:
         self.flops = 2 * (obs_dim * hidden + hidden * self.n_out) + hidden + self.n_out \
             + 3 * (n_ops + N_SLOTS + 2 * self.nd) + 6 + 2 * n_extra + 2 * n_count \
             + 12 * self.n_u + 20                                           # hash_uniform (~12 int ops each) + Box-Muller
+        self.sf_flops = (2 * hidden + 2) * self.n_sf                       # sf heads per decision: MACs, bias, tanh
+        self.flops += self.sf_flops
 
     def init(self, seed: int) -> np.ndarray:
         rng = np.random.default_rng([seed, 999])
         parts = []
-        for s in self.shapes:
+        for q, s in enumerate(self.shapes):
+            if self.n_sf and q >= self.sf_k:                               # sf heads: zero (no rng draw: other params unchanged)
+                parts.append(np.zeros(s).ravel())
+                continue
             parts.append(rng.standard_normal(s).ravel() / np.sqrt(s[0]) if len(s) == 2 else np.zeros(s))
         return np.concatenate(parts)
+
+    def sf_heads(self, theta, h):
+        """--sf-wire heads (b, c, d) = tanh(h Wsf + bsf) for hidden activations h (n, hidden)."""
+        Ws, bs = self.unpack(theta)[self.sf_k:self.sf_k + 2]
+        return np.tanh(h @ Ws + bs)
 
     def unpack(self, theta):
         out, k = [], 0
@@ -62,7 +78,8 @@ class PolicySpec:
         """obs (n, obs_dim), u (n, n_u) uniforms -> op, slot, dy, dx, amount (+ m_out (n, 4) in [-1, 1],
         key (n, 6) if extra)."""
         W1, b1, W2, b2 = self.unpack(theta)[:4]
-        z = np.tanh(obs @ W1 + b1) @ W2 + b2
+        h = np.tanh(obs @ W1 + b1)
+        z = h @ W2 + b2
         g = -np.log(-np.log(u[:, :-2]))                                    # Gumbel noise
         a, k = 0, 0
         res = []
@@ -81,10 +98,12 @@ class PolicySpec:
             out = out + (np.ascontiguousarray(np.tanh(ex[:, :4])), np.ascontiguousarray(ex[:, 4:10]))
         if self.n_count:                                                   # WIRE count head in [-1, 1] (last output)
             out = out + (np.tanh(z[:, -1]),)
+        if self.n_sf:                                                      # sf heads (n, 3), after the count head
+            out = out + (self.sf_heads(theta, h),)
         return out
 
     # ------------------------------------------------------------------ staged heads / inverse-CDF sampling
-    GROUPS = ("slot", "dy", "dx", "amt", "m", "key", "cnt")
+    GROUPS = ("slot", "dy", "dx", "amt", "m", "key", "cnt", "sf")
 
     def _cols(self):
         """Output columns of z and uniform columns of each group (fixed layout, same as act)."""
@@ -181,6 +200,13 @@ class PolicySpec:
                 c[r] = np.tanh(head(r, zc["cnt"])[:, 0])
                 cnt[0] += r.size * 2
             out = out + (c,)
+        if self.n_sf:                                                      # sf heads only for rows whose op consumes them (WIRE)
+            sfo = np.zeros((n, self.n_sf))
+            r = need("sf")
+            if r.size:
+                sfo[r] = self.sf_heads(theta, h[r])
+                cnt[0] += r.size * self.sf_flops
+            out = out + (sfo,)
         return out, int(cnt[0])
 
 

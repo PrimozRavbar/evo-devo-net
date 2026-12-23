@@ -10,7 +10,7 @@ import numpy as np
 
 from .body import CMD_OBS, CRIP_OPS, CRIP_SEG, Body, cmd_targets, cripple_schedule, push_schedule
 from .net import (CONTACT_NEVER, CONTACT_REF, contact_trigger)
-from .net import (HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMAX, RF_WIRE, lat_obs, rf_wire_apply)
+from .net import (SF_HEADS, HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMAX, RF_WIRE, lat_obs, rf_wire_apply)
 from .net import (BUNDLE, ELIG_OBS, ELIG_RATE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, N_SLOTS, OBS_DIM,
                   OBS_MORPH, SLEEP, Net, apply_ops, birth1e_trigger, build_obs, elig_obs, elig_update, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
@@ -122,6 +122,10 @@ class GameConfig:
                                    #    hidden/motor HN within R of it gets one ordinary policy decision at t + 1 (all ops), unless it
                                    #    already decides at t + 1; refractory CONTACT_REF steps per HN (from its last triggered call);
                                    #    sensors never triggered; trigger scan ops in learn_fl, the calls in pol_fl
+    sf_wire: int = 0               # 1 (needs wire_recv; no rf_wire): signed-field WIRE. 3 extra policy heads (b, c, d) = tanh(h Wsf + bsf),
+                                   #    zero-initialised; each axon j -> i made by a receiver-owned WIRE gets w_j = clip(ws (a + b x_j +
+                                   #    c ey / r + d ex / r), +-wm): x_j = j's current activity, (ey, ex) = offset of j from i, r = scan
+                                   #    radius (wire_R or R); computed only for made axons (net.SF_AXON_FL ops each, in learn_fl)
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -162,10 +166,12 @@ class GameConfig:
         e += self.hn_id + (self.n_op_logits() if self.lat_sig else 0)      # then id, then lateral op histogram
         no = self.n_op_logits()
         rf = 1 if self.rf_wire else 0
+        assert self.sf_wire in (0, 1) and (not self.sf_wire or (self.wire_recv and not self.rf_wire)), "sf_wire: wire_recv 1, no rf_wire"
+        sf = SF_HEADS if self.sf_wire else 0
         if self.morph:
-            sp = PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf)
+            sp = PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf, n_sf=sf)
         else:
-            sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf)
+            sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf, n_sf=sf)
         assert self.op_set in ("all", "divwire"), self.op_set
         assert self.wire_R >= 0 and (self.wire_R == 0 or (self.wire_recv and not self.motor_mean)), "wire_R: wire_recv, no motor_mean"
         if self.op_set == "divwire":                                       # only DIVIDE / WIRE can be chosen
@@ -191,6 +197,9 @@ class GameConfig:
             nd["m"], nd["key"] = np.zeros(no, np.bool_), np.zeros(no, np.bool_)
         if self.wc():
             nd["cnt"] = np.zeros(no, np.bool_)
+        if self.sf_wire:
+            nd["sf"] = np.zeros(no, np.bool_)
+            nd["sf"][WIRE] = True                                          # field heads read only by (receiver-owned) WIRE
         nd["slot"][[EDIT_W, CUT]] = True
         nd["amt"][[EDIT_W, WIRE, SET_BIAS]] = True
         if self.wc():
@@ -380,6 +389,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     fwd_fl = learn_fl = noise_fl = ro_fl = 0
     obs_fl = pol_fl = 0                                                    # learn_fl split (log only): observation, policy calls
     no_ev = np.zeros(0, np.int64)
+    sf_none = np.zeros((0, SF_HEADS))                                      # sf_wire off: placeholder (apply_ops never reads it)
     ev_n = np.zeros(1, np.int64)
     if cfg.sleep:                                                          # bucket queue keyed by decision step
         buckets = [[] for _ in range(cfg.T_g)]
@@ -632,6 +642,11 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
                 acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
                 fl_call = dec.size * spec.flops
+            if spec.n_sf:                                                      # sf heads (b, c, d): last output
+                sfh = np.ascontiguousarray(acted[-1])
+                acted = acted[:-1]
+            else:
+                sfh = sf_none
             if spec.n_count:                                                   # policy's WIRE count head -> 0..bundle
                 wn = np.rint((acted[-1] + 1.0) * 0.5 * cfg.bundle).astype(np.int64)
                 acted = acted[:-1]
@@ -668,12 +683,12 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                       net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                      ev_cell, ev_kind, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R) if (cfg.sleep or b2) else \
+                      ev_cell, ev_kind, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R, cfg.sf_wire, sfh) if (cfg.sleep or b2) else \
                       apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                       net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                      no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R)
+                      no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R, cfg.sf_wire, sfh)
             if rf:                                                         # receptive-field WIRE (after the other ops, id order)
                 learn_fl += 2 * dec.size + rf_wire_apply(dec, born0, op, slot, t, hA1, ha1, hA2, ha2, radii, net.role, net.born, net.m,
                                                          net.sens_ch, net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,

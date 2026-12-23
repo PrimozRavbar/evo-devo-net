@@ -67,6 +67,8 @@ BIN_TH_SD = 2.0                                                            # bin
 SIGN_ZERO = 0.0                                                            # binary: sign(0) = 0 (sign(s) = +1 if s > 0, -1 if s < 0, else 0)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 SYN_FAIL_T, HN_FAIL_T = 3 * 10 ** 7, 4 * 10 ** 7                           # failure-gate hash offsets (never decision/noise draws)
+SF_HEADS = 3                                                               # --sf-wire: policy heads b, c, d
+SF_AXON_FL = 16                                                            # --sf-wire per made axon: read x_j 1, offset j//W, j%W, 2 sub, 2 div by r, 3 mul, 3 add, ws mul, clip 2
 FAIL_OPS = 24                                                              # ops per hash draw (key build + splitmix + compare)
 
 
@@ -370,7 +372,7 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0, wR=0):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0, wR=0, sfw=0, sf=None):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
@@ -383,7 +385,11 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     live HNs of any role within R (sector scan, or key ranking with morph: same as the sender path with the roles of
     i and j swapped), skipping sources at the fan-out cap, stopping at i's fan-in cap; CUT removes i's own input
     in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv).
-    wR > 0 (--wire-R, needs recv): the receiver-owned WIRE scans radius wR instead of R (DIVIDE, CUT, obs keep R)."""
+    wR > 0 (--wire-R, needs recv): the receiver-owned WIRE scans radius wR instead of R (DIVIDE, CUT, obs keep R).
+    sfw (--sf-wire 1, needs recv) with sf (n, 3) = policy heads (b, c, d): signed-field WIRE. Each axon j -> i the
+    receiver-owned WIRE makes gets its own weight w_j = clip(ws * (a + b x_j + c ey / r + d ex / r), +-wm), x_j = j's
+    current activity, (ey, ex) = j's offset from i, r = scan radius (wR or R); computed only for made axons
+    (SF_AXON_FL = 16 ops each: read x_j, offset, field, clip). b = c = d = 0 gives the same weight as the bundle weight ws * a."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
     ws = WIRE_SCALE * (wm / W_MAX)
@@ -453,8 +459,14 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                             b = q
                     fl += nc
                 j = cand[b]
+                wj = w
+                if sf is not None:
+                    if sfw:                                                # signed field over (x_j, offset / r)
+                        wj = min(max(ws * (a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rw)
+                                           + sf[n, 2] * ((j % W - x0) / rw)), -wm), wm)
+                        fl += SF_AXON_FL
                 in_src[i, in_cnt[i]] = j
-                in_w[i, in_cnt[i]] = w
+                in_w[i, in_cnt[i]] = wj
                 in_cnt[i] += 1
                 out_dst[j, out_cnt[j]] = i
                 out_cnt[j] += 1
