@@ -103,6 +103,13 @@ def pixel_detail(cfg):
                                   "motors (0 if none); readout ops in fwd_fl")
     if cfg.sensor_code != "pm1":
         d["sensor_code_detail"] = "sensor HN output = screen bit (0/1) instead of 2 bit - 1; forward flop count unchanged (dense)"
+    if cfg.dopa_sched:
+        from evo_devo_net.genome.episode import XCALL_GAP, XCALL_X
+        d["dopa_sched_detail"] = (f"growth only: on a step with game reward != 0 or game over (MinAtar SI has no lives), every live "
+                                  f"non-quiet hidden/motor HN with |x| > {XCALL_X} that is not a regular decider this step and had no "
+                                  f"extra call in the last {XCALL_GAP} steps of its life gets one extra ordinary policy decision "
+                                  "(full op set incl. NOOP, nothing masked/forced, obs incl. dopamine as before, same uniform keys); "
+                                  "counted in n_dec/c_dec; scan (N live ops + 3/candidate) and calls (build_obs + policy + apply_ops) in learn_fl")
     if cfg.ticks != 1:
         d["ticks_detail"] = (f"{cfg.ticks} forward hops per env step on the same frame, action after the last; decisions and "
                              "step budget in env steps; ratio_cum vs K-tick forward and ratio_cum_1tick vs the first tick only")
@@ -347,6 +354,8 @@ def evaluate(thetas, seeds, pool):
                          ret=float(np.mean([r["ret"] for r in rr])), ax_cost=float(np.mean([r["ax_cost"] for r in rr])),
                          dec_cost=float(np.mean([r["dec_cost"] for r in rr])), n_wake=float(np.mean([r["n_wake"] for r in rr])),
                          dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr])),
+                         xpn=float(np.mean([r.get("n_xcall", 0) / max(r["N"], 1) for r in rr])),
+                         xev=float(np.mean([r.get("n_xev", 0) for r in rr])),
                          dpe=float(np.mean([r["n_dec"] / max(r["n_ever"], 1) for r in rr])),
                          fanin=float(np.mean([r["fanin"] for r in rr])),
                          fanout=float(np.mean([r["fanout"] for r in rr])),
@@ -399,6 +408,12 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
     if a.w_max != GameConfig.w_max or a.fan_out or a.FI != GameConfig.FI:   # quantal synapses: fan-in/out, N, axons
         extra += (f"centre_fanin {cn['fanin']:.2f} centre_fanout {cn['fanout']:.2f} "
                   f"fanin mean {np.mean([r['fanin'] for r in pop]):.2f} fanout mean {np.mean([r['fanout'] for r in pop]):.2f} ")
+    if a.dopa_sched:                                                       # extra event calls: per HN, events, op shares
+        xo = sum(r["xops"] for r in res)
+        xof = " ".join(f"{n}={c / max(xo.sum(), 1):.2f}" for n, c in zip(OP_NAMES, xo))
+        extra += (f"centre_xcall/HN {cn['xpn']:.2f} centre_xev {cn['xev']:.0f} "
+                  f"xcall/HN mean {np.mean([r['n_xcall'] / max(r['N'], 1) for r in pop]):.2f} "
+                  f"xcall frac of dec {sum(r['n_xcall'] for r in res) / max(sum(r['n_dec'] for r in res), 1):.3f} xops [{xof}] ")
     if a.env == "minatar":                                                 # pixel genome: hidden N, wired sensors, fan-in, dec/HN, scoring length
         extra += (f"centre_ret {cn['ret']:.1f} centre_hidN {cn['n_hidden']:.0f} centre_wired_s {cn['n_wired_s']:.0f} "
                   f"centre_fanin {cn['fanin']:.2f} centre_dec/HN {cn['dpn']:.2f} centre_len {cn['len_s']:.0f} "

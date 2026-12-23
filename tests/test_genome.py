@@ -1442,3 +1442,41 @@ def test_ticks_fwd_counted_steps_once():
 def test_pixel_flags_off_default():
     d = GameConfig()
     assert (d.wire_recv, d.sensor_passive, d.act_softmax, d.motor_tile, d.ticks) == (0, 0, 0.0, 0, 1)
+
+
+def test_dopa_sched_extra_calls_capped_and_counted():
+    from evo_devo_net.genome.episode import XCALL_GAP
+    kw = dict(_PX, wire_recv=1, sensor_passive=1, act_softmax=3.0, motor_tile=8)
+    c0, c1 = GameConfig(**kw), GameConfig(**kw, dopa_sched=1)
+    th = 3 * c0.spec().init(2)
+    for seed in range(8):
+        t0, t1 = {}, {}
+        r0, r1 = run_episode(th, c0, seed, trace=t0), run_episode(th, c1, seed, trace=t1)
+        assert r0["n_xcall"] == r0["n_xev"] == 0 and r0["xops"].sum() == 0
+        xd = t1.get("xdec", [])
+        assert r1["n_xcall"] == sum(d.size for _, d, _ in xd) == r1["xops"].sum()
+        if not xd:
+            continue
+        assert r1["n_xev"] >= len(xd) and r1["n_dec"] == sum(d.size for _, d, _, _ in t1["dec"])
+        tx = xd[0][0]                                                      # identical until the first extra call
+        pre0 = [(t, d.tolist()) for t, d, _, _ in t0["dec"] if t <= tx]
+        pre1 = [(t, d.tolist()) for t, d, _, _ in t1["dec"] if t <= tx]
+        assert pre1[: len(pre0)] == pre0 and len(pre1) == len(pre0) + 1
+        reg = {}
+        for t, d, _, _ in t1["dec"]:
+            reg.setdefault(t, []).append(set(d.tolist()))
+        born = {}
+        for t, nb in t1.get("born", []):
+            for c in nb.tolist():
+                born.setdefault(c, []).append(t)
+        last = {}
+        for t, d, _ in xd:
+            assert t < c1.T_g and d.size
+            assert len(reg[t]) in (1, 2) and (len(reg[t]) == 1 or not (reg[t][0] & set(d.tolist())))
+            for c in d.tolist():
+                reborn = any(last.get(c, -1) < b <= t for b in born.get(c, []))
+                assert c not in last or reborn or t - last[c] >= XCALL_GAP
+                last[c] = t
+        t1["net"].check()
+        return
+    raise AssertionError("no extra calls in 8 episodes")
