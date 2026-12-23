@@ -30,26 +30,16 @@
 - **Game** = the rules between HNs (observations, actions, neuron model, signals, costs, birth/death,
   I/O layout, episode structure). Researchers propose games; tasks are chosen by the main session.
 
-## Current task: Pixel Genome on MinAtar (branch `pixel-genome`)
-- **Task (USER, 2026-12-23):** moved on from the cheetah (capacity never paid there: an 8-unit
-  backprop net beat 64x64 on plain, commanded-speed and crippled cheetah). Environment with many
-  inputs: MinAtar SpaceInvaders (10x10x6 = 600 binary inputs, 6 actions); backup Asterix.
-  Cheetah result kept on `main`: score met in all 4 seeds (held-out +1149..+1777), N 33-51, cost 0.42-0.78x.
-- **Episode:** the net is regrown from a seed every episode.
-  1. Seed: one sensor HN per input channel (600), one motor HN per action (6), ~16 hidden HNs.
-  2. Growth phase (not scored): the growing net plays the task; HNs decide with the shared policy;
-     N grows by division only.
-  3. Scoring phase: net frozen, forward only, task to termination (step cap). Score = task return -
-     small fixed cost per axon. Action = argmax of motor HN activity (fixed game rule).
-- **HN neuron:** x = tanh(sum w*input + bias) (or the audited variants: norm). Sensors read the screen.
-- **Policy:** the shared genome (P ~ 800) as on the cheetah task (morph, birth schedules, bundle WIRE
-  with count head, multi-divide). A divided child starts with no axons.
-- **Targets:** N >> P (N >~ 10P). Yardstick (CONTROL, FROZEN 2026-12-23): PPO with the MinAtar CNN,
-  5M steps, sticky 0.1, 1000-step cap, greedy held-out 16: s0 115.8, s1 110.7 -> Y = 113.25.
-  Success threshold 0.785 x Y = 88.9 (cap binds for the CNN in 6-7/16 episodes).
-- **Success:** held-out mean scoring return >= 0.785 x yardstick in every seed (0.785 = 1081/1377, the
-  old BPTT-hypernet/MLP ratio), with N >> P and learning cost < 0.1x forward, within 24M env steps per
-  seed (growth steps counted). N need not grow further once the score is reached.
+## Current task: Humanoid Genome (branch `pixel-genome`)
+- **Task (main session, 2026-12-23):** gymnasium Humanoid-v5 (348 inputs, 17 actions, dense reward):
+  the harder sibling of the cheetah, where the genome worked. ES is known to solve it in ~24M steps
+  (ARS, Salimans ES). Next: dm_control dog-run (223 in, 38 out). MinAtar closed (see brief).
+- **Genome:** same as the cheetah full run (morph, birth2, bundle WIRE + count head, multi-divide,
+  norm, elite_ga + rs-init): one sensor HN per input, one motor HN per action, ~16 hidden.
+- **Yardstick (CONTROL):** PPO 256x256, deterministic held-out 16, 2 seeds; threshold 0.785 x Y.
+- **Success:** held-out mean >= 0.785 x Y in every seed, N >> P, learning cost < 0.1x forward,
+  within 24M env steps per seed.
+- **Pre-checks never gate a task.** Any check or control must pass on the cheetah first.
 
 ## Framework vs rules
 - The framework above is fixed. The rules of the game (HN observations, actions, neuron model,
