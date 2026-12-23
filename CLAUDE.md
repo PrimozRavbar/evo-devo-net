@@ -41,6 +41,12 @@
   within 24M env steps per seed.
 - **Pre-checks never gate a task.** Any check or control must pass on the cheetah first.
 
+## Roadmap (USER, 2026-12-23)
+- Current phase: optimize score, cost and N/P together; work very hard, then settle on the best
+  solution found and compare it to PPO.
+- Next phase (later): evolution -> development -> PPO on the developed net. Goal: evolve, through
+  development, the topology that minimizes PPO's cost (and maximizes its score) on the final net.
+
 ## Framework vs rules
 - The framework above is fixed. The rules of the game (HN observations, actions, neuron model,
   signals between HNs, costs, birth/death, episode structure) may change, as long as they stay
