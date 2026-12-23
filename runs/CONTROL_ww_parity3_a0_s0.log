@@ -1,0 +1,18 @@
+== parity3 SPEED B16 76472 env-steps/s/core
+parity3 RANDOM heldout16 mean -3.188 sd 5.307
+parity3 CONST a0 heldout16 mean -1.062 sd 7.759
+parity3 CONST a1 heldout16 mean -2.312 sd 6.215
+parity3 CONST a2 heldout16 mean -3.812 sd 6.524
+parity3 CONST a3 heldout16 mean -1.688 sd 4.347
+parity3 CONST a4 heldout16 mean -3.562 sd 6.723
+parity3 ORACLE heldout16 mean 30.312 sd 10.371
+parity3 LINEAR w=(1, 0, 0, 0) heldout16 mean -2.875 sd 11.792
+parity3 LINEAR w=(-1, 0, 0, 0) heldout16 mean -1.188 sd 4.430
+parity3 LINEAR w=(0, 1, 1, 1) heldout16 mean -4.312 sd 9.673
+parity3 LINEAR w=(-0.5, 1, 1, 1) heldout16 mean -2.000 sd 8.892
+parity3 LINEAR w=(-1, 1, 1, 1) heldout16 mean -1.812 sd 9.325
+parity3 LINEAR w=(-1.5, 1, 1, 1) heldout16 mean -2.500 sd 6.077
+parity3 LINEAR w=(-2, 1, 1, 1) heldout16 mean -3.188 sd 7.278
+parity3 LINEAR w=(0, 1, 0, 0) heldout16 mean -6.375 sd 8.921
+parity3 LINEAR w=(0, 1, -1, 0) heldout16 mean -3.500 sd 5.808
+parity3 A0 best_linear -1.188 w=(-1, 0, 0, 0) oracle 30.312 ratio -0.039
