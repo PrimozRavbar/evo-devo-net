@@ -1,0 +1,1 @@
+checkpoints/cheetah_cal_s0.pkl heldout16 score mean -0.3 sd 0.7 min -2.0 max 0.9 ret mean -0.3 N mean 30.9 axons mean 0.0
