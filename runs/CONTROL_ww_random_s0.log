@@ -1,0 +1,8 @@
+SPEED B16 157745 env-steps/s/core (incl obs)
+RANDOM heldout16 mean -0.062 sd 2.816 min -4 max 4
+RANDOM extra64 mean 0.375 sd 2.652
+CONST a0 heldout16 mean -0.375 sd 2.849
+CONST a1 heldout16 mean -1.062 sd 2.720
+CONST a2 heldout16 mean -0.250 sd 3.022
+CONST a3 heldout16 mean 0.125 sd 1.746
+CONST a4 heldout16 mean -0.250 sd 3.606
