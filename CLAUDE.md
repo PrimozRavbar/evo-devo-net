@@ -25,24 +25,25 @@
 - Controls/baselines may break the framework only if cheap, declared CONTROL before launch, and
   reported only as a control.
 
-## Current game: Genome (branch `shared-genome`)
+## Current game: Pixel Genome (branch `pixel-genome`)
+- **Task (USER, 2026-12-23):** moved on from the cheetah (capacity never paid there: an 8-unit
+  backprop net beat 64x64 on plain, commanded-speed and crippled cheetah). Environment with many
+  inputs: MinAtar SpaceInvaders (10x10x6 = 600 binary inputs, 6 actions); backup Asterix.
+  Cheetah result kept on `main`: score met in all 4 seeds (held-out +1149..+1777), N 33-51, cost 0.42-0.78x.
 - **Episode:** the net is regrown from a seed every episode.
-  1. Seed: 17 sensor HNs, 6 motor HNs, ~16 hidden HNs.
-  2. Growth phase (not scored): the growing net drives the body; each HN decides every K steps
-     (staggered) with the shared policy; N grows by division only.
-  3. Scoring phase: net frozen, forward only. Score = return - small fixed cost per axon.
-  Deciding during the scoring phase is a later variant.
-- **HN neuron:** x = tanh(sum w*input + bias), up to ~32 inputs. Sensors read the body, motors drive it.
-- **Policy input (~20, local + dopamine):** own state (output stats, bias, age, degree, role), up to 3
-  own axons (weight, target activity), neighbourhood (activity, alive, free slot, density),
-  dopamine, time in growth.
-- **Policy output:** op (EDIT_W, WIRE, CUT, SET_BIAS, DIVIDE, DIE, NOOP) + target + amount.
-  A divided child starts with no axons.
-- **Targets:** P ~ 2k; N >> P. Yardstick (backprop, already recorded, DESIGN.md): BPTT on the
-  hypernet architecture +1081, 64x64 MLP +1377, at 2.4M body steps.
-- **Success:** scoring-phase cheetah return >= +1081 in every seed, with N >> P and learning cost
-  < 0.1x forward, within 24M body steps per seed (growth steps counted). N need not grow further
-  once the score is reached.
+  1. Seed: one sensor HN per input channel (600), one motor HN per action (6), ~16 hidden HNs.
+  2. Growth phase (not scored): the growing net plays the game; HNs decide with the shared policy;
+     N grows by division only.
+  3. Scoring phase: net frozen, forward only, game to termination (step cap). Score = game return -
+     small fixed cost per axon. Action = argmax of motor HN activity (fixed game rule).
+- **HN neuron:** x = tanh(sum w*input + bias) (or the audited variants: norm). Sensors read the screen.
+- **Policy:** the shared genome (P ~ 800) as on the cheetah game (morph, birth schedules, bundle WIRE
+  with count head, multi-divide). A divided child starts with no axons.
+- **Targets:** N >> P (N >~ 10P). Yardstick: CONTROL backprop (PPO with the MinAtar CNN, fixed step
+  budget), measured and frozen in this file before any ES launch.
+- **Success:** held-out mean scoring return >= 0.785 x yardstick in every seed (0.785 = 1081/1377, the
+  old BPTT-hypernet/MLP ratio), with N >> P and learning cost < 0.1x forward, within 24M env steps per
+  seed (growth steps counted). N need not grow further once the score is reached.
 
 ## Framework vs rules
 - The framework above is fixed. The rules of the game (HN observations, actions, neuron model,
