@@ -1,0 +1,15 @@
+CONTROL img_backprop dataset fashion arm logreg seed 1 params 7850
+epoch 0 loss 0.6510 val 0.8132 best 0.8132 t 0s
+epoch 1 loss 0.5272 val 0.8364 best 0.8364 t 1s
+epoch 2 loss 0.4555 val 0.8432 best 0.8432 t 1s
+epoch 3 loss 0.3786 val 0.8432 best 0.8432 t 1s
+epoch 4 loss 0.4036 val 0.8522 best 0.8522 t 2s
+epoch 5 loss 0.5463 val 0.8510 best 0.8522 t 2s
+epoch 6 loss 0.5555 val 0.8496 best 0.8522 t 2s
+epoch 7 loss 0.4575 val 0.8576 best 0.8576 t 2s
+epoch 8 loss 0.4895 val 0.8568 best 0.8576 t 3s
+epoch 9 loss 0.4531 val 0.8564 best 0.8576 t 3s
+epoch 10 loss 0.3336 val 0.8570 best 0.8576 t 3s
+epoch 11 loss 0.3050 val 0.8556 best 0.8576 t 4s
+epoch 12 loss 0.3569 val 0.8548 best 0.8576 t 4s
+EVAL test_acc 0.8411 best_val 0.8576 epochs 13 wall 4s

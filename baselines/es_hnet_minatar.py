@@ -44,6 +44,10 @@ def layout_any(n_ch: int, H: int):
 
 def build(n_ch: int, H: int, F: int, R: int, wire_seed: int):
     Hg, Wg, sensors, motors, hidden = layout_any(n_ch, H)
+    return wire(Wg, sensors, motors, hidden, H, F, R, wire_seed)
+
+
+def wire(Wg, sensors, motors, hidden, H: int, F: int, R: int, wire_seed: int):
     srcs = np.concatenate([sensors, hidden])                               # source index: 0..S-1 sensors, S.. hidden
     sy, sx = srcs // Wg, srcs % Wg
     rng = np.random.default_rng([wire_seed, 5150])
