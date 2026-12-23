@@ -387,9 +387,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv).
     wR > 0 (--wire-R): WIRE (receiver-owned, or sender-owned sector / key-ranked) scans radius wR instead of R
     (DIVIDE, CUT, obs, dy/dx heads keep R).
-    sfw (--sf-wire 1, needs recv) with sf (n, 3) = policy heads (b, c, d): signed-field WIRE. Each axon j -> i the
-    receiver-owned WIRE makes gets its own weight w_j = clip(ws * (a + b x_j + c ey / r + d ex / r), +-wm), x_j = j's
-    current activity, (ey, ex) = j's offset from i, r = scan radius (wR or R); computed only for made axons
+    sfw (--sf-wire 1) with sf (n, 3) = policy heads (b, c, d): signed-field WIRE. Each axon the WIRE makes (receiver-owned
+    j -> i, or sender-owned i -> j, sector or key-ranked) gets its own weight w_j = clip(ws * (a + b x_j + c ey / r + d ex / r),
+    +-wm), j = the other end (source if recv, target if sender-owned), x_j = j's current activity, (ey, ex) = j's offset
+    from the decider i, r = scan radius (wR or R); computed only for made axons
     (SF_AXON_FL = 16 ops each: read x_j, offset, field, clip). b = c = d = 0 gives the same weight as the bundle weight ws * a."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
@@ -537,8 +538,14 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         b = q
                 fl += nc
                 j = cand[b]
+                wj = w
+                if sf is not None:
+                    if sfw:                                                # signed field over (target x_j, offset / r)
+                        wj = min(max(ws * (a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rs)
+                                           + sf[n, 2] * ((j % W - x0) / rs)), -wm), wm)
+                        fl += SF_AXON_FL
                 in_src[j, in_cnt[j]] = i
-                in_w[j, in_cnt[j]] = w
+                in_w[j, in_cnt[j]] = wj
                 in_cnt[j] += 1
                 out_dst[i, out_cnt[i]] = j
                 out_cnt[i] += 1
@@ -576,8 +583,13 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     cap = FI_m if role[j] == MOTOR else FI
                     if in_cnt[j] >= cap or _find_in(in_src, in_cnt, j, i) >= 0:
                         continue
+                    wj = w
+                    if sf is not None:
+                        if sfw:                                            # signed field over (target x_j, offset / r)
+                            wj = min(max(ws * (a + sf[n, 0] * x[j] + sf[n, 1] * (ey / rs) + sf[n, 2] * (ex / rs)), -wm), wm)
+                            fl += SF_AXON_FL
                     in_src[j, in_cnt[j]] = i
-                    in_w[j, in_cnt[j]] = w
+                    in_w[j, in_cnt[j]] = wj
                     in_cnt[j] += 1
                     out_dst[i, out_cnt[i]] = j
                     out_cnt[i] += 1

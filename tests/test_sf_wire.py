@@ -158,3 +158,69 @@ def test_sender_wire_R_reaches_farther():
         return int(net.out_cnt[i])
     for morph in (0, 1):
         assert wire(0, morph) == 0 and wire(4, morph) == 2
+
+
+SEND_HUM_FOLD = dict(SEND, env="humanoid", H=13, W=2048, io_fold=1, wire_R=8)
+
+
+def test_sender_sf_zero_heads_bit_identical():
+    tot = 0
+    for base in (SEND, dict(SEND, obs_lazy=1), dict(SEND, wire_R=4), dict(SEND, morph=0), SEND_HUM_FOLD):
+        for seed in (0, 1, 2):
+            a, b = _check_identical(base, seed)
+            tot += a["axons"]
+            assert b["pol_fl"] - a["pol_fl"] == b["n_dec"] * GameConfig(**dict(base, sf_wire=1)).spec().sf_flops
+            assert b["learn_fl"] >= a["learn_fl"] + (b["pol_fl"] - a["pol_fl"])
+    assert tot > 0
+
+
+def test_sender_sf_nonzero_heads_change_weights():
+    changed = 0
+    for base in (SEND, dict(SEND, morph=0), SEND_HUM_FOLD):
+        for seed in (0, 1, 2):
+            c0, c1, s0, s1, th0, th1 = _pair(base, seed)
+            th1 = th1.copy()
+            th1[-SF_HEADS:] = 2.0
+            t0, t1 = {}, {}
+            a, b = run_episode(th0, c0, 7, trace=t0), run_episode(th1, c1, 7, trace=t1)
+            if a["axons"]:
+                changed += not np.array_equal(t0["net"].in_w, t1["net"].in_w)
+    assert changed > 0
+    c = GameConfig(**dict(SEND, sf_wire=1, sf_init=1, obs_lazy=1))
+    assert np.isfinite(run_episode(3.0 * c.spec().init(1), c, 7)["score"])
+
+
+def test_sender_field_formula_and_cost():
+    for morph in (1, 0):
+        net = GameConfig(**SEND).net()
+        W, i = net.W, 2 * net.W + 300
+        net.role[i] = SENSOR                                               # sender of any role: same rule
+        tgs = np.array([1 * W + 299, 2 * W + 302, 3 * W + 300, 3 * W + 301])  # offsets (-1,-1), (0,2), (1,0), (1,1)
+        net.role[tgs] = HIDDEN
+        net.x[tgs] = [0.5, -0.25, 0.75, -1.0]
+
+        def run(sfw, sf):
+            n2 = GameConfig(**SEND).net()
+            for k in ("role", "x"):
+                getattr(n2, k)[:] = getattr(net, k)
+            done = np.zeros(N_OPS_ALL, np.int64)
+            no = np.zeros(0, np.int64)
+            fl = apply_ops(np.array([i]), np.array([WIRE]), np.zeros(1, np.int64), np.ones(1, np.int64), np.ones(1, np.int64),
+                           np.array([0.3]), n2.x, n2.ema_m, n2.ema_v, n2.bias, n2.born, n2.role, n2.in_src, n2.in_w, n2.in_cnt,
+                           n2.out_dst, n2.out_cnt, n2.H, W, 2, 32, 32, 0, 0, done, n2.quiet, n2.birth_role, 0, n2.FI_m, morph,
+                           n2.m, n2.chem, np.zeros((1, 4)), np.zeros((1, 6)), no, no, np.zeros(1, np.int64),
+                           np.array([24]), 3.0, 0, 0, sfw, sf)
+            return n2, fl
+        sf = np.array([[0.4, -0.6, 0.8]])
+        n0, f0 = run(0, sf)
+        n1, f1 = run(1, sf)
+        nz, fz = run(1, np.zeros((1, 3)))
+        k = n1.out_cnt[i]
+        assert k == n0.out_cnt[i] and k == (4 if morph else 3)             # sector (1,1): positive dot only
+        assert np.array_equal(n0.in_w, nz.in_w)
+        for q in range(k):
+            j = n1.out_dst[i, q]
+            assert n1.in_cnt[j] == 1 and n0.in_w[j, 0] == 0.3
+            ey, ex = j // W - i // W, j % W - i % W
+            assert np.isclose(n1.in_w[j, 0], np.clip(0.3 + 0.4 * net.x[j] - 0.6 * ey / 2 + 0.8 * ex / 2, -3, 3))
+        assert f1 - f0 == fz - f0 == k * SF_AXON_FL

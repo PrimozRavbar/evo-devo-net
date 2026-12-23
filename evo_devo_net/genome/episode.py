@@ -122,9 +122,9 @@ class GameConfig:
                                    #    hidden/motor HN within R of it gets one ordinary policy decision at t + 1 (all ops), unless it
                                    #    already decides at t + 1; refractory CONTACT_REF steps per HN (from its last triggered call);
                                    #    sensors never triggered; trigger scan ops in learn_fl, the calls in pol_fl
-    sf_wire: int = 0               # 1 (needs wire_recv; no rf_wire): signed-field WIRE. 3 extra policy heads (b, c, d) = tanh(h Wsf + bsf),
-                                   #    zero-initialised; each axon j -> i made by a receiver-owned WIRE gets w_j = clip(ws (a + b x_j +
-                                   #    c ey / r + d ex / r), +-wm): x_j = j's current activity, (ey, ex) = offset of j from i, r = scan
+    sf_wire: int = 0               # 1 (no rf_wire): signed-field WIRE (receiver- or sender-owned). 3 extra policy heads (b, c, d) = tanh(h Wsf + bsf),
+                                   #    zero-initialised; each axon made by WIRE (other end j: source if recv, target if sender-owned) gets w_j = clip(ws (a + b x_j +
+                                   #    c ey / r + d ex / r), +-wm): x_j = j's current activity, (ey, ex) = offset of j from decider i, r = scan
                                    #    radius (wire_R or R); computed only for made axons (net.SF_AXON_FL ops each, in learn_fl)
     sf_init: int = 0               # 1 (needs sf_wire): Wsf initialised like the other output heads (N(0,1)/sqrt(hidden), bias 0), from
                                    #    rng [seed, 999, 1] (separate stream: all other params identical to sf_init 0); 0: heads zero
@@ -168,7 +168,7 @@ class GameConfig:
         e += self.hn_id + (self.n_op_logits() if self.lat_sig else 0)      # then id, then lateral op histogram
         no = self.n_op_logits()
         rf = 1 if self.rf_wire else 0
-        assert self.sf_wire in (0, 1) and (not self.sf_wire or (self.wire_recv and not self.rf_wire)), "sf_wire: wire_recv 1, no rf_wire"
+        assert self.sf_wire in (0, 1) and (not self.sf_wire or not self.rf_wire), "sf_wire: no rf_wire"
         sf = SF_HEADS if self.sf_wire else 0
         assert self.sf_init in (0, 1) and (not self.sf_init or self.sf_wire), "sf_init: needs sf_wire"
         if self.morph:
@@ -203,7 +203,7 @@ class GameConfig:
             nd["cnt"] = np.zeros(no, np.bool_)
         if self.sf_wire:
             nd["sf"] = np.zeros(no, np.bool_)
-            nd["sf"][WIRE] = True                                          # field heads read only by (receiver-owned) WIRE
+            nd["sf"][WIRE] = True                                          # field heads read only by WIRE
         nd["slot"][[EDIT_W, CUT]] = True
         nd["amt"][[EDIT_W, WIRE, SET_BIAS]] = True
         if self.wc():

@@ -103,15 +103,17 @@ def pixel_detail(cfg):
                                "sf_init 1: Wsf ~ N(0,1)/sqrt(hidden) like the other output heads, bsf 0, drawn per genome seed (incl. each "
                                "rs-init candidate) from a separate rng stream [seed, 999, 1], other params identical to sf_init 0"
                                if cfg.sf_init else "Wsf, bsf zero-initialised, no rng draw; rs-init / elite_ga start keep them 0") +
-                               "; ES perturbs them like all params). Each axon j -> i made by a "
-                               f"receiver-owned WIRE gets w_j = clip(ws (a + b x_j + c ey/r + d ex/r), +-wm), ws = {cfg.w_max / 3.0:g} "
+                               "; ES perturbs them like all params). Each axon made by a " + (
+                               "receiver-owned WIRE (j -> i, j = SOURCE)" if cfg.wire_recv else
+                               "sender-owned WIRE (i -> j, j = TARGET; " + ("key-ranked" if cfg.morph else "sector scan") + ")") +
+                               f" gets w_j = clip(ws (a + b x_j + c ey/r + d ex/r), +-wm), ws = {cfg.w_max / 3.0:g} "
                                f"(WIRE_SCALE * w_max / W_MAX), wm = {cfg.w_max}, a = amount, x_j = j's current activity (same x as "
-                               f"forward), (ey, ex) = j's grid offset from i, r = {r} (scan radius); same rule for every source role "
+                               f"forward), (ey, ex) = j's grid offset from the decider i, r = {r} (scan radius); same rule for every role "
                                f"(no per-sensor/per-role case). The offset carries source identity only through the fixed I/O layout "
                                + ("(io_fold: sensor k at a fixed block cell, so (ey, ex) from a given decider encodes which obs index)"
-                                  if cfg.io_fold else "(fixed sensor/motor cells, so (ey, ex) from a given decider encodes which sensor)") +
+                                  if cfg.io_fold else "(fixed sensor/motor cells, so (ey, ex) from a given decider encodes which sensor / motor cell)") +
                                f"; computed only for made axons (<= count-head n), {SF_AXON_FL} ops each (read x_j + offset + field + "
-                               f"clip) in learn_fl; head flops in pol_fl; b = c = d = 0 -> identical to wire_recv")
+                               f"clip) in learn_fl; head flops in pol_fl; b = c = d = 0 -> identical to sf_wire 0")
     if cfg.io_fold:
         from evo_devo_net.genome.humanoid import FOLD_COLS, fold_reach
         d["io_fold_detail"] = (f"compact I/O fold (fixed function of obs/action index only): sensor k at block row k // {FOLD_COLS}, col "
