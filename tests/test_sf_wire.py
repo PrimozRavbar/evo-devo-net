@@ -224,3 +224,51 @@ def test_sender_field_formula_and_cost():
             ey, ex = j // W - i // W, j % W - i % W
             assert np.isclose(n1.in_w[j, 0], np.clip(0.3 + 0.4 * net.x[j] - 0.6 * ey / 2 + 0.8 * ex / 2, -3, 3))
         assert f1 - f0 == fz - f0 == k * SF_AXON_FL
+
+
+def _same_net(c0, c1, th, ep=7):
+    t0, t1 = {}, {}
+    a, b = run_episode(th, c0, ep, trace=t0), run_episode(th, c1, ep, trace=t1)
+    for k in KEYS:
+        assert a[k] == b[k], k
+    for k in NET:
+        assert np.array_equal(getattr(t0["net"], k), getattr(t1["net"], k)), k
+    return a, b
+
+
+def test_staged_heads_exact_with_sf_wire():
+    tot = 0
+    for base in (dict(SEND, obs_lazy=1), dict(SEND, morph=0), SEND_HUM_FOLD, CHE, HUM_FOLD):
+        c0 = GameConfig(**dict(base, sf_wire=1, sf_init=1))
+        c1 = GameConfig(**dict(base, sf_wire=1, sf_init=1, staged_heads=1))
+        for seed in (0, 1, 2):
+            th = 3.0 * c0.spec().init(seed)
+            a, b = _same_net(c0, c1, th)
+            tot += a["axons"]
+            assert b["pol_fl"] < a["pol_fl"] and b["learn_fl"] - b["pol_fl"] == a["learn_fl"] - a["pol_fl"]
+    assert tot > 0
+
+
+def test_sensor_once():
+    for base in (dict(SEND, obs_lazy=1), dict(SEND, obs_lazy=1, sf_wire=1, sf_init=1), SEND_HUM_FOLD):
+        c0 = GameConfig(**base)
+        th = 3.0 * c0.spec().init(1)
+        a, b = _same_net(c0, GameConfig(**dict(base, sensor_once=0)), th)
+        assert a["learn_fl"] == b["learn_fl"]                              # flag off: bit identical
+        c1 = GameConfig(**dict(base, sensor_once=1))
+        t0, t1 = {}, {}
+        a, b = run_episode(th, c0, 7, trace=t0), run_episode(th, c1, 7, trace=t1)
+        net0 = t0["net"]
+        sens = set(np.flatnonzero(net0.role == SENSOR).tolist())
+        def calls(tr, keep):
+            out = {}
+            for t, d, _, _ in tr["dec"]:
+                for i in d.tolist():
+                    if keep(i):
+                        out.setdefault(i, []).append(t)
+            return out
+        s0, s1 = calls(t0, lambda i: i in sens), calls(t1, lambda i: i in sens)
+        assert s1 and all(len(v) == 1 for v in s1.values())              # sensors: one call only
+        assert any(len(v) == 2 for v in s0.values())
+        assert all(s1[i][0] == s0[i][0] for i in s1)                       # same first call
+        assert b["n_dec"] < a["n_dec"] and b["pol_fl"] < a["pol_fl"]

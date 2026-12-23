@@ -209,7 +209,11 @@ class PolicySpec:
             sfo = np.zeros((n, self.n_sf))
             r = need("sf")
             if r.size:
-                sfo[r] = self.sf_heads(theta, h[r])
+                if full:                                                   # same product as act (gemv for n == 1)
+                    sfo[r] = self.sf_heads(theta, h)[r]
+                else:                                                      # dgemm per-element order, as the other heads
+                    Ws, bs = self.unpack(theta)[self.sf_k:self.sf_k + 2]
+                    sfo[r] = np.tanh(_heads(h, Ws, bs, r.astype(np.int64), np.arange(self.n_sf, dtype=np.int64)))
                 cnt[0] += r.size * self.sf_flops
             out = out + (sfo,)
         return out, int(cnt[0])

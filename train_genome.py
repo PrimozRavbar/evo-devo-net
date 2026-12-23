@@ -133,6 +133,10 @@ def pixel_detail(cfg):
                                    "in learn_fl (other), the calls counted in pol (and n_dec / c_dec)")
     if cfg.sensor_passive:
         d["sensor_passive_detail"] = "sensor HNs never scheduled (no policy calls, no ops, no bias/state); clamped; never divide/die"
+    if cfg.sensor_once:
+        d["sensor_once_detail"] = (f"sched birth2 schedule rule: sensor HNs get only their first (birth) policy call, no second call at "
+                                   f"+t2={cfg.t2}; hidden/motor HNs keep both calls; with obs_lazy a sensor leaves the EMA-tracked list "
+                                   "after its call; role checks in learn_fl")
     if cfg.act_softmax:
         d["act_softmax_detail"] = (f"action ~ softmax({cfg.act_softmax} u), inverse CDF of 1 uniform/step, rng [ep_seed, 12, phase] "
                                    "(pair-shared), growth + scoring; readout ops in fwd_fl")

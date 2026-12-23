@@ -10,7 +10,7 @@ import numpy as np
 
 from .body import CMD_OBS, CRIP_OPS, CRIP_SEG, Body, cmd_targets, cripple_schedule, push_schedule
 from .net import (CONTACT_NEVER, CONTACT_REF, contact_trigger)
-from .net import (SF_HEADS, HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMAX, RF_WIRE, lat_obs, rf_wire_apply)
+from .net import (SENSOR, SF_HEADS, HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMAX, RF_WIRE, lat_obs, rf_wire_apply)
 from .net import (BUNDLE, ELIG_OBS, ELIG_RATE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, N_SLOTS, OBS_DIM,
                   OBS_MORPH, SLEEP, Net, apply_ops, birth1e_trigger, build_obs, elig_obs, elig_update, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
@@ -126,6 +126,8 @@ class GameConfig:
                                    #    zero-initialised; each axon made by WIRE (other end j: source if recv, target if sender-owned) gets w_j = clip(ws (a + b x_j +
                                    #    c ey / r + d ex / r), +-wm): x_j = j's current activity, (ey, ex) = offset of j from decider i, r = scan
                                    #    radius (wire_R or R); computed only for made axons (net.SF_AXON_FL ops each, in learn_fl)
+    sensor_once: int = 0           # 1 (sched birth2): sensor HNs get only their first (birth) decision, no second one at +t2;
+                                   #    hidden/motor HNs unchanged (schedule rule; the policy still decides every op)
     sf_init: int = 0               # 1 (needs sf_wire): Wsf initialised like the other output heads (N(0,1)/sqrt(hidden), bias 0), from
                                    #    rng [seed, 999, 1] (separate stream: all other params identical to sf_init 0); 0: heads zero
 
@@ -188,7 +190,8 @@ class GameConfig:
         if self.staged_heads:
             from .policy import blas_order_ok
             assert not (self.sleep or self.rf_wire), "staged_heads: not with sleep / rf_wire"
-            assert blas_order_ok(sp.hidden, sp.n_out), "staged_heads: BLAS order not reproduced at this hidden width"
+            assert blas_order_ok(sp.hidden, sp.n_out) and (not sf or blas_order_ok(sp.hidden, sf)), \
+                "staged_heads: BLAS order not reproduced at this hidden width"
             sp.staged = 1
             sp.needs = self.arg_needs(no)
         return sp
@@ -356,10 +359,11 @@ def birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first) -> tuple[in
     born = born[net.role[born] >= 0]
     first[born] = t + 1
     for c in born:
-        for tt in ((t + 1,) if cfg.sched == "birth1" else (t + 1, t + 1 + cfg.t2)):
+        once = cfg.sched == "birth1" or (cfg.sensor_once and net.role[c] == SENSOR)
+        for tt in ((t + 1,) if once else (t + 1, t + 1 + cfg.t2)):
             if tt < cfg.T_g:
                 buckets[tt].append(int(c))
-    return 2 * n_ev + 4 * born.size, born
+    return 2 * n_ev + (5 if cfg.sensor_once else 4) * born.size, born
 
 
 def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | None = None,
@@ -410,6 +414,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     b1e = cfg.sched == "birth1e"                                           # birth1e: one decision, when a live HN is within R
     assert cfg.sched in ("k", "birth2", "birth1", "birth1e") and not (b2 and cfg.sleep)
     n_ever = int((net.role >= 0).sum())
+    so = bool(cfg.sensor_once)
+    assert cfg.sensor_once in (0, 1) and (not so or cfg.sched == "birth2"), "sensor_once: sched birth2"
     if b2:                                                                 # bucket queue: seed HNs at 0 and t2
         buckets = [[] for _ in range(cfg.T_g)]
         first = np.full(net.C, -1, np.int64)                               # step of the HN's first decision
@@ -424,9 +430,10 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         else:
             first[alive0] = 0
             for tt in ((0,) if b1 else (0, cfg.t2)):
+                q0 = alive0[net.role[alive0] != SENSOR] if (so and tt > 0) else alive0   # sensor_once: no second call
                 if tt < cfg.T_g:
-                    buckets[tt].extend(int(i) for i in alive0)
-        learn_fl += 3 * alive0.size
+                    buckets[tt].extend(int(i) for i in q0)
+        learn_fl += (4 if so else 3) * alive0.size
     lz = bool(cfg.obs_lazy)
     assert cfg.obs_lazy in (0, 1) and (not lz or (b2 and not b1e and not cfg.elig_obs)), "obs_lazy: sched birth2/birth1, no elig_obs"
     if lz:                                                                 # tracked list: seed deciders (queued at t = 0)
@@ -566,13 +573,14 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             learn_fl += 4 + elig_update(t, net.x, net.role, net.quiet, net.in_src, net.in_cnt, net.born, nd, cfg.K,
                                         0 if b2 else 1, cfg.T_g, da_c, ELIG_RATE, tr_src, tr_born, e1, e2)
         if t % cfg.ema_stride == 0 and lz:                                 # obs_lazy: EMA for pending deciders only
-            keep = (net.role[trk] >= 0) & ~net.quiet[trk] & ((first[trk] + lz_off >= t) | (ctrig[trk] >= t))
+            off = np.where(net.role[trk] == SENSOR, 0, lz_off) if so else lz_off   # sensor_once: last call = first
+            keep = (net.role[trk] >= 0) & ~net.quiet[trk] & ((first[trk] + off >= t) | (ctrig[trk] >= t))
             intrk[trk[~keep]] = False
             trk = trk[keep]
             dm = net.x[trk] - net.ema_m[trk]
             net.ema_m[trk] += cfg.ema_rate * dm
             net.ema_v[trk] += cfg.ema_rate * (dm * dm - net.ema_v[trk])
-            f_e = 4 * keep.size + 6 * trk.size                             # filter (3 compares + and) + update per tracked HN
+            f_e = (5 if so else 4) * keep.size + 6 * trk.size              # filter (3 compares + and) + update per tracked HN
             learn_fl += f_e
             obs_fl += f_e
         elif t % cfg.ema_stride == 0:
@@ -584,8 +592,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             if buckets[t]:
                 cand = np.unique(np.array(buckets[t], np.int64))
                 buckets[t] = []
-                learn_fl += 4 * cand.size
-                dec = cand[(net.role[cand] >= 0) & ~net.quiet[cand] & ((first[cand] == t) | ((not b1) & (first[cand] + cfg.t2 == t))
+                learn_fl += (5 if so else 4) * cand.size
+                dec = cand[(net.role[cand] >= 0) & ~net.quiet[cand] & ((first[cand] == t) | ((not b1) & (first[cand] + cfg.t2 == t)
+                                                                       & ~(so & (net.role[cand] == SENSOR)))
                                                                        | (ctrig[cand] == t))]
                 if cd:
                     n_cdec += int((ctrig[dec] == t).sum())                 # triggered calls (never also scheduled: see contact_trigger)
