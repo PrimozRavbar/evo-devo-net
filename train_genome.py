@@ -70,6 +70,11 @@ def parse():
         cfg.run_seed = a.seed
     if cfg.pop_noise > 0:
         cfg.pop = 1
+    if cfg.env == "minatar":                                               # grid from the sensor spacing; declared fixed axon fee
+        from evo_devo_net.genome.minatar_game import C_AXON, grid_shape
+        cfg.H, cfg.W = grid_shape(cfg.px_stride)
+        if cfg.c_axon == GameConfig.c_axon:
+            cfg.c_axon = C_AXON
     if cfg.sleep and cfg.c_dec == GameConfig.c_dec:
         cfg.c_dec = SLEEP_C_DEC                                            # fixed decision cost with --sleep 1 (printed in config)
     return a, cfg
@@ -314,7 +319,9 @@ def evaluate(thetas, seeds, pool):
                          dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr])),
                          dpe=float(np.mean([r["n_dec"] / max(r["n_ever"], 1) for r in rr])),
                          fanin=float(np.mean([r["fanin"] for r in rr])),
-                         fanout=float(np.mean([r["fanout"] for r in rr]))))
+                         fanout=float(np.mean([r["fanout"] for r in rr])),
+                         n_hidden=float(np.mean([r["n_hidden"] for r in rr])), n_wired_s=float(np.mean([r["n_wired_s"] for r in rr])),
+                         len_s=float(np.mean([r["len_s"] for r in rr]))))
     return np.array([d["score"] for d in info]), res, info
 
 
@@ -360,6 +367,11 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
     if a.w_max != GameConfig.w_max or a.fan_out or a.FI != GameConfig.FI:   # quantal synapses: fan-in/out, N, axons
         extra += (f"centre_fanin {cn['fanin']:.2f} centre_fanout {cn['fanout']:.2f} "
                   f"fanin mean {np.mean([r['fanin'] for r in pop]):.2f} fanout mean {np.mean([r['fanout'] for r in pop]):.2f} ")
+    if a.env == "minatar":                                                 # pixel genome: hidden N, wired sensors, fan-in, dec/HN, scoring length
+        extra += (f"centre_ret {cn['ret']:.1f} centre_hidN {cn['n_hidden']:.0f} centre_wired_s {cn['n_wired_s']:.0f} "
+                  f"centre_fanin {cn['fanin']:.2f} centre_dec/HN {cn['dpn']:.2f} centre_len {cn['len_s']:.0f} "
+                  f"hidN mean {np.mean([r['n_hidden'] for r in pop]):.0f} wired_s mean {np.mean([r['n_wired_s'] for r in pop]):.0f} "
+                  f"wired_s max {np.max([r['n_wired_s'] for r in pop])} ")
     log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "

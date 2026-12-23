@@ -1242,3 +1242,44 @@ def test_cripple_episode_shared_counted_and_clean_identical():
     rd = run_episode(th, GameConfig(**{**_B7, "T_s": 300, "cripple": 1, "dr": 0.3}), 5)
     assert rd["ret"] != r1["ret"]
     assert run_episode(th, cfg0, 5)["score"] == rc["score"]                  # back to the standard model afterwards
+
+
+def test_minatar_layout_spacing_and_roles():
+    from evo_devo_net.genome.minatar_game import layout
+    H, W, s, m, h = layout(2, 6, 16)
+    assert (H, W) == (40, 60) and s.size == 600 and m.size == 6 and h.size == 16
+    assert len(set(s.tolist()) | set(m.tolist()) | set(h.tolist())) == 622
+    occ = np.zeros((H, W), bool)
+    occ.flat[s] = True
+    for c in s:                                                            # every sensor: its 8 neighbours are free cells
+        y, x = divmod(int(c), W)
+        nb = occ[max(y - 1, 0):y + 2, max(x - 1, 0):x + 2]
+        assert nb.sum() == 1
+    assert len({int(c) // W for c in m}) == 1 and not occ[int(m[0]) // W].any()
+    cfg = GameConfig(env="minatar", H=H, W=W)
+    net = cfg.net()
+    assert (net.role[s] == SENSOR).all() and (net.role[m] == MOTOR).all() and (net.role == HIDDEN).sum() == 16
+    assert net.n_axons() == 0 and net.n_alive() == 622
+
+
+def test_minatar_action_tiebreak_and_sensor_input():
+    from evo_devo_net.genome.minatar_game import MinAtarGame, action_of
+    assert action_of(np.zeros(6)) == 0 and action_of(np.array([0, .5, .5, 0, 0, 0])) == 1
+    g = MinAtarGame("space_invaders")
+    g.start(3, 0)
+    x = g.sensors()
+    assert x.size == 600 and set(np.unique(x)) <= {-1.0, 1.0}
+    st = g.env.state()
+    assert x[(4 * 10 + 7) * 6 + 2] == 2 * float(st[4, 7, 2]) - 1
+
+
+def test_minatar_episode_frozen_seeded_and_counted():
+    cfg = GameConfig(env="minatar", H=40, W=60, T_g=120, T_s=200, det=2, run_seed=0, morph=1, hidden=11,
+                     multi_divide=1, norm=1, bundle=24, sched="birth2", t2=50, c_axon=1e-4)
+    th = 3 * cfg.spec().init(1)
+    r1, r2 = run_episode(th, cfg, 5), run_episode(th, cfg, 5)              # same episode seed -> identical (sticky keyed)
+    for k in ("score", "ret", "N", "axons", "len_s", "fwd_fl", "learn_fl"):
+        assert r1[k] == r2[k]
+    assert 1 <= r1["len_s"] <= 200 and r1["steps"] == 120 + r1["len_s"]
+    assert abs(r1["score"] - (r1["ret"] - 1e-4 * r1["axons"] - cfg.c_dec * r1["n_dec"])) < 1e-12
+    assert r1["n_hidden"] == r1["N"] - 606

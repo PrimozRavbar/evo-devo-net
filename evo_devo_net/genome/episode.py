@@ -76,6 +76,9 @@ class GameConfig:
                                    #    growth [ep_seed, 10, 0], scoring [ep_seed, 10, 1], pair-shared) on the per-Body model copy
                                    #    (on top of dr); never observed; reward unchanged; schedule + gear writes in rule_fl
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
+    env: str = "cheetah"           # "minatar": Pixel Genome on MinAtar (minatar_game.py); H, W set from px_stride by train_genome
+    game: str = "space_invaders"   # minatar game
+    px_stride: int = 2             # minatar: sensor spacing s (pixel block 2s x 3s, grid 20s x 30s)
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -84,6 +87,11 @@ class GameConfig:
         return self.fan_out if self.fan_out > 0 else self.FO
 
     def net(self) -> Net:
+        if self.env == "minatar":
+            lay = _px_layout(self.px_stride, self.game, self.n_hidden0)
+            return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, norm=self.norm,
+                       n_obs=lay[2].size, px_layout=lay)
+        assert self.env == "cheetah"
         return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
@@ -103,6 +111,23 @@ class GameConfig:
 
 
 _BODY = None
+_PX = {}
+_GAME = {}
+
+
+def _px_layout(stride, game, n_hidden0):
+    from .minatar_game import layout, n_channels
+    k = (stride, game, n_hidden0)
+    if k not in _PX:
+        _PX[k] = layout(stride, n_channels(game), n_hidden0)
+    return _PX[k]
+
+
+def _game(game):
+    from .minatar_game import MinAtarGame
+    if game not in _GAME:
+        _GAME[game] = MinAtarGame(game)
+    return _GAME[game]
 
 
 def _body():
@@ -193,7 +218,17 @@ def birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first) -> tuple[in
 def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | None = None,
                 trace: dict | None = None) -> dict:
     spec = cfg.spec()
-    body = _body()
+    mx = cfg.env == "minatar"
+    if mx:
+        from .minatar_game import N_ACT, action_of
+        assert not (cfg.pools or cfg.motor_units or cfg.rf_sensors or cfg.pop or cfg.unit_noise or cfg.periph_noise
+                    or cfg.binary or cfg.motor_mean or cfg.dr or cfg.push or cfg.cmd or cfg.cripple or cfg.syn_fail
+                    or cfg.hn_fail), "minatar: cheetah-only rules off"
+        mg = _game(cfg.game)
+        body = None
+    else:
+        body = _body()
+    n_reset = 0
     if net is None:
         net = cfg.net()
     phase = np.arange(net.C) % cfg.K
@@ -241,9 +276,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     n_dec = 0
     obs_buf = np.zeros((net.C, spec.obs_dim))
     # ---- growth
-    sim_w0 = body.sim_wall
-    rule_fl = (body.set_params(ep_seed, cfg.dr, copy_=True) if cfg.cripple else
-               body.set_params(ep_seed, cfg.dr))                           # dr = 0: the standard model (asserted nominal)
+    sim_w0 = body.sim_wall if not mx else 0.0
+    rule_fl = 0 if mx else (body.set_params(ep_seed, cfg.dr, copy_=True) if cfg.cripple else
+                            body.set_params(ep_seed, cfg.dr))              # dr = 0: the standard model (asserted nominal)
     assert cfg.cripple in (0, 1)
     if cfg.cripple:                                                        # damage schedule: game side, ops in rule_fl
         cj_g, cg_g = cripple_schedule(ep_seed, 0, cfg.T_g)
@@ -253,13 +288,19 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if cfg.cmd:                                                            # command schedule: game side, ops logged in rule_fl
         v_g, v_s = cmd_targets(ep_seed, 0, cfg.T_g), cmd_targets(ep_seed, 1, cfg.T_s)
         rule_fl += 2 * (len(v_g) + len(v_s))                               # one lookup + one subtract per step
-    body.reset(np.random.default_rng([ep_seed, 0]))
+    if mx:
+        mg.start(ep_seed, 0)
+    else:
+        body.reset(np.random.default_rng([ep_seed, 0]))
     r_ema, grow_ret = 0.0, 0.0
     t0 = time.time()
     for t in range(cfg.T_g):
         if cfg.cripple and t % CRIP_SEG == 0:
             body.set_cripple(int(cj_g[t // CRIP_SEG]), float(cg_g[t // CRIP_SEG]))
-        fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_g[t] / CMD_OBS), t)
+        if mx:
+            fwd_fl += net.step(mg.sensors(), t)
+        else:
+            fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_g[t] / CMD_OBS), t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(t)
         if cfg.pop and cfg.pop_noise:
@@ -271,7 +312,14 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             ro_fl += fl                                                    # block-mean readout: logged separately
         else:
             fwd_fl += fl
-        r = body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_g[t])
+        if mx:
+            fwd_fl += N_ACT                                                # argmax readout
+            r, gd = mg.step(action_of(u_m))
+            if gd:                                                         # growth: auto-reset on game over
+                mg.reset()
+                n_reset += 1
+        else:
+            r = body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_g[t])
         grow_ret += r
         dopamine = r - r_ema
         r_ema += cfg.dopa_rate * (r - r_ema)
@@ -376,11 +424,15 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         f_p = 16 * len(pushes) + cfg.T_s                                   # draws + set/clear per push, 1 check per step
         rule_fl += f_p
         learn_fl += f_p
-    body.reset(np.random.default_rng([ep_seed, 1]))
-    assert not body.d.xfrc_applied.any()                                   # no force left over (reset zeroes it)
+    if mx:
+        mg.start(ep_seed, 1)
+    else:
+        body.reset(np.random.default_rng([ep_seed, 1]))
+        assert not body.d.xfrc_applied.any()                               # no force left over (reset zeroes it)
     net.x[:] = 0.0
     ret = 0.0
-    for t in range(cfg.T_s):
+    n_s = cfg.T_s
+    for t in range(cfg.T_s if not mx else 0):
         if cfg.cripple and t % CRIP_SEG == 0:
             body.set_cripple(int(cj_s[t // CRIP_SEG]), float(cg_s[t // CRIP_SEG]))
         fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_s[t] / CMD_OBS), cfg.T_g + t)
@@ -401,6 +453,16 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         ret += body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_s[t])
         if f_push is not None:
             body.set_push(None)
+    if mx:                                                                 # frozen scoring to game over or the T_s cap
+        for t in range(cfg.T_s):
+            fwd_fl += net.step(mg.sensors(), cfg.T_g + t)
+            u_m, fl = net.motor_out()
+            fwd_fl += fl + N_ACT
+            r, gd = mg.step(action_of(u_m))
+            ret += r
+            if gd:
+                n_s = t + 1
+                break
     t2 = time.time()
     net.in_w_fwd = None
     for a, b in zip(snap, net.snapshot()):
@@ -408,6 +470,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     if trace is not None:
         trace["net"] = net
     return dict(score=ret - cfg.c_axon * ax_end - cfg.c_dec * n_dec, ret=ret,
-                ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, fanout=fanout, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, rule_fl=rule_fl, n_ax_fail=n_ax_fail, n_push=len(pushes), sim_wall=body.sim_wall - sim_w0, grow_ret=grow_ret, N=n_end, axons=ax_end,
-                ops=ops, done=done, steps=cfg.T_g + cfg.T_s, fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
+                ax_cost=cfg.c_axon * ax_end, n_ever=n_ever, fanin=fanin, fanout=fanout, dec_cost=cfg.c_dec * n_dec, n_wake=int(wk[0]), n_motor=n_motor, n_srow=n_srow, noise_fl=noise_fl + net.noise_acc, ro_fl=ro_fl, rule_fl=rule_fl, n_ax_fail=n_ax_fail, n_push=len(pushes), sim_wall=(body.sim_wall - sim_w0) if not mx else 0.0, grow_ret=grow_ret, N=n_end, axons=ax_end,
+                ops=ops, done=done, steps=cfg.T_g + n_s, len_s=n_s, n_reset=n_reset,
+                n_hidden=int((net.role == 2).sum()), n_wired_s=int((net.out_cnt[net.sensors] > 0).sum()), fwd_fl=fwd_fl, learn_fl=learn_fl, n_dec=n_dec,
                 wall_g=t1 - t0, wall_s=t2 - t1)

@@ -505,7 +505,7 @@ class Net:
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
                  rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0,
-                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17):
+                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17, px_layout=None):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -549,10 +549,18 @@ class Net:
         self.chem = np.zeros((2, C))                                       # chemical field (morph; written only by SECRETE)
         self.cx, self.pos_scale = W // 2, sensor_span / 2.0
         cx = W // 2
-        assert n_obs in (17, 18) and (n_obs == 17 or not (self.pools or self.rf or self.pop or self.binary)), \
+        self.px = px_layout is not None                                    # MinAtar pixel sheet (minatar_game.layout)
+        if self.px:
+            assert not (self.pools or self.motor_units or self.rf or self.pop or self.binary or self.periph_noise or self.unit_noise)
+            pH, pW, ps, pm, ph = px_layout
+            assert (pH, pW) == (H, W) and n_obs == ps.size, "minatar grid / sensor count mismatch"
+            self.pos_scale = W / 2.0
+        assert self.px or n_obs in (17, 18) and (n_obs == 17 or not (self.pools or self.rf or self.pop or self.binary)), \
             "n_obs 18 (cmd channel) only with the plain sensor row"
         self.n_obs = n_obs
-        if self.pools:
+        if self.px:
+            self.sensors, self.motors = ps.copy(), pm.copy()
+        elif self.pools:
             # body map: sensor row 0, columns [s0, s0 + 17 bs) in 17 blocks; motor row H-1, [m0, m0 + 6 bm) in 6 blocks
             bs, bm = sensor_span // 17, motor_span // 6
             s0, m0 = cx - sensor_span // 2, cx - motor_span // 2
@@ -611,7 +619,7 @@ class Net:
         rows = max(1, min(side, H - 2))
         cols = int(np.ceil(n_hidden0 / rows))
         r0 = max(1, H // 2 - rows // 2)
-        hid = [(r0 + k // cols) * W + cx - cols // 2 + k % cols for k in range(n_hidden0)]
+        hid = [(r0 + k // cols) * W + cx - cols // 2 + k % cols for k in range(n_hidden0)] if not self.px else list(ph)
         self.role[self.sensors] = SENSOR
         self.role[self.motors] = MOTOR
         self.role[np.array(hid, np.int64)] = HIDDEN
@@ -668,6 +676,9 @@ class Net:
                 z, nf = self.gauss(t + 2 * 10 ** 7, cols, self.io_rep_CONTROL)
                 self.x[cols] += self.pop_noise * z
                 self.noise_acc += nf
+        elif self.px:                                                      # MinAtar: sensor = 2 * bit - 1 (clamped, given)
+            self.x[self.sensors] = obs_n
+            fl += self.sensors.size
         elif self.rf:                                                      # row-0 sensors: Gaussian receptive fields
             cols = np.flatnonzero((self.role[: self.W] == SENSOR) & (self.s_blk >= 0))
             d = obs_n[self.s_blk[cols]] - self.rf_c[cols]
