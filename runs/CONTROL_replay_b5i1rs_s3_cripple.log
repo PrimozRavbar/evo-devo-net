@@ -1,0 +1,3 @@
+CONTROL: cripple overridden to 1
+CONTROL: dr overridden to 0.3
+checkpoints/genome_full_b5i1rs_s3.npz.pkl cripple 1 dr 0.3 rule_on heldout16 score mean 1030.7 sd 358.3 min 288.5 max 1479.5 ret mean 1030.7 N mean 50.9 axons mean 168.4  |  checkpoints/genome_full_b5i1rs_s3.npz.pkl cripple 1 dr 0.3 clean heldout16 score mean 1776.8 sd 109.4 min 1565.1 max 2042.2 ret mean 1776.8 N mean 50.8 axons mean 167.7

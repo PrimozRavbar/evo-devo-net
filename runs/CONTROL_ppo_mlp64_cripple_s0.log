@@ -1,0 +1,187 @@
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+policy mlp hidden 64 layers 2 task cripple dr 0.3: 5708 trainable parameters
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+WARNING: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+
+it    1  steps  0.02M  ret   -294.5  vel -0.11  std 0.60  (2s)
+it    2  steps  0.03M  ret   -223.4  vel -0.04  std 0.60  (3s)
+it    3  steps  0.05M  ret   -195.1  vel -0.01  std 0.60  (5s)
+it    4  steps  0.06M  ret   -176.4  vel +0.01  std 0.60  (6s)
+it    5  steps  0.08M  ret   -178.2  vel +0.01  std 0.59  (8s)
+it    6  steps  0.10M  ret   -157.6  vel +0.03  std 0.59  (10s)
+it    7  steps  0.11M  ret   -139.7  vel +0.04  std 0.58  (11s)
+it    8  steps  0.13M  ret   -160.2  vel +0.02  std 0.58  (13s)
+it    9  steps  0.14M  ret   -146.2  vel +0.03  std 0.58  (15s)
+it   10  steps  0.16M  ret   -164.7  vel +0.02  std 0.57  (17s)
+it   11  steps  0.18M  ret   -132.4  vel +0.05  std 0.57  (18s)
+it   12  steps  0.19M  ret   -137.2  vel +0.04  std 0.57  (20s)
+it   13  steps  0.21M  ret   -134.5  vel +0.04  std 0.56  (21s)
+it   14  steps  0.22M  ret   -116.8  vel +0.06  std 0.56  (23s)
+it   15  steps  0.24M  ret   -125.0  vel +0.05  std 0.55  (24s)
+it   16  steps  0.26M  ret   -142.5  vel +0.03  std 0.55  (26s)
+it   17  steps  0.27M  ret   -108.7  vel +0.07  std 0.55  (28s)
+it   18  steps  0.29M  ret   -129.6  vel +0.04  std 0.54  (29s)
+it   19  steps  0.30M  ret   -123.5  vel +0.05  std 0.54  (31s)
+it   20  steps  0.32M  ret    -82.0  vel +0.09  std 0.53  (33s)
+it   21  steps  0.34M  ret   -118.5  vel +0.05  std 0.53  (34s)
+it   22  steps  0.35M  ret    -70.8  vel +0.10  std 0.52  (36s)
+it   23  steps  0.37M  ret    -82.8  vel +0.09  std 0.52  (37s)
+it   24  steps  0.38M  ret    -48.5  vel +0.12  std 0.51  (39s)
+it   25  steps  0.40M  ret    -72.2  vel +0.10  std 0.51  (41s)
+it   26  steps  0.42M  ret    -29.5  vel +0.14  std 0.50  (42s)
+it   27  steps  0.43M  ret    -28.5  vel +0.14  std 0.50  (44s)
+it   28  steps  0.45M  ret     +8.3  vel +0.18  std 0.50  (46s)
+it   29  steps  0.46M  ret    -46.8  vel +0.12  std 0.49  (48s)
+it   30  steps  0.48M  ret    +11.1  vel +0.18  std 0.49  (49s)
+it   31  steps  0.50M  ret    +23.1  vel +0.20  std 0.49  (51s)
+it   32  steps  0.51M  ret    +54.3  vel +0.23  std 0.48  (52s)
+it   33  steps  0.53M  ret    +74.6  vel +0.25  std 0.48  (54s)
+it   34  steps  0.54M  ret    +44.4  vel +0.22  std 0.47  (55s)
+it   35  steps  0.56M  ret   +103.2  vel +0.28  std 0.47  (57s)
+it   36  steps  0.58M  ret    +74.2  vel +0.26  std 0.47  (58s)
+it   37  steps  0.59M  ret   +112.4  vel +0.30  std 0.46  (60s)
+it   38  steps  0.61M  ret   +217.0  vel +0.41  std 0.46  (61s)
+it   39  steps  0.62M  ret   +146.3  vel +0.33  std 0.46  (63s)
+it   40  steps  0.64M  ret   +138.3  vel +0.33  std 0.46  (64s)
+it   41  steps  0.66M  ret   +111.0  vel +0.29  std 0.45  (66s)
+it   42  steps  0.67M  ret   +181.3  vel +0.37  std 0.45  (68s)
+it   43  steps  0.69M  ret   +150.9  vel +0.34  std 0.44  (69s)
+it   44  steps  0.70M  ret   +248.0  vel +0.44  std 0.44  (71s)
+it   45  steps  0.72M  ret   +254.7  vel +0.46  std 0.44  (72s)
+it   46  steps  0.74M  ret   +295.8  vel +0.50  std 0.43  (74s)
+it   47  steps  0.75M  ret   +310.0  vel +0.52  std 0.43  (76s)
+it   48  steps  0.77M  ret   +113.1  vel +0.32  std 0.43  (78s)
+it   49  steps  0.78M  ret   +336.0  vel +0.55  std 0.43  (81s)
+it   50  steps  0.80M  ret   +321.5  vel +0.54  std 0.43  (83s)
+it   51  steps  0.82M  ret   +287.1  vel +0.50  std 0.42  (85s)
+it   52  steps  0.83M  ret   +438.8  vel +0.66  std 0.42  (87s)
+it   53  steps  0.85M  ret   +320.8  vel +0.54  std 0.42  (88s)
+it   54  steps  0.86M  ret   +393.7  vel +0.61  std 0.42  (89s)
+it   55  steps  0.88M  ret   +378.0  vel +0.60  std 0.41  (91s)
+it   56  steps  0.90M  ret   +404.3  vel +0.63  std 0.41  (92s)
+it   57  steps  0.91M  ret   +440.0  vel +0.67  std 0.41  (94s)
+it   58  steps  0.93M  ret   +439.0  vel +0.66  std 0.40  (95s)
+it   59  steps  0.94M  ret   +387.3  vel +0.61  std 0.40  (97s)
+it   60  steps  0.96M  ret   +391.5  vel +0.62  std 0.40  (98s)
+it   61  steps  0.98M  ret   +400.5  vel +0.63  std 0.40  (100s)
+it   62  steps  0.99M  ret   +492.9  vel +0.73  std 0.39  (102s)
+it   63  steps  1.01M  ret   +404.1  vel +0.65  std 0.39  (103s)
+it   64  steps  1.02M  ret   +448.0  vel +0.68  std 0.39  (105s)
+it   65  steps  1.04M  ret   +347.3  vel +0.58  std 0.39  (107s)
+it   66  steps  1.06M  ret   +332.3  vel +0.57  std 0.38  (108s)
+it   67  steps  1.07M  ret   +473.5  vel +0.71  std 0.38  (110s)
+it   68  steps  1.09M  ret   +471.1  vel +0.71  std 0.38  (112s)
+it   69  steps  1.10M  ret   +510.7  vel +0.76  std 0.38  (114s)
+it   70  steps  1.12M  ret   +487.7  vel +0.74  std 0.38  (115s)
+it   71  steps  1.14M  ret   +556.9  vel +0.81  std 0.37  (117s)
+it   72  steps  1.15M  ret   +559.9  vel +0.81  std 0.37  (118s)
+it   73  steps  1.17M  ret   +432.4  vel +0.68  std 0.37  (120s)
+it   74  steps  1.18M  ret   +493.2  vel +0.74  std 0.36  (121s)
+it   75  steps  1.20M  ret   +533.8  vel +0.80  std 0.36  (122s)
+it   76  steps  1.22M  ret   +538.7  vel +0.80  std 0.36  (124s)
+it   77  steps  1.23M  ret   +556.4  vel +0.81  std 0.36  (126s)
+it   78  steps  1.25M  ret   +490.7  vel +0.74  std 0.35  (129s)
+it   79  steps  1.26M  ret   +510.8  vel +0.77  std 0.35  (131s)
+it   80  steps  1.28M  ret   +523.9  vel +0.79  std 0.35  (133s)
+it   81  steps  1.30M  ret   +601.7  vel +0.87  std 0.35  (136s)
+it   82  steps  1.31M  ret   +583.0  vel +0.85  std 0.35  (138s)
+it   83  steps  1.33M  ret   +498.6  vel +0.76  std 0.34  (140s)
+it   84  steps  1.34M  ret   +570.0  vel +0.83  std 0.34  (141s)
+it   85  steps  1.36M  ret   +539.6  vel +0.82  std 0.34  (143s)
+it   86  steps  1.38M  ret   +602.5  vel +0.87  std 0.34  (145s)
+it   87  steps  1.39M  ret   +694.9  vel +0.96  std 0.33  (147s)
+it   88  steps  1.41M  ret   +558.7  vel +0.82  std 0.33  (148s)
+it   89  steps  1.42M  ret   +626.2  vel +0.90  std 0.33  (150s)
+it   90  steps  1.44M  ret   +622.2  vel +0.88  std 0.33  (152s)
+it   91  steps  1.46M  ret   +650.9  vel +0.92  std 0.33  (153s)
+it   92  steps  1.47M  ret   +610.4  vel +0.88  std 0.32  (155s)
+it   93  steps  1.49M  ret   +501.2  vel +0.76  std 0.32  (156s)
+it   94  steps  1.50M  ret   +666.7  vel +0.94  std 0.32  (158s)
+it   95  steps  1.52M  ret   +497.5  vel +0.76  std 0.32  (159s)
+it   96  steps  1.54M  ret   +550.1  vel +0.82  std 0.32  (161s)
+it   97  steps  1.55M  ret   +610.5  vel +0.88  std 0.32  (162s)
+it   98  steps  1.57M  ret   +673.8  vel +0.94  std 0.31  (164s)
+it   99  steps  1.58M  ret   +691.3  vel +0.98  std 0.31  (166s)
+it  100  steps  1.60M  ret   +709.1  vel +0.98  std 0.31  (168s)
+it  101  steps  1.62M  ret   +563.0  vel +0.83  std 0.31  (170s)
+it  102  steps  1.63M  ret   +560.0  vel +0.83  std 0.31  (173s)
+it  103  steps  1.65M  ret   +734.4  vel +1.01  std 0.30  (176s)
+it  104  steps  1.66M  ret   +652.2  vel +0.93  std 0.30  (178s)
+it  105  steps  1.68M  ret   +626.5  vel +0.90  std 0.30  (181s)
+it  106  steps  1.70M  ret   +647.5  vel +0.93  std 0.30  (183s)
+it  107  steps  1.71M  ret   +641.6  vel +0.92  std 0.30  (185s)
+it  108  steps  1.73M  ret   +750.4  vel +1.03  std 0.30  (186s)
+it  109  steps  1.74M  ret   +609.4  vel +0.88  std 0.30  (187s)
+it  110  steps  1.76M  ret   +612.4  vel +0.89  std 0.30  (189s)
+it  111  steps  1.78M  ret   +647.6  vel +0.91  std 0.29  (191s)
+it  112  steps  1.79M  ret   +521.2  vel +0.80  std 0.29  (193s)
+it  113  steps  1.81M  ret   +653.9  vel +0.93  std 0.29  (194s)
+it  114  steps  1.82M  ret   +673.9  vel +0.96  std 0.29  (196s)
+it  115  steps  1.84M  ret   +676.5  vel +0.95  std 0.29  (197s)
+it  116  steps  1.86M  ret   +755.3  vel +1.03  std 0.29  (199s)
+it  117  steps  1.87M  ret   +652.5  vel +0.94  std 0.29  (200s)
+it  118  steps  1.89M  ret   +739.5  vel +1.03  std 0.29  (202s)
+it  119  steps  1.90M  ret   +736.3  vel +1.02  std 0.29  (203s)
+it  120  steps  1.92M  ret   +617.1  vel +0.90  std 0.28  (205s)
+it  121  steps  1.94M  ret   +644.3  vel +0.93  std 0.28  (207s)
+it  122  steps  1.95M  ret   +689.8  vel +0.98  std 0.28  (208s)
+it  123  steps  1.97M  ret   +606.4  vel +0.90  std 0.28  (210s)
+it  124  steps  1.98M  ret   +537.5  vel +0.82  std 0.28  (212s)
+it  125  steps  2.00M  ret   +691.4  vel +0.98  std 0.28  (213s)
+it  126  steps  2.02M  ret   +714.2  vel +1.00  std 0.28  (215s)
+it  127  steps  2.03M  ret   +799.8  vel +1.10  std 0.28  (217s)
+it  128  steps  2.05M  ret   +482.8  vel +0.76  std 0.27  (218s)
+it  129  steps  2.06M  ret   +669.7  vel +0.96  std 0.27  (220s)
+it  130  steps  2.08M  ret   +729.7  vel +1.02  std 0.27  (222s)
+it  131  steps  2.10M  ret   +750.3  vel +1.04  std 0.27  (223s)
+it  132  steps  2.11M  ret   +589.6  vel +0.87  std 0.27  (225s)
+it  133  steps  2.13M  ret   +630.4  vel +0.92  std 0.27  (227s)
+it  134  steps  2.14M  ret   +737.5  vel +1.03  std 0.27  (228s)
+it  135  steps  2.16M  ret   +716.5  vel +1.01  std 0.26  (230s)
+it  136  steps  2.18M  ret   +709.2  vel +0.99  std 0.26  (231s)
+it  137  steps  2.19M  ret   +700.7  vel +0.98  std 0.26  (233s)
+it  138  steps  2.21M  ret   +735.2  vel +1.02  std 0.26  (234s)
+it  139  steps  2.22M  ret   +648.5  vel +0.92  std 0.26  (236s)
+it  140  steps  2.24M  ret   +791.7  vel +1.07  std 0.26  (238s)
+it  141  steps  2.26M  ret   +854.4  vel +1.14  std 0.26  (239s)
+it  142  steps  2.27M  ret   +663.5  vel +0.95  std 0.26  (241s)
+it  143  steps  2.29M  ret   +685.9  vel +0.97  std 0.26  (242s)
+it  144  steps  2.30M  ret   +719.0  vel +1.00  std 0.25  (244s)
+it  145  steps  2.32M  ret   +731.5  vel +1.02  std 0.25  (245s)
+it  146  steps  2.34M  ret   +673.8  vel +0.96  std 0.25  (247s)
+it  147  steps  2.35M  ret   +832.3  vel +1.12  std 0.25  (248s)
+it  148  steps  2.37M  ret   +896.3  vel +1.19  std 0.25  (249s)
+it  149  steps  2.38M  ret   +619.1  vel +0.91  std 0.25  (251s)
+it  150  steps  2.40M  ret   +796.1  vel +1.09  std 0.25  (252s)

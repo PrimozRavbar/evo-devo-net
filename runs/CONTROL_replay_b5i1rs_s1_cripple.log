@@ -1,0 +1,4 @@
+CONTROL: cripple overridden to 1
+CONTROL: dr overridden to 0.3
+: compiler attribute 'settotalmass' is deprecated and will be removed in a future release: scale the masses and densities in the model, or call mj_setTotalmass and mj_setConst on the compiled model
+checkpoints/genome_full_b5i1rs_s1.npz.pkl cripple 1 dr 0.3 rule_on heldout16 score mean 609.2 sd 399.1 min -393.7 max 1225.2 ret mean 609.2 N mean 39.0 axons mean 123.0  |  checkpoints/genome_full_b5i1rs_s1.npz.pkl cripple 1 dr 0.3 clean heldout16 score mean 1744.7 sd 132.9 min 1388.8 max 1892.1 ret mean 1744.7 N mean 39.0 axons mean 123.0
