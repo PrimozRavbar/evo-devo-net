@@ -1,7 +1,8 @@
 """BASELINE / CONTROL ONLY, not part of the system: standard PPO (backprop, discrete categorical) on MinAtar.
 
 Capacity pre-check for the Pixel Genome game: does a big net beat a tiny one on this game?
---game space_invaders | asterix (MinAtar 1.0.15), sticky actions --sticky 0.1 (default), all 6 actions,
+--game space_invaders | asterix (MinAtar 1.0.15) | tetris (baselines/tasks/tetris.py: 21x10x2 obs, own sticky 0, default
+cap 5000), sticky actions --sticky 0.1 (default), all 6 actions,
 obs = the 10x10xC binary screen (float 0/1).
 --policy cnn: the MinAtar-paper network: Conv2d(C, 16, 3x3, stride 1, no padding), ReLU, flatten (16*8*8), FC 128, ReLU, head.
 --policy mlp --hidden H --layers L: flatten (100*C) -> L tanh layers of H -> head (h8: H=8 L=1; mlp256: H=256 L=1).
@@ -23,14 +24,18 @@ import time
 import numpy as np
 import torch
 import torch.nn as nn
-from minatar import Environment
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from baselines.tasks.tetris import default_cap, make_env as Environment  # noqa: E402  (MinAtar or --game tetris)
 
 
-def make_net(kind, C, out, hidden, layers):
+def make_net(kind, C, out, hidden, layers, Hs=10, Ws=10):
     if kind == "cnn":
         return nn.Sequential(nn.Conv2d(C, 16, 3, 1), nn.ReLU(), nn.Flatten(),
-                             nn.Linear(16 * 8 * 8, 128), nn.ReLU(), nn.Linear(128, out))
-    mods, d = [nn.Flatten()], 100 * C
+                             nn.Linear(16 * (Hs - 2) * (Ws - 2), 128), nn.ReLU(), nn.Linear(128, out))
+    mods, d = [nn.Flatten()], Hs * Ws * C
     for _ in range(layers):
         mods += [nn.Linear(d, hidden), nn.Tanh()]
         d = hidden
@@ -39,7 +44,7 @@ def make_net(kind, C, out, hidden, layers):
 
 
 def obs_of(env):
-    return np.transpose(env.state(), (2, 0, 1)).astype(np.float32)   # (C,10,10)
+    return np.transpose(env.state(), (2, 0, 1)).astype(np.float32)   # (C,H,W)
 
 
 def run_episode(env, pick, cap):
@@ -98,12 +103,13 @@ def main():
     p.add_argument("--gamma", type=float, default=0.99)
     p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--sticky", type=float, default=0.1)
-    p.add_argument("--cap", type=int, default=1000)
+    p.add_argument("--cap", type=int, default=0, help="0: 1000 (MinAtar), 5000 (tetris)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--max-iters", type=int, default=0, help="stop after this many iterations (timing)")
     p.add_argument("--random", type=int, default=0, help="random-policy episodes instead of PPO")
     a = p.parse_args()
+    a.cap = default_cap(a.game, a.cap)
     torch.set_num_threads(a.threads)
     print("ARGS", vars(a), flush=True)
     if a.random:
@@ -114,9 +120,9 @@ def main():
     for b, e in enumerate(envs):
         e.seed(a.seed * 1000 + b)
         e.reset()
-    C = envs[0].state_shape()[2]
-    actor = make_net(a.policy, C, 6, a.hidden, a.layers)
-    critic = make_net(a.policy, C, 1, a.hidden, a.layers)
+    Hs, Ws, C = envs[0].state_shape()
+    actor = make_net(a.policy, C, 6, a.hidden, a.layers, Hs, Ws)
+    critic = make_net(a.policy, C, 1, a.hidden, a.layers, Hs, Ws)
     params = list(actor.parameters()) + list(critic.parameters())
     print(f"PARAMS actor {sum(q.numel() for q in actor.parameters())} critic {sum(q.numel() for q in critic.parameters())}", flush=True)
     opt = torch.optim.Adam(params, lr=a.lr, eps=1e-5)
@@ -131,7 +137,7 @@ def main():
             break
         for g in opt.param_groups:
             g["lr"] = a.lr * (1 - it / n_iter)
-        O = np.zeros((T, B, C, 10, 10), np.float32)
+        O = np.zeros((T, B, C, Hs, Ws), np.float32)
         A = np.zeros((T, B), np.int64)
         LP = np.zeros((T, B), np.float32)
         V = np.zeros((T + 1, B), np.float32)
@@ -171,7 +177,7 @@ def main():
             last = delta + a.gamma * a.lam * nonterm * last
             adv[t] = last
         ret = adv + V[:T]
-        fO = torch.from_numpy(O.reshape(T * B, C, 10, 10))
+        fO = torch.from_numpy(O.reshape(T * B, C, Hs, Ws))
         fA = torch.from_numpy(A.reshape(-1))
         fLP = torch.from_numpy(LP.reshape(-1))
         fADV = torch.from_numpy(adv.reshape(-1))

@@ -34,8 +34,16 @@ def env_seed(ep_seed: int, phase: int) -> int:
     return int(np.random.SeedSequence([int(ep_seed), MINATAR_KEY, int(phase)]).generate_state(1)[0])
 
 
+def make_task_env(game: str):
+    """MinAtar environment, or --game tetris (baselines/tasks/tetris.py, its own fixed sticky 0)."""
+    if game == "tetris":
+        from baselines.tasks.tetris import make_env
+        return make_env(game, STICKY)
+    return Environment(game, sticky_action_prob=STICKY)
+
+
 def n_channels(game: str) -> int:
-    return Environment(game, sticky_action_prob=STICKY).state_shape()[2]
+    return make_task_env(game).state_shape()[2]
 
 
 def grid_shape(stride: int) -> tuple[int, int]:
@@ -93,7 +101,7 @@ def layout(stride: int, n_ch: int, n_hidden0: int, motor_tile: int = 0):
 class MinAtarGame:
     def __init__(self, game: str):
         self.game = game
-        self.env = Environment(game, sticky_action_prob=STICKY)
+        self.env = make_task_env(game)
         self.n_ch = self.env.state_shape()[2]
 
     def start(self, ep_seed: int, phase: int) -> None:

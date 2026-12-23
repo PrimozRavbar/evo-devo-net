@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from baselines.es_hnet_minatar import ranks  # noqa: E402
 from evo_devo_net.genome.minatar_game import MinAtarGame  # noqa: E402
 
-CAP = 1000
+CAP = 1000                                                                 # main() sets 5000 for --game tetris
+HW = (10, 10)                                                              # screen (H, W); main() sets it from the task
 
 
 def shapes(arm, C):
@@ -30,9 +31,10 @@ def shapes(arm, C):
     if arm in ("A", "B"):
         s += [("c2w", (144, 16), 144), ("c2b", (16,), 0), ("ow", (16, 6), 16), ("ob", (6,), 0)]
         if arm == "B":
-            s += [("R", (6, 100), 100)]
+            s += [("R", (6, HW[0] * HW[1]), HW[0] * HW[1])]
     else:
-        s += [("fw", (1024, 128), 1024), ("fb", (128,), 0), ("ow", (128, 6), 128), ("ob", (6,), 0)]
+        nf = 16 * (HW[0] - 2) * (HW[1] - 2)
+        s += [("fw", (nf, 128), nf), ("fb", (128,), 0), ("ow", (128, 6), 128), ("ob", (6,), 0)]
     return s
 
 
@@ -47,8 +49,8 @@ def patches(x, pad):
     """x (n, 10, 10, c) -> (n, H', W', 9c) 3x3 patches."""
     if pad:
         x = np.pad(x, ((0, 0), (1, 1), (1, 1), (0, 0)))
-    H = x.shape[1] - 2
-    return np.concatenate([x[:, i:i + H, j:j + H] for i in range(3) for j in range(3)], -1)
+    H, W = x.shape[1] - 2, x.shape[2] - 2
+    return np.concatenate([x[:, i:i + H, j:j + W] for i in range(3) for j in range(3)], -1)
 
 
 def logits(arm, p, x):
@@ -58,7 +60,7 @@ def logits(arm, p, x):
         m = h @ p["ow"] + p["ob"]                                          # (n, 10, 10, 6)
         if arm == "A":
             return m.sum((1, 2))
-        return np.einsum("nyxa,ayx->na", m, p["R"].reshape(6, 10, 10))
+        return np.einsum("nyxa,ayx->na", m, p["R"].reshape(6, HW[0], HW[1]))
     h = np.maximum(patches(x, False) @ p["c1w"] + p["c1b"], 0).reshape(len(x), -1)   # (n, 8*8*16), order (y, x, ch)
     h = np.maximum(h @ p["fw"] + p["fb"], 0)
     return h @ p["ow"] + p["ob"]
@@ -102,7 +104,10 @@ def main():
     ap.add_argument("--step-cap", type=int, default=24_000_000)
     ap.add_argument("--max-gens", type=int, default=0)
     a = ap.parse_args()
-    n_ch = MinAtarGame(a.game).n_ch
+    global CAP, HW
+    g_ = MinAtarGame(a.game)
+    n_ch, HW = g_.n_ch, tuple(g_.env.state_shape()[:2])
+    CAP = 5000 if a.game == "tetris" else 1000
     sh = shapes(a.arm, n_ch)
     D = sum(int(np.prod(s)) for _, s, _ in sh)
     g0 = np.random.default_rng([a.seed, 991])

@@ -1,0 +1,5 @@
+SPEED random policy act() only 164777 steps/s/core
+SPEED act()+state() 73222 steps/s/core
+RANDOM n 64 return 0.000 sd 0.000 lines 0.000 len 60.3 capped 0
+GREEDY n 16 return 412.500 sd 160.490 lines 376.438 len 4204.5 capped 12
+GREEDY_sticky0.1 (not the task) n 16 return 26.000 sd 12.359 lines 24.312 len 416.5 capped 0

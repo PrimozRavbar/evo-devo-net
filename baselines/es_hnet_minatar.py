@@ -20,18 +20,18 @@ import numpy as np
 
 from evo_devo_net.genome.minatar_game import N_ACT, MinAtarGame, layout
 
-CAP = 1000
+CAP = 1000                                                                 # main() sets 5000 for --game tetris
 _G: dict = {}
 
 
-def layout_any(n_ch: int, H: int):
+def layout_any(n_ch: int, H: int, rows: int = 10, cols: int = 10):
     """minatar_game.layout(2, n_ch, H) for n_ch <= 6. For n_ch > 6 (local to this CONTROL): same spacing rule with a
     taller pixel block, (2 ceil(n_ch / 3) s) x (3 s), s = 2; motors on the first sensor-free row at or below the middle."""
-    if n_ch <= 6:
+    if n_ch <= 6 and rows == cols == 10:
         return layout(2, n_ch, H)
-    s, bh = 2, 2 * int(np.ceil(n_ch / 3))
-    Hg, Wg = bh * 10, 3 * s * 10
-    r, c, ch = [z.ravel() for z in np.meshgrid(np.arange(10), np.arange(10), np.arange(n_ch), indexing="ij")]
+    s, bh = 2, 2 * int(np.ceil(n_ch / 3))                                  # non-10x10 screens (tetris 21x10): same rule
+    Hg, Wg = bh * rows, 3 * s * cols
+    r, c, ch = [z.ravel() for z in np.meshgrid(np.arange(rows), np.arange(cols), np.arange(n_ch), indexing="ij")]
     ys, xs = bh * r + s * (ch // 3), 3 * s * c + s * (ch % 3)
     sensors = (ys * Wg + xs).astype(np.int64)
     taken = np.zeros(Hg * Wg, bool); taken[sensors] = True
@@ -42,8 +42,8 @@ def layout_any(n_ch: int, H: int):
     return Hg, Wg, sensors, motors, hidden
 
 
-def build(n_ch: int, H: int, F: int, R: int, wire_seed: int):
-    Hg, Wg, sensors, motors, hidden = layout_any(n_ch, H)
+def build(n_ch: int, H: int, F: int, R: int, wire_seed: int, rows: int = 10, cols: int = 10):
+    Hg, Wg, sensors, motors, hidden = layout_any(n_ch, H, rows, cols)
     return wire(Wg, sensors, motors, hidden, H, F, R, wire_seed)
 
 
@@ -73,7 +73,7 @@ def episode(theta: np.ndarray, ep_seed: int, zero: bool) -> tuple[float, int]:
     x = np.zeros(U)
     g.start(ep_seed, 1)
     ret, t = 0.0, 0
-    while t < CAP:
+    while t < _G.get("cap", CAP):
         s = g.env.state().reshape(-1).astype(np.float64)                   # order (r, c, ch), as minatar_game.layout
         if code == "pm1":
             s = 2.0 * s - 1.0
@@ -120,11 +120,12 @@ def main():
     ap.add_argument("--step-cap", type=int, default=6_000_000)
     ap.add_argument("--workers", type=int, default=1)
     a = ap.parse_args()
-    n_ch = MinAtarGame(a.game).n_ch
-    net = build(n_ch, a.H, a.F, a.R, a.wire_seed)
+    g_ = MinAtarGame(a.game)
+    n_ch, (rows, cols) = g_.n_ch, g_.env.state_shape()[:2]
+    net = build(n_ch, a.H, a.F, a.R, a.wire_seed, rows, cols)
     U = net["idx"].shape[0]
     D = U * a.F + U
-    cfg = dict(game=a.game, net=net, code=a.sensor_code)
+    cfg = dict(game=a.game, net=net, code=a.sensor_code, cap=5000 if a.game == "tetris" else CAP)
     _G.update(cfg)
     theta = np.concatenate([np.random.default_rng([a.seed, 991]).standard_normal(U * a.F) / np.sqrt(a.F), np.zeros(U)])
     rng = np.random.default_rng([a.seed, 777])
