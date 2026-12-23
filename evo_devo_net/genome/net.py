@@ -505,7 +505,7 @@ class Net:
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
                  rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0,
-                 binary: int = 0, periph_noise: float = 0.0):
+                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -549,6 +549,9 @@ class Net:
         self.chem = np.zeros((2, C))                                       # chemical field (morph; written only by SECRETE)
         self.cx, self.pos_scale = W // 2, sensor_span / 2.0
         cx = W // 2
+        assert n_obs in (17, 18) and (n_obs == 17 or not (self.pools or self.rf or self.pop or self.binary)), \
+            "n_obs 18 (cmd channel) only with the plain sensor row"
+        self.n_obs = n_obs
         if self.pools:
             # body map: sensor row 0, columns [s0, s0 + 17 bs) in 17 blocks; motor row H-1, [m0, m0 + 6 bm) in 6 blocks
             bs, bm = sensor_span // 17, motor_span // 6
@@ -576,10 +579,10 @@ class Net:
             assert m0 >= 0 and m0 + 6 * bm <= W, "grid too narrow for the motor span"
             self.m_blk = np.full(W, -1, np.int64)
             self.m_blk[m0:m0 + 6 * bm] = np.arange(6 * bm) // bm
-            self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
+            self.sensors = np.array([0 * W + cx - 8 + k for k in range(n_obs)], np.int64)   # 18th (cmd): cx + 9
             self.motors = np.array([(H - 1) * W + m0 + bm * k + bm // 2 for k in range(6)], np.int64)   # block centres
         else:
-            self.sensors = np.array([0 * W + cx - 8 + k for k in range(17)], np.int64)
+            self.sensors = np.array([0 * W + cx - 8 + k for k in range(n_obs)], np.int64)   # 18th (cmd): cx + 9
             self.motors = np.array([(H - 1) * W + cx - 3 + k for k in range(6)], np.int64)
         if self.pop:                                                       # interleaved blocks: seed I/O cells unchanged
             self.s_blk = (np.arange(W) - (cx - 8)) % 17                    # row-0 column c reads sensor (c - cx + 8) mod 17

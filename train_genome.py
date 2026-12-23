@@ -164,6 +164,11 @@ def main():
                                                 f"key hash(ep_seed, {netmod.HN_FAIL_T}, (cell, born)), all its outgoing axons gated; pair/generation share ep seeds; "
                                                 "silenced axons still counted in fan-in (norm/mean divisors); stored in_w never written (masked copy); "
                                                 f"gate ops ({netmod.FAIL_OPS}/hash + 1/axon) = rule_fl, added to learn_fl") if (cfg.syn_fail or cfg.hn_fail) else None,
+                                "cmd_detail": (f"cmd {cfg.cmd}: v* per {bodymod.CMD_SEG}-step segment ~ U[{bodymod.CMD_LO}, {bodymod.CMD_HI}], "
+                                               f"rng [ep_seed, {bodymod.CMD_KEY}, 0] growth / [ep_seed, {bodymod.CMD_KEY}, 1] scoring (pair-shared); "
+                                               f"r = {bodymod.CMD_BASE} - |v_x - v*| - {bodymod.CTRL_COST}|u|^2; "
+                                               + ("18th sensor HN (row 0, col cx+9) clamped to tanh(v*/3); " if cfg.cmd == 1 else "CONTROL command-blind (17 sensors); ")
+                                               + "schedule ops in rule_fl (learn_fl)") if cfg.cmd else None,
                                 "eval_clean": a.eval_clean,
                                 "wire_count_detail": (f"WIRE count head c (separate output, tanh, no noise): n = round((c+1)/2 * {cfg.bundle}); "
                                                       "weight still from amount") if cfg.wc() else None,

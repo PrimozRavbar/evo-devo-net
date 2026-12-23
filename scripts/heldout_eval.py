@@ -3,7 +3,10 @@ scored on 16 episode seeds never used in training (9_000_000 + k). Forward only,
 If the config has a training rule (syn_fail / hn_fail / dr / push), the rule-on and clean (rule off)
 scores are printed side by side; --rule-off prints only the clean score.
 
-  python scripts/heldout_eval.py LOG CKPT.pkl [--rule-off]"""
+The task (cmd) is taken from the config; each held-out seed has its own command schedule.
+--cmd=N overrides it (CONTROL only, e.g. --cmd=2: replay a command-blind genome on the cmd task, 17 sensors).
+
+  python scripts/heldout_eval.py LOG CKPT.pkl [--rule-off] [--cmd=N]"""
 import json, pickle, sys
 from multiprocessing import Pool
 import numpy as np
@@ -25,6 +28,10 @@ if __name__ == "__main__":
     conf = json.JSONDecoder().raw_decode(open(log).readline().split("config ", 1)[1])[0]
     fields = GameConfig().dict().keys()
     cfg = GameConfig(**{k: v for k, v in conf.items() if k in fields})
+    over = [x for x in sys.argv[1:] if x.startswith("--cmd=")]
+    if over:                                                               # CONTROL override of the task
+        cfg = GameConfig(**{**cfg.dict(), "cmd": int(over[0].split("=")[1])})
+        print(f"CONTROL: cmd overridden to {cfg.cmd}")
     clean = GameConfig(**{**cfg.dict(), "syn_fail": 0.0, "hn_fail": 0.0, "dr": 0.0, "push": 0})
     has_rule = cfg.syn_fail > 0 or cfg.hn_fail > 0 or cfg.dr > 0 or cfg.push > 0
     es = pickle.load(open(ckpt, "rb"))["es"]
@@ -32,4 +39,4 @@ if __name__ == "__main__":
     cfgs = ([] if rule_off or not has_rule else [("rule_on", cfg)]) + [("clean" if has_rule or rule_off else "", clean)]
     with Pool(4) as p:
         outs = [(tag, np.array(p.map(work, [(c, es.parents[0], s) for s in seeds]))) for tag, c in cfgs]
-    print("  |  ".join(line(f"{ckpt} {tag}".strip(), o) for tag, o in outs))
+    print("  |  ".join(line(f"{ckpt} cmd {cfg.cmd} {tag}".strip() if cfg.cmd else f"{ckpt} {tag}".strip(), o) for tag, o in outs))

@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from .body import Body, push_schedule
+from .body import CMD_OBS, Body, cmd_targets, push_schedule
 from .net import (BUNDLE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, OBS_DIM, OBS_MORPH, SLEEP, Net, apply_ops,
                   birth1e_trigger, build_obs, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
@@ -69,6 +69,9 @@ class GameConfig:
                                    #    theta_c fixed hash of cell in [-2 sd, 2 sd]; motor x = clip(mean of w x over live inputs)
     periph_noise: float = 0.0      # S > 0 (needs pools): every sensor-role and motor-role unit output + S N(0,1) each step
                                    #    (episode-seed keyed, pair shares; hidden clean); torque_j = clip(block mean, -1, 1)
+    cmd: int = 0                   # 1: commanded velocity (body.cmd_targets: 250-step segments, v* ~ U[-1.5, 3], growth stream
+                                   #    [ep_seed, 9, 0], scoring [ep_seed, 9, 1]); 18th sensor HN (row 0, column cx + 9) reads v*/3;
+                                   #    r = 1.5 - |v_x - v*| - 0.1 |u|^2. 2: CONTROL only, same task, command-blind (17 sensors)
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
 
     def wc(self) -> int:
@@ -81,7 +84,7 @@ class GameConfig:
         return Net(self.H, self.W, self.R, self.FI, self.fo(), self.n_hidden0, self.pools, self.sensor_span,
                    self.motor_span, self.norm, self.motor_mean, self.FI_motor,
                    self.motor_units, self.mu_span, self.rf_sensors, self.rf_span, self.unit_noise,
-                   self.pop, self.pop_noise, self.binary, self.periph_noise)
+                   self.pop, self.pop_noise, self.binary, self.periph_noise, n_obs=18 if self.cmd == 1 else 17)
 
     def spec(self) -> PolicySpec:
         s = 1 if self.sleep else 0                                         # SLEEP is the last op logit
@@ -237,11 +240,15 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     # ---- growth
     sim_w0 = body.sim_wall
     rule_fl = body.set_params(ep_seed, cfg.dr)                             # dr = 0: the standard model (asserted nominal)
+    assert cfg.cmd in (0, 1, 2)
+    if cfg.cmd:                                                            # command schedule: game side, ops logged in rule_fl
+        v_g, v_s = cmd_targets(ep_seed, 0, cfg.T_g), cmd_targets(ep_seed, 1, cfg.T_s)
+        rule_fl += 2 * (len(v_g) + len(v_s))                               # one lookup + one subtract per step
     body.reset(np.random.default_rng([ep_seed, 0]))
     r_ema, grow_ret = 0.0, 0.0
     t0 = time.time()
     for t in range(cfg.T_g):
-        fwd_fl += net.step(body.sensors(), t)
+        fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_g[t] / CMD_OBS), t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(t)
         if cfg.pop and cfg.pop_noise:
@@ -253,7 +260,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             ro_fl += fl                                                    # block-mean readout: logged separately
         else:
             fwd_fl += fl
-        r = body.step(u_m)
+        r = body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_g[t])
         grow_ret += r
         dopamine = r - r_ema
         r_ema += cfg.dopa_rate * (r - r_ema)
@@ -363,7 +370,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     net.x[:] = 0.0
     ret = 0.0
     for t in range(cfg.T_s):
-        fwd_fl += net.step(body.sensors(), cfg.T_g + t)
+        fwd_fl += net.step(body.sensors() if cfg.cmd != 1 else np.append(body.sensors(), v_s[t] / CMD_OBS), cfg.T_g + t)
         if cfg.unit_noise:
             noise_fl += net.add_noise(cfg.T_g + t)
         if cfg.pop and cfg.pop_noise:
@@ -378,7 +385,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         f_push = pushes.get(t) if cfg.push else None
         if f_push is not None:
             body.set_push(f_push)                                          # 5 frames (1 body step), then zeroed
-        ret += body.step(u_m)
+        ret += body.step(u_m) if not cfg.cmd else body.step_cmd(u_m, v_s[t])
         if f_push is not None:
             body.set_push(None)
     t2 = time.time()

@@ -68,6 +68,14 @@ assert PUSH_FRAMES == FRAME_SKIP
 PUSH_T0 = 100                      # pushes drawn in scoring steps [PUSH_T0, T_s - 1)
 PUSH_F = (40.0, 120.0)             # |Fx| ~ U, sign +-1 (N)
 PUSH_TQ = (10.0, 30.0)             # |pitch torque| ~ U, sign +-1 (N m), about the y axis
+# Commanded velocity (--cmd): target v* piecewise constant in segments of CMD_SEG steps, v* ~ U[CMD_LO, CMD_HI] m/s.
+# Growth and scoring phases draw from separate streams [ep_seed, CMD_KEY, 0] / [ep_seed, CMD_KEY, 1] (pair-shared).
+# Reward per step: CMD_BASE - |v_x - v*| - CTRL_COST * sum(u^2), v_x = (x1 - x0) / dt as in Body.step.
+CMD_KEY = 9
+CMD_SEG = 250
+CMD_LO, CMD_HI = -1.5, 3.0
+CMD_BASE = 1.5
+CMD_OBS = 3.0                      # the command channel reads v* / CMD_OBS
 DR_FIELDS = ("body_mass", "body_inertia", "geom_friction", "dof_damping", "actuator_gear")
 
 
@@ -88,6 +96,19 @@ def push_schedule(ep_seed: int, K: int, T_s: int) -> dict:
         tq = rng.choice([-1.0, 1.0]) * rng.uniform(*PUSH_TQ)
         out[int(t)] = np.array([f, 0.0, 0.0, 0.0, tq, 0.0])
     return out
+
+
+def cmd_targets(ep_seed: int, phase: int, T: int) -> np.ndarray:
+    """v* for each of T steps of one phase (0 growth, 1 scoring; 1 also for a PPO episode):
+    ceil(T / CMD_SEG) segments, each v* ~ U[CMD_LO, CMD_HI] from rng [ep_seed, CMD_KEY, phase]. Fixed distribution."""
+    n = max(-(-T // CMD_SEG), 1)
+    vs = np.random.default_rng([ep_seed, CMD_KEY, phase]).uniform(CMD_LO, CMD_HI, n)
+    return np.repeat(vs, CMD_SEG)[:T]
+
+
+def cmd_reward(vx: float, vstar: float, u: np.ndarray) -> float:
+    """Commanded-velocity reward (shared by the genome game and the PPO baseline)."""
+    return CMD_BASE - abs(vx - vstar) - CTRL_COST * float(np.dot(u, u))
 
 
 class Body:
@@ -170,3 +191,11 @@ class Body:
         d.ctrl[:] = u
         mujoco.mj_step(self.m, d, FRAME_SKIP)
         return (d.qpos[0] - x0) / self.dt - CTRL_COST * float(np.dot(u, u))
+
+    def step_cmd(self, u: np.ndarray, vstar: float) -> float:
+        """Same physics step as step(); reward cmd_reward(v_x, v*, u)."""
+        d = self.d
+        x0 = d.qpos[0]
+        d.ctrl[:] = u
+        mujoco.mj_step(self.m, d, FRAME_SKIP)
+        return cmd_reward((d.qpos[0] - x0) / self.dt, vstar, u)

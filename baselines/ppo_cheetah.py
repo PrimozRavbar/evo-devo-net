@@ -4,7 +4,12 @@
 tanh(obs/scale), x = tanh(sum w x_in + b), one hop per control step, motors are torques), the same
 candidate wiring (each neuron may send to its k_near + k_far candidates; sensors are never targets;
 optionally no direct sensor -> motor). Every candidate axon is trainable. Trained with BPTT over chunks.
---policy mlp: a plain 64x64 tanh MLP policy (the usual PPO reference).
+--policy mlp: a plain 64x64 tanh MLP policy (the usual PPO reference); --hidden H --layers L change it
+(e.g. --hidden 8 --layers 1: one hidden layer of 8 tanh units). The critic is always 64x64.
+--task cmd: commanded velocity, the SAME schedule and reward code as the genome game
+(evo_devo_net.genome.body.cmd_targets / cmd_reward, the scoring-phase stream [ep_seed, 9, 1]; 4 segments of 250 steps
+in a 1000-step episode). Bodies stay scale.cheetah's (same MuJoCo model); CmdCheetah wraps _obs/_act only. The policy
+and critic see tanh(v*/3) as an 18th observation. Episode seed of env b in iteration it: seed * 10^7 + it * n_envs + b.
 Both use the same bodies, reward, observation transform and an MLP critic on the observation.
 
 It tells us what this architecture can reach with backprop, a yardstick for the agents.
@@ -17,7 +22,11 @@ import time
 import torch
 import torch.nn as nn
 
-from evo_devo_net.scale.cheetah import CheetahEnv
+import mujoco
+import numpy as np
+
+from evo_devo_net.genome.body import CMD_OBS, cmd_reward, cmd_targets
+from evo_devo_net.scale.cheetah import FRAME_SKIP, CheetahEnv
 from evo_devo_net.scale.config import ScaleEnvConfig
 
 
@@ -46,10 +55,46 @@ class HyperPolicy(nn.Module):
         return x[:, self.S:self.S + self.M], x
 
 
+class CmdCheetah(CheetahEnv):
+    """--task cmd: per-episode command schedules; reward cmd_reward(v_x, v*, u), v_x = (x1 - x0) / dt.
+    Before the first new_cmd (inside env.reset, the scale env's own setup) it behaves as CheetahEnv."""
+    vstar = None
+
+    def new_cmd(self, ep_seeds, T):
+        self.vstar = np.stack([cmd_targets(int(e), 1, T) for e in ep_seeds])   # (B, T)
+        self.t_cmd = 0
+
+    def _obs(self):
+        o = super()._obs()
+        if self.vstar is None:
+            return o
+        c = torch.as_tensor(np.tanh(self.vstar[:, min(self.t_cmd, self.vstar.shape[1] - 1)] / CMD_OBS), dtype=torch.float32, device=self.device)
+        return torch.cat([o, c[:, None]], -1)
+
+    def _act(self, u):
+        if self.vstar is None:
+            return super()._act(u)
+        u = u.detach().cpu().numpy().astype(np.float64)
+        r = np.empty(self.B)
+        self.vx = np.empty(self.B)
+        for b, d in enumerate(self.data):
+            x0 = d.qpos[0]
+            d.ctrl[:] = u[b]
+            mujoco.mj_step(self.mj, d, FRAME_SKIP)
+            self.vx[b] = (d.qpos[0] - x0) / self.dt
+            r[b] = cmd_reward(self.vx[b], self.vstar[b, self.t_cmd], u[b])
+        self.t_cmd += 1
+        return torch.as_tensor(r, dtype=torch.float32, device=self.device)
+
+
 class MLPPolicy(nn.Module):
-    def __init__(self, S, M, h=64):
+    def __init__(self, S, M, h=64, layers=2):
         super().__init__()
-        self.net = nn.Sequential(nn.Linear(S, h), nn.Tanh(), nn.Linear(h, h), nn.Tanh(), nn.Linear(h, M))
+        mods, d = [], S
+        for _ in range(layers):
+            mods += [nn.Linear(d, h), nn.Tanh()]
+            d = h
+        self.net = nn.Sequential(*mods, nn.Linear(d, M))
         self.log_std = nn.Parameter(torch.full((M,), -0.5))
 
     def init_state(self, B):
@@ -62,6 +107,9 @@ class MLPPolicy(nn.Module):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--policy", choices=["hypernet", "mlp"], default="hypernet")
+    ap.add_argument("--task", choices=["plain", "cmd"], default="plain")
+    ap.add_argument("--hidden", type=int, default=64, help="mlp: units per hidden layer")
+    ap.add_argument("--layers", type=int, default=2, help="mlp: hidden layers")
     ap.add_argument("--n-agents", type=int, default=512)
     ap.add_argument("--no-direct", action="store_true")
     ap.add_argument("--n-envs", type=int, default=16)
@@ -80,19 +128,24 @@ def main():
     dev = torch.device("cpu")
     cfg = ScaleEnvConfig(n_agents=a.n_agents, n_sensors=17, world="cheetah", learn_steps=0, grad_features=False,
                          no_direct=a.no_direct)
-    env = CheetahEnv(cfg, a.n_envs, dev, seed=a.seed)
+    assert a.task == "plain" or a.policy == "mlp", "--task cmd: mlp only"
+    env = (CmdCheetah if a.task == "cmd" else CheetahEnv)(cfg, a.n_envs, dev, seed=a.seed)
     env.reset(layout_seed=a.seed)                                          # the wiring candidates of a hypernet
     S, M, B, T, L = env.S, env.M, a.n_envs, a.steps, a.chunk
+    S = S + (1 if a.task == "cmd" else 0)
     assert T % L == 0, "steps must be a multiple of chunk"
-    pi = HyperPolicy(env, a.init_std) if a.policy == "hypernet" else MLPPolicy(S, M)
+    pi = HyperPolicy(env, a.init_std) if a.policy == "hypernet" else MLPPolicy(S, M, a.hidden, a.layers)
     vf = nn.Sequential(nn.Linear(S, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1))
     opt = torch.optim.Adam(list(pi.parameters()) + list(vf.parameters()), lr=a.lr)
     n_par = sum(int(p.numel()) for p in pi.parameters()) if a.policy == "mlp" else int(pi.mask.sum()) + pi.N + M
-    print(f"policy {a.policy}: {n_par} trainable parameters")
+    print(f"policy {a.policy}" + (f" hidden {a.hidden} layers {a.layers}" if a.policy == "mlp" else "")
+          + f" task {a.task}: {n_par} trainable parameters", flush=True)
     gamma, lam, clip = 0.99, 0.95, 0.2
     t0 = time.time()
     for it in range(1, a.iterations + 1):
         env._new_bodies()
+        if a.task == "cmd":
+            env.new_cmd([a.seed * 10 ** 7 + it * B + b for b in range(B)], T)
         x = pi.init_state(B)
         ss, xs, acts, logps, rs, vs = [], [], [], [], [], []
         with torch.no_grad():
@@ -145,8 +198,11 @@ def main():
                 nn.utils.clip_grad_norm_(list(pi.parameters()) + list(vf.parameters()), 0.5)
                 opt.step()
         ep_ret = R_.sum(0).mean().item()
-        vel = (R_ + 0.1 * U_.clamp(-1, 1).pow(2).sum(-1)).mean().item()
-        print(f"it {it:4d}  steps {it * T * B / 1e6:5.2f}M  ret {ep_ret:+8.1f}  vel {vel:+.2f}  "
+        if a.task == "cmd":                                                # mean |v_x - v*| over the episode
+            vel = (1.5 - R_ - 0.1 * U_.clamp(-1, 1).pow(2).sum(-1)).mean().item()
+        else:
+            vel = (R_ + 0.1 * U_.clamp(-1, 1).pow(2).sum(-1)).mean().item()
+        print(f"it {it:4d}  steps {it * T * B / 1e6:5.2f}M  ret {ep_ret:+8.1f}  {'verr' if a.task == 'cmd' else 'vel'} {vel:+.2f}  "
               f"std {pi.log_std.exp().mean().item():.2f}  ({time.time() - t0:.0f}s)", flush=True)
 
 

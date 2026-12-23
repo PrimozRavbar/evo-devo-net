@@ -1169,3 +1169,31 @@ def test_birth1e_at_most_one_decision_when_neighbour_present():
     role[W + 14] = 2
     n, _ = birth1e_trigger(np.array([W + 14]), 9, H, W, R, role, und, first, out)
     assert out[:n].tolist() == [W + 14]                                    # 15 and W+13 not re-scheduled
+
+
+def test_cmd_schedule_and_sensor():
+    """cmd: v* piecewise constant (250-step segments, in [-1.5, 3]), growth/scoring streams independent and
+    pair-shared; cmd 1 adds an 18th sensor at row 0, column cx + 9; cmd 2 (CONTROL) keeps the 17-sensor seed."""
+    from evo_devo_net.genome.body import cmd_reward, cmd_targets
+    g, s = cmd_targets(5, 0, 500), cmd_targets(5, 1, 1000)
+    assert len(np.unique(g)) == 2 and len(np.unique(s)) == 4
+    assert np.all(s[:250] == s[0]) and s[250] != s[249]
+    assert g.min() >= -1.5 and s.max() <= 3.0
+    assert np.array_equal(s, cmd_targets(5, 1, 1000)) and not np.isin(s, g).any()
+    assert cmd_reward(2.0, 2.0, np.zeros(6)) == 1.5
+    assert abs(cmd_reward(1.0, 2.0, np.ones(6)) - (1.5 - 1.0 - 0.6)) < 1e-12
+    n0, n1, n2 = (GameConfig(**SMALL, cmd=c).net() for c in (0, 1, 2))
+    assert n1.sensors.size == 18 and n1.sensors[-1] == n1.W // 2 + 9 and np.array_equal(n1.sensors[:17], n0.sensors)
+    assert np.array_equal(n2.sensors, n0.sensors) and np.array_equal(n2.role, n0.role)
+    assert (n1.role == SENSOR).sum() == 18
+
+
+def test_cmd_episode_runs_and_differs():
+    """cmd episodes run (all three modes) and the cmd sensor carries v*/3 through tanh."""
+    cfg = GameConfig(**SMALL)
+    th = _biased_theta(cfg)
+    r0 = run_episode(th, cfg, 3)
+    r1 = run_episode(th, GameConfig(**SMALL, cmd=1), 3)
+    r2 = run_episode(th, GameConfig(**SMALL, cmd=2), 3)
+    assert np.isfinite(r1["score"]) and np.isfinite(r2["score"]) and r0["score"] != r2["score"]
+    assert run_episode(th, GameConfig(**SMALL, cmd=1), 3)["score"] == r1["score"]
