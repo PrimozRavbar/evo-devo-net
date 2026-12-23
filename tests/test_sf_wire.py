@@ -122,3 +122,39 @@ def test_sf_init_heads_nonzero_other_params_unchanged():
     c = GameConfig(**dict(CHE, sf_wire=1, sf_init=1))
     r = run_episode(3.0 * c.spec().init(1), c, 7)
     assert np.isfinite(r["score"])
+
+
+SEND = dict(R=2, hidden=11, det=2, run_seed=0, norm=1, morph=1, multi_divide=1, sched="birth2", bundle=24, T_g=150, T_s=60,
+            env="cheetah", H=4, W=1024)
+
+
+def test_sender_wire_R_equal_R_is_bit_identical():
+    for kw in (dict(), dict(obs_lazy=1)):
+        for seed in (0, 1):
+            c0, c1 = GameConfig(**dict(SEND, **kw)), GameConfig(**dict(SEND, wire_R=2, **kw))
+            th = 3.0 * c0.spec().init(seed)
+            t0, t1 = {}, {}
+            a, b = run_episode(th, c0, 7, trace=t0), run_episode(th, c1, 7, trace=t1)
+            for k in KEYS + ("learn_fl",):
+                assert a[k] == b[k], k
+            for k in NET:
+                assert np.array_equal(getattr(t0["net"], k), getattr(t1["net"], k)), k
+
+
+def test_sender_wire_R_reaches_farther():
+    def wire(wR, morph):
+        net = GameConfig(**SEND).net()
+        W, i = net.W, 1 * net.W + 300
+        net.role[i] = HIDDEN
+        tg = np.array([1 * W + 303, 2 * W + 304])                          # dx 3, 4: outside R = 2
+        net.role[tg] = HIDDEN
+        done = np.zeros(N_OPS_ALL, np.int64)
+        no = np.zeros(0, np.int64)
+        apply_ops(np.array([i]), np.array([WIRE]), np.zeros(1, np.int64), np.zeros(1, np.int64), np.ones(1, np.int64),
+                  np.array([0.5]), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w, net.in_cnt,
+                  net.out_dst, net.out_cnt, net.H, W, 2, 32, 32, 0, 0, done, net.quiet, net.birth_role, 0, net.FI_m, morph,
+                  net.m, net.chem, np.zeros((1, 4)), np.zeros((1, 6)), no, no, np.zeros(1, np.int64),
+                  np.array([24]), 3.0, 0, wR)
+        return int(net.out_cnt[i])
+    for morph in (0, 1):
+        assert wire(0, morph) == 0 and wire(4, morph) == 2

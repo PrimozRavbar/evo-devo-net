@@ -87,7 +87,7 @@ def pixel_detail(cfg):
     d = {}
     if cfg.op_set != "all" or cfg.wire_R:
         d["arbor_detail"] = (f"op_set {cfg.op_set} (divwire: op logits other than DIVIDE/WIRE masked to -inf before the Gumbel argmax); "
-                             f"wire_R {cfg.wire_R or cfg.R} (receiver-owned WIRE scan radius; DIVIDE/CUT/obs/dy-dx heads keep R={cfg.R}); "
+                             f"wire_R {cfg.wire_R or cfg.R} (" + ("receiver" if cfg.wire_recv else "sender") + f"-owned WIRE scan radius for targets/sources; DIVIDE/CUT/obs/dy-dx heads keep R={cfg.R}); "
                              f"fan-in cap {cfg.FI}; sched {cfg.sched}; all fixed, never ramped; scan and count-head ops in learn_fl")
     if cfg.wire_recv:
         d["wire_recv_detail"] = (f"WIRE receiver-owned: deciding hidden/motor HN adds up to n = round((c+1)/2 * {cfg.bundle}) inputs "

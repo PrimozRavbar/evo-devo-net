@@ -79,7 +79,7 @@ class GameConfig:
                                    #    (on top of dr); never observed; reward unchanged; schedule + gear writes in rule_fl
     op_set: str = "all"            # "divwire": the policy's op choice is restricted to DIVIDE or WIRE (other op logits masked
                                    #    to -inf before the Gumbel argmax; P and the policy cost unchanged)
-    wire_R: int = 0                # r > 0 (needs wire_recv): receiver-owned WIRE scans radius r instead of R (DIVIDE, CUT,
+    wire_R: int = 0                # r > 0: WIRE (receiver-owned, or sender-owned sector/key-ranked) scans radius r instead of R (DIVIDE, CUT,
                                    #    build_obs and the policy's dy/dx heads keep R; P unchanged); scan ops in learn_fl
     obs_lazy: int = 0              # 1 (sched birth2/birth1, no elig_obs): observation on demand. Own activity EMA (ema_m, ema_v,
                                    #    same rate/stride) is updated only for HNs with a decision still pending (from birth to their
@@ -177,7 +177,7 @@ class GameConfig:
             sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf, n_sf=sf)
         sp.sf_init = self.sf_init
         assert self.op_set in ("all", "divwire"), self.op_set
-        assert self.wire_R >= 0 and (self.wire_R == 0 or (self.wire_recv and not self.motor_mean)), "wire_R: wire_recv, no motor_mean"
+        assert self.wire_R >= 0 and (self.wire_R == 0 or not self.motor_mean), "wire_R: no motor_mean"
         if self.op_set == "divwire":                                       # only DIVIDE / WIRE can be chosen
             from .net import DIVIDE, WIRE
             sp.op_allow = np.zeros(no, np.bool_)

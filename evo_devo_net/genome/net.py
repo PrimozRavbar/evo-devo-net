@@ -385,7 +385,8 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     live HNs of any role within R (sector scan, or key ranking with morph: same as the sender path with the roles of
     i and j swapped), skipping sources at the fan-out cap, stopping at i's fan-in cap; CUT removes i's own input
     in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv).
-    wR > 0 (--wire-R, needs recv): the receiver-owned WIRE scans radius wR instead of R (DIVIDE, CUT, obs keep R).
+    wR > 0 (--wire-R): WIRE (receiver-owned, or sender-owned sector / key-ranked) scans radius wR instead of R
+    (DIVIDE, CUT, obs, dy/dx heads keep R).
     sfw (--sf-wire 1, needs recv) with sf (n, 3) = policy heads (b, c, d): signed-field WIRE. Each axon j -> i the
     receiver-owned WIRE makes gets its own weight w_j = clip(ws * (a + b x_j + c ey / r + d ex / r), +-wm), x_j = j's
     current activity, (ey, ex) = j's offset from i, r = scan radius (wR or R); computed only for made axons
@@ -504,10 +505,11 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             y0, x0 = i // W, i % W
             w = min(max(ws * a, -wm), wm)
             nc = 0
-            cand = np.empty((2 * R + 1) ** 2, np.int64)
-            score = np.empty((2 * R + 1) ** 2)
-            for ey in range(-R, R + 1):                                    # fixed row-major scan
-                for ex in range(-R, R + 1):
+            rs = wR if wR > 0 else R                                       # --wire-R: sender scan radius
+            cand = np.empty((2 * rs + 1) ** 2, np.int64)
+            score = np.empty((2 * rs + 1) ** 2)
+            for ey in range(-rs, rs + 1):                                    # fixed row-major scan
+                for ex in range(-rs, rs + 1):
                     fl += 4
                     yy, x2 = y0 + ey, x0 + ex
                     if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
@@ -556,8 +558,9 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             y0, x0 = i // W, i % W
             w = min(max(ws * a, -wm), wm)
             made = 0
-            for ey in range(-R, R + 1):                                    # fixed row-major scan of the sector
-                for ex in range(-R, R + 1):
+            rs = wR if wR > 0 else R                                       # --wire-R: sender scan radius
+            for ey in range(-rs, rs + 1):                                    # fixed row-major scan of the sector
+                for ex in range(-rs, rs + 1):
                     fl += 4
                     if made >= wn[n] or out_cnt[i] >= FO:
                         break
