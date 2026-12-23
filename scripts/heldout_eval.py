@@ -18,12 +18,14 @@ MX = False
 def work(job):
     cfg, th, s = job
     r = run_episode(th, cfg, s)
-    return r["score"], r["ret"], r["N"], r["axons"], r.get("n_hidden", 0), r.get("n_wired_s", 0), r.get("len_s", 0)
+    return (r["score"], r["ret"], r["N"], r["axons"], r.get("n_hidden", 0), r.get("n_wired_s", 0), r.get("len_s", 0),
+            r.get("n_policy", 0), r.get("act_Hemp", 0.0))
 
 def line(tag, out):
     return (f"{tag} heldout16 score mean {out[:,0].mean():.1f} sd {out[:,0].std():.1f} min {out[:,0].min():.1f} "
             f"max {out[:,0].max():.1f} ret mean {out[:,1].mean():.1f} N mean {out[:,2].mean():.1f} axons mean {out[:,3].mean():.1f}"
-            + (f" hidN mean {out[:,4].mean():.1f} wired_s mean {out[:,5].mean():.1f} len mean {out[:,6].mean():.1f}" if MX else ""))
+            + (f" hidN mean {out[:,4].mean():.1f} N_policy mean {out[:,7].mean():.1f} wired_s mean {out[:,5].mean():.1f} "
+               f"len mean {out[:,6].mean():.1f} actHemp mean {out[:,8].mean():.3f}" if MX else ""))
 
 if __name__ == "__main__":
     args = [x for x in sys.argv[1:] if not x.startswith("--")]
@@ -43,6 +45,8 @@ if __name__ == "__main__":
     es = pickle.load(open(ckpt, "rb"))["es"]
     seeds = [9_000_000 + k for k in range(16)]
     cfgs = ([] if rule_off or not has_rule else [("rule_on", cfg)]) + [("clean" if has_rule or rule_off else "", clean)]
+    if MX and cfg.act_softmax > 0:                                         # same sampled-action rule as training, plus a greedy CONTROL
+        cfgs.append(("CONTROL_greedy", GameConfig(**{**clean.dict(), "act_softmax": 0.0})))
     with Pool(4) as p:
         outs = [(tag, np.array(p.map(work, [(c, es.parents[0], s) for s in seeds]))) for tag, c in cfgs]
     task = (f" minatar {cfg.game}" if MX else "") + (f" cmd {cfg.cmd}" if cfg.cmd else "") + (f" cripple {cfg.cripple} dr {cfg.dr}" if cfg.cripple else "")

@@ -14,7 +14,7 @@ from evo_devo_net.genome.policy import PolicySpec, hash_uniform
 SMALL = dict(H=8, W=24, T_g=60, T_s=40, K=5)
 
 
-def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6, bundle=BUNDLE, wm=3.0):
+def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_out=(0, 0, 0, 0), key=(0,) * 6, bundle=BUNDLE, wm=3.0, recv=0):
     n = len(ids)
     done = np.zeros(N_OPS_ALL, np.int64)
     f = lambda v, dt: np.full(n, v, dt)
@@ -22,7 +22,7 @@ def _apply(net, ids, op, slot=0, dy=0, dx=0, amt=0.5, t=0, multi=0, morph=0, m_o
               f(amt, float), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
               net.in_cnt, net.out_dst, net.out_cnt, net.H, net.W, net.R, net.FI, net.FO, t, 0, done, net.quiet,
               net.birth_role, multi, net.FI_m, morph, net.m, net.chem, np.tile(np.asarray(m_out, float), (n, 1)),
-              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64), f(bundle, np.int64), wm)
+              np.tile(np.asarray(key, float), (n, 1)), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(1, np.int64), f(bundle, np.int64), wm, recv)
     return done
 
 
@@ -1283,3 +1283,125 @@ def test_minatar_episode_frozen_seeded_and_counted():
     assert 1 <= r1["len_s"] <= 200 and r1["steps"] == 120 + r1["len_s"]
     assert abs(r1["score"] - (r1["ret"] - 1e-4 * r1["axons"] - cfg.c_dec * r1["n_dec"])) < 1e-12
     assert r1["n_hidden"] == r1["N"] - 606
+
+
+# ---------------------------------------------------------------- pixel batch 1 (G1 wire_recv / sensor_passive / act_softmax, G2, G3)
+_PX = dict(env="minatar", H=40, W=60, T_g=150, T_s=200, det=2, run_seed=0, morph=1, hidden=11, multi_divide=1, norm=1,
+           bundle=24, sched="birth2", t2=50, c_axon=1e-4)
+
+
+def test_wire_recv_receiver_owned_sector_caps_and_cut():
+    net = Net(12, 24, 2, 32, 32, 16)
+    net.role[(net.role < 0)] = HIDDEN
+    i = 6 * 24 + 12
+    net.role[i - 24] = SENSOR                                              # a sensor above i: a valid source
+    d = _apply(net, [i], WIRE, dy=-1, dx=0, amt=0.4, recv=1)
+    assert d[WIRE] == 1 and net.in_cnt[i] == BUNDLE and net.out_cnt[i] == 0
+    srcs = net.in_src[i, : net.in_cnt[i]]
+    assert all(j // 24 < 6 for j in srcs) and (i - 24) in srcs             # sector dy < 0, sensors included
+    net.check()
+    net2 = Net(12, 24, 2, 3, 32, 16)                                       # receiver fan-in cap 3
+    net2.role[(net2.role < 0)] = HIDDEN
+    _apply(net2, [i], WIRE, dy=1, dx=0, recv=1)
+    assert net2.in_cnt[i] == 3
+    net3 = Net(12, 24, 2, 32, 1, 16)                                       # source fan-out cap 1
+    net3.role[(net3.role < 0)] = HIDDEN
+    _apply(net3, [i], WIRE, dy=1, dx=0, recv=1)
+    _apply(net3, [i + 1], WIRE, dy=1, dx=0, recv=1)
+    assert (net3.out_cnt <= 1).all() and net3.in_cnt[i + 1] < BUNDLE
+    net3.check()
+    k0 = net.in_cnt[i]                                                     # CUT: one of the receiver's own inputs
+    j = net.in_src[i, 1]
+    _apply(net, [i], CUT, slot=1, recv=1)
+    assert net.in_cnt[i] == k0 - 1 and j not in net.in_src[i, : net.in_cnt[i]] and i not in net.out_dst[j, : net.out_cnt[j]]
+    net.check()
+    s = int(np.flatnonzero(net.role == SENSOR)[0])                         # a sensor decider cannot receive
+    a0 = net.n_axons()
+    _apply(net, [s], WIRE, dy=1, dx=0, recv=1)
+    assert net.n_axons() == a0
+
+
+def test_wire_recv_morph_key_ranked():
+    net = Net(12, 24, 2, 32, 32, 16)
+    net.role[(net.role < 0)] = HIDDEN
+    i = 6 * 24 + 12
+    tgt = 5 * 24 + 13
+    net.m[tgt] = [1.0, 0, 0, 0]
+    _apply(net, [i], WIRE, morph=1, key=(1, 0, 0, 0, 0, 0), bundle=1, recv=1)
+    assert net.in_cnt[i] == 1 and net.in_src[i, 0] == tgt
+
+
+def test_sensor_passive_no_sensor_decisions_and_frozen():
+    cfg = GameConfig(**_PX, wire_recv=1, sensor_passive=1)
+    th = 3 * cfg.spec().init(2)
+    tr = {}
+    r = run_episode(th, cfg, 5, trace=tr)
+    net = tr["net"]
+    assert all((net.role[d] != SENSOR).all() for _, d, _, _ in tr["dec"])
+    assert (net.bias[net.sensors] == 0).all() and (net.role[net.sensors] == SENSOR).all()
+    assert r["n_policy"] == int(((net.role == MOTOR) | (net.role == HIDDEN)).sum()) == r["N"] - 600
+    assert r["n_wired_s"] == int((net.out_cnt[net.sensors] > 0).sum())
+    net.check()
+    r2 = run_episode(th, GameConfig(**_PX, wire_recv=1), 5)
+    assert r2["n_dec"] > r["n_dec"]                                        # without passive sensors: 600 more policy calls
+
+
+def test_act_softmax_pair_shared_entropy_and_counted():
+    from evo_devo_net.genome.minatar_game import softmax_action
+    a, h = softmax_action(np.array([0, 0, 5.0, 0, 0, 0]), 100.0, 0.5)
+    assert a == 2 and h < 1e-6
+    a, h = softmax_action(np.zeros(6), 3.0, 0.99)
+    assert a == 5 and abs(h - np.log(6)) < 1e-9
+    cfg = GameConfig(**_PX, wire_recv=1, sensor_passive=1, act_softmax=3.0)
+    th = 3 * cfg.spec().init(2)
+    r1, r2 = run_episode(th, cfg, 5), run_episode(th, cfg, 5)
+    for k in ("score", "len_s", "fwd_fl", "learn_fl", "act_H", "act_Hemp"):
+        assert r1[k] == r2[k]
+    assert r1["act_H"] > 0 and r1["act_Hemp"] > 0
+    r0 = run_episode(th, GameConfig(**_PX, wire_recv=1, sensor_passive=1), 5)
+    assert r0["act_H"] == 0.0
+
+
+def test_motor_tile_layout_birth_role_and_group_readout():
+    from evo_devo_net.genome.minatar_game import layout, motor_group, motor_rows
+    H, W, s, m, h = layout(2, 6, 16, motor_tile=8)
+    mr = motor_rows(H, 8)
+    assert mr.tolist() == [7, 15, 23, 31, 39]
+    assert sorted(motor_group(W)[m % W].tolist()) == list(range(6)) and set((m // W).tolist()) == {23}
+    assert not set((h // W).tolist()) & set(mr.tolist()) and not set((s // W).tolist()) & set(mr.tolist())
+    cfg = GameConfig(**{**_PX, "motor_tile": 8})
+    net = cfg.net()
+    assert net.n_axons() == 0 and (net.role == MOTOR).sum() == 6
+    assert (net.birth_role.reshape(H, W)[mr] == MOTOR).all() and (net.birth_role.reshape(H, W)[0] == HIDDEN).all()
+    g = motor_group(W)
+    c1 = 7 * W + 0                                                         # group 0 cell on another motor row (test setup)
+    net.role[c1] = MOTOR
+    m0 = [c for c in m if g[c % W] == 0][0]
+    net.x[m0], net.x[c1] = 0.2, 0.6
+    u, fl = net.motor_out()
+    assert np.isclose(u[0], 0.4) and fl == 7 + 12
+    net.role[[c for c in m if g[c % W] == 3][0]] = -1
+    assert net.motor_out()[0][3] == 0.0                                    # empty group: 0
+    th = 3 * cfg.spec().init(1)
+    tr = {}
+    run_episode(th, GameConfig(**{**_PX, "motor_tile": 8, "wire_recv": 1, "sensor_passive": 1}), 3, trace=tr)
+    n2 = tr["net"]
+    rows = np.flatnonzero(n2.role >= 0) // W
+    assert (n2.role[np.flatnonzero(n2.role >= 0)][np.isin(rows, mr)] == MOTOR).all()
+    n2.check()
+
+
+def test_ticks_fwd_counted_steps_once():
+    c1 = GameConfig(**_PX, wire_recv=1, sensor_passive=1)
+    c3 = GameConfig(**{**_PX, "ticks": 3}, wire_recv=1, sensor_passive=1)
+    th = 3 * c1.spec().init(2)
+    tr = {}
+    r1, r3 = run_episode(th, c1, 5), run_episode(th, c3, 5, trace=tr)
+    assert r1["fwd1_fl"] == r1["fwd_fl"]
+    assert r3["steps"] == 150 + r3["len_s"] and r3["fwd1_fl"] < r3["fwd_fl"] <= 3 * r3["fwd1_fl"]
+    assert all(t < 150 for t, _, _, _ in tr["dec"]) and r3["n_dec"] > 0    # decisions keyed by env step
+
+
+def test_pixel_flags_off_default():
+    d = GameConfig()
+    assert (d.wire_recv, d.sensor_passive, d.act_softmax, d.motor_tile, d.ticks) == (0, 0, 0.0, 0, 1)

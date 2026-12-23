@@ -277,7 +277,7 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
@@ -285,7 +285,11 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     an axon removed by a death, newborn), ev_n[0] = count; each record is counted (2 ops).
     wn[n]: max axons decision n's WIRE adds (BUNDLE by default; --bundle B; the policy's count head with --wire-count).
     wm: weight bound (--w-max, default W_MAX); EDIT_W step and WIRE weight scale by wm / W_MAX (fixed).
-    A WIRE whose targets are all at their fan-in cap (or the sender at its fan-out cap) adds nothing."""
+    A WIRE whose targets are all at their fan-in cap (or the sender at its fan-out cap) adds nothing.
+    recv (--wire-recv 1): WIRE is receiver-owned: the deciding hidden/motor HN i adds up to wn[n] inputs j -> i from
+    live HNs of any role within R (sector scan, or key ranking with morph: same as the sender path with the roles of
+    i and j swapped), skipping sources at the fan-out cap, stopping at i's fan-in cap; CUT removes i's own input
+    in_src[i, (base + slot) % in_cnt[i]]. EDIT_W unchanged (own outgoing axons)."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
     ws = WIRE_SCALE * (wm / W_MAX)
@@ -297,7 +301,74 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             continue
         o = op[n]
         a = amt[n]
-        if o == EDIT_W or o == CUT:
+        if o == CUT and recv:                                              # receiver-owned CUT: one of i's own inputs
+            ic = in_cnt[i]
+            if ic == 0 or slot[n] >= ic:
+                continue
+            j = in_src[i, (base + slot[n]) % ic]
+            fl += _remove_axon(j, i, in_src, in_w, in_cnt, out_dst, out_cnt)
+            done[o] += 1
+            fl += 8
+        elif o == WIRE and recv:                                           # receiver-owned WIRE (bundle of inputs)
+            if role[i] != MOTOR and role[i] != HIDDEN:
+                continue
+            cap_i = FI_m if role[i] == MOTOR else FI
+            sy, sx = dy[n], dx[n]
+            if not morph and sy == 0 and sx == 0:
+                continue
+            y0, x0 = i // W, i % W
+            w = min(max(ws * a, -wm), wm)
+            nc = 0
+            cand = np.empty((2 * R + 1) ** 2, np.int64)
+            score = np.empty((2 * R + 1) ** 2)
+            for ey in range(-R, R + 1):                                    # fixed row-major scan (sector or all of R)
+                for ex in range(-R, R + 1):
+                    fl += 4
+                    if not morph and ey * sy + ex * sx <= 0:
+                        continue
+                    yy, x2 = y0 + ey, x0 + ex
+                    if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                        continue
+                    j = yy * W + x2
+                    if role[j] < 0 or out_cnt[j] >= FO:
+                        continue
+                    fl += in_cnt[i]
+                    if _find_in(in_src, in_cnt, i, j) >= 0:
+                        continue
+                    sc = 0.0
+                    if morph:
+                        for k in range(M_DIM):
+                            sc += key[n, k] * m[j, k]
+                        sc += key[n, 4] * chem[0, j] + key[n, 5] * chem[1, j]
+                        fl += 2 * KEY_DIM
+                    cand[nc] = j
+                    score[nc] = sc
+                    nc += 1
+            made = 0
+            while made < wn[n] and in_cnt[i] < cap_i and nc > 0:
+                b = 0
+                if morph:
+                    for q in range(1, nc):                                 # highest score; ties: first in scan order
+                        if score[q] > score[b]:
+                            b = q
+                    fl += nc
+                j = cand[b]
+                in_src[i, in_cnt[i]] = j
+                in_w[i, in_cnt[i]] = w
+                in_cnt[i] += 1
+                out_dst[j, out_cnt[j]] = i
+                out_cnt[j] += 1
+                made += 1
+                fl += 6
+                for q in range(b, nc - 1):                                 # remove b, keep scan order
+                    cand[q] = cand[q + 1]
+                    score[q] = score[q + 1]
+                nc -= 1
+                fl += nc - b
+            if made > 0:
+                done[o] += 1
+            fl += 8
+        elif o == EDIT_W or o == CUT:
             oc = out_cnt[i]
             if oc == 0 or slot[n] >= oc:
                 continue
@@ -505,7 +576,7 @@ class Net:
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
                  rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0,
-                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17, px_layout=None):
+                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17, px_layout=None, motor_tile: int = 0):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -558,6 +629,8 @@ class Net:
         assert self.px or n_obs in (17, 18) and (n_obs == 17 or not (self.pools or self.rf or self.pop or self.binary)), \
             "n_obs 18 (cmd channel) only with the plain sensor row"
         self.n_obs = n_obs
+        self.mt = int(motor_tile)                                          # minatar motor tile (minatar_game.motor_rows / motor_group)
+        assert not self.mt or self.px, "motor_tile needs the minatar pixel sheet"
         if self.px:
             self.sensors, self.motors = ps.copy(), pm.copy()
         elif self.pools:
@@ -614,6 +687,12 @@ class Net:
             self.birth_role[:W] = SENSOR
         if self.rf:
             self.birth_role[:W][self.s_blk >= 0] = SENSOR
+        if self.mt:                                                        # motor rows: any HN born there is a motor
+            from .minatar_game import motor_group, motor_rows
+            self.mt_rows = motor_rows(H, self.mt)
+            for y in self.mt_rows:
+                self.birth_role[y * W:(y + 1) * W] = MOTOR
+            self.mt_grp = np.tile(motor_group(W), H)                       # group of every cell (used on motor cells only)
         # hidden block at the centre, rows 1..H-2 only (never on the sensor or motor row)
         side = int(np.ceil(np.sqrt(n_hidden0)))
         rows = max(1, min(side, H - 2))
@@ -759,6 +838,12 @@ class Net:
 
     def motor_out(self):
         """Torques and their flops. pools: torque j = mean output of live motor-row HNs in block j (0 if none)."""
+        if self.mt:                                                        # minatar motor tile: u_g = mean x of live group-g motors
+            ids = np.flatnonzero(self.role == MOTOR)
+            g = self.mt_grp[ids]
+            s = np.bincount(g, weights=self.x[ids], minlength=6)
+            n = np.bincount(g, minlength=6)
+            return np.where(n > 0, s / np.maximum(n, 1), 0.0), ids.size + 6 * 2
         if self.motor_units:                                               # torque_j = clip(sum of unit outputs / MU_SCALE)
             base = (self.H - 1) * self.W
             cols = np.flatnonzero((self.role[base:] == MOTOR) & (self.m_blk >= 0))

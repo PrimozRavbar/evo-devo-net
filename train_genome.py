@@ -22,6 +22,7 @@ from evo_devo_net.genome.es import (ELITE_TOL, Adam, EliteGA, SepCMA, elite_step
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
 _CFG = None
+_FWD1 = [0]                                                                # cumulative 1-tick-equivalent forward ops (--ticks; not resumed)
 SLEEP_C_DEC = 2e-3
 
 
@@ -80,6 +81,31 @@ def parse():
     return a, cfg
 
 
+def pixel_detail(cfg):
+    """Declared fixed rules of the pixel batch-1 flags (config line); empty when all are off."""
+    d = {}
+    if cfg.wire_recv:
+        d["wire_recv_detail"] = (f"WIRE receiver-owned: deciding hidden/motor HN adds up to n = round((c+1)/2 * {cfg.bundle}) inputs "
+                                 f"(count head, fixed cap {cfg.bundle}, also stops at own fan-in cap {cfg.FI}) from live HNs of any role "
+                                 f"within R={cfg.R} with fan-out < {cfg.fo()}; " + ("key-ranked (key . (m_j, chem_j)), ties scan order"
+                                 if cfg.morph else "sector scan (positive dot with (dy, dx)), row-major") +
+                                 "; CUT removes own input in_src[(base+slot) % in_cnt]; EDIT_W unchanged (own outgoing); scan ops in learn_fl")
+    if cfg.sensor_passive:
+        d["sensor_passive_detail"] = "sensor HNs never scheduled (no policy calls, no ops, no bias/state); clamped; never divide/die"
+    if cfg.act_softmax:
+        d["act_softmax_detail"] = (f"action ~ softmax({cfg.act_softmax} u), inverse CDF of 1 uniform/step, rng [ep_seed, 12, phase] "
+                                   "(pair-shared), growth + scoring; readout ops in fwd_fl")
+    if cfg.motor_tile:
+        d["motor_tile_detail"] = (f"motor cells y % {cfg.motor_tile} == {cfg.motor_tile - 1}; group (x // 4) % 6; role from landing cell "
+                                  "(only DIVIDE fills them); seed: 1 motor per group, motor row nearest H//2, col 4b+1 with b the "
+                                  "group's block nearest the centre (ties lower); no premade axons; u_g = mean x of live group-g "
+                                  "motors (0 if none); readout ops in fwd_fl")
+    if cfg.ticks != 1:
+        d["ticks_detail"] = (f"{cfg.ticks} forward hops per env step on the same frame, action after the last; decisions and "
+                             "step budget in env steps; ratio_cum vs K-tick forward and ratio_cum_1tick vs the first tick only")
+    return d
+
+
 def control_timing(a, cfg):
     """CONTROL (breaks the framework: net filled and wired without agents). Timing only."""
     W = max(cfg.W, int(np.ceil(a.control_timing / cfg.H)))
@@ -115,6 +141,7 @@ def rs_init(a, cfg, spec, pool):
     res = pool.map(_work_cfg, jobs) if pool else [_work_cfg(j) for j in jobs]
     sc = np.array([r["score"] for r in res]).reshape(a.rs_init, 2)
     b = rs_pick(sc)
+    _FWD1[0] += sum(r.get("fwd1_fl", r["fwd_fl"]) for r in res)
     msg = f"rs_init best {sc[b].min():.1f} {sc[b].mean():.1f} (genome {b} of {a.rs_init}, {len(jobs)} episodes)"
     return (ths[b], sum(r["steps"] for r in res), sum(r["fwd_fl"] for r in res),
             sum(r["learn_fl"] for r in res), msg)
@@ -210,7 +237,7 @@ def main():
                                 "morph_consts": {"M_DIM": netmod.M_DIM, "KEY_DIM": netmod.KEY_DIM, "CHEM_R": netmod.CHEM_R,
                                                  "CHEM_DECAY": netmod.CHEM_DECAY, "OBS_MORPH": netmod.OBS_MORPH,
                                                  "pos_scale": "col offset / (sensor_span/2)", "obs_dim": spec.obs_dim,
-                                                 "n_ops": spec.n_ops, "n_out": spec.n_out}}))
+                                                 "n_ops": spec.n_ops, "n_out": spec.n_out}, **pixel_detail(cfg)}))
     pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
@@ -321,7 +348,9 @@ def evaluate(thetas, seeds, pool):
                          fanin=float(np.mean([r["fanin"] for r in rr])),
                          fanout=float(np.mean([r["fanout"] for r in rr])),
                          n_hidden=float(np.mean([r["n_hidden"] for r in rr])), n_wired_s=float(np.mean([r["n_wired_s"] for r in rr])),
-                         len_s=float(np.mean([r["len_s"] for r in rr]))))
+                         len_s=float(np.mean([r["len_s"] for r in rr])),
+                         n_policy=float(np.mean([r["n_policy"] for r in rr])), act_H=float(np.mean([r["act_H"] for r in rr])),
+                         act_Hemp=float(np.mean([r["act_Hemp"] for r in rr]))))
     return np.array([d["score"] for d in info]), res, info
 
 
@@ -372,6 +401,13 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
                   f"centre_fanin {cn['fanin']:.2f} centre_dec/HN {cn['dpn']:.2f} centre_len {cn['len_s']:.0f} "
                   f"hidN mean {np.mean([r['n_hidden'] for r in pop]):.0f} wired_s mean {np.mean([r['n_wired_s'] for r in pop]):.0f} "
                   f"wired_s max {np.max([r['n_wired_s'] for r in pop])} ")
+        _FWD1[0] += sum(r["fwd1_fl"] for r in res)
+        extra += (f"centre_N_policy {cn['n_policy']:.0f} N_policy mean {np.mean([r['n_policy'] for r in pop]):.0f} "
+                  f"N_policy max {np.max([r['n_policy'] for r in pop])} centre_actH {cn['act_H']:.3f} centre_actHemp {cn['act_Hemp']:.3f} "
+                  f"actHemp mean {np.mean([r['act_Hemp'] for r in pop]):.3f} ")
+        if a.ticks != 1:
+            extra += (f"fwd_fl/tick {fwd / steps / a.ticks:.0f} fwd1_fl/step {sum(r['fwd1_fl'] for r in res) / steps:.0f} "
+                      f"ratio_cum_1tick {cums[2] / max(_FWD1[0], 1):.3f} ")
     log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
