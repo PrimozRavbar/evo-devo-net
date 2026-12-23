@@ -13,6 +13,8 @@ of side 0.5 centred 0.25 ahead, 1000-step episodes, held-out seeds 9_000_000 + k
   read as: 111 is odd parity, so it is the exception: odd parity except 111 -> +1; 111 -> -4; even parity -> -1.
     100, 010, 001: +1 p 0.165 each | 000: -1 p 0.385 | 011, 101, 110: -1 p 0.03 each | 111: -4 p 0.03.
     P(food | A=1) = 0.165 / (0.165 + 0.03 + 0.03 + 0.03) = 0.647 (same for B, C by symmetry). E[value] = -0.1.
+- V1b (declared 2026-12-23 after V1/V2 failed A0, frozen before any run): as V1 except the value of 11:
+    "xor_m1": 11 -> -1 (E[value] = +0.2); "xor_m2": 11 -> -2 (E[value] = +0.1). Frequencies unchanged.
 - Randomness from np.random.default_rng(ep_seed) at reset, in order: agent pos (2), heading (1), item pos (n, 2),
   item angles (n), 1000 sticky uniforms, respawn pool (4096, 4) = (x, y, angle/2pi, type uniform), then n initial
   type uniforms. Types are drawn by inverse CDF over the pool's listed order.
@@ -25,6 +27,8 @@ from baselines.tasks.waterworld import EP_LEN, HELDOUT, N_ACT, POOL, R_EAT, RET,
 
 VARIANTS = {
     "xor": dict(n=36, bits=[(1, 0), (0, 1), (0, 0), (1, 1)], val=[1, 1, -1, -4], p=[0.3, 0.3, 0.3, 0.1]),
+    "xor_m1": dict(n=36, bits=[(1, 0), (0, 1), (0, 0), (1, 1)], val=[1, 1, -1, -1], p=[0.3, 0.3, 0.3, 0.1]),
+    "xor_m2": dict(n=36, bits=[(1, 0), (0, 1), (0, 0), (1, 1)], val=[1, 1, -1, -2], p=[0.3, 0.3, 0.3, 0.1]),
     "parity3": dict(n=40, bits=[(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 0), (1, 1, 1)],
                     val=[1, 1, 1, -1, -1, -1, -1, -4], p=[0.165, 0.165, 0.165, 0.385, 0.03, 0.03, 0.03, 0.03]),
 }

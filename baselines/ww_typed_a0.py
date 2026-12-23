@@ -4,7 +4,8 @@ Oracle (full state): target = nearest positive-value item (torus distance); bear
 |bearing| < 15 deg -> forward, else turn toward it (left 1 / right 2).
 Linear sector-greedy (retina only): cell score = w . (c0, c1, ..); sector sums over cols [0,5) left, [5,11) centre,
 [11,16) right; action = argmax over (forward: centre, left: left, right: right), ties -> forward. Fixed weightings
-listed below; best reported.  PASS rule (declared): 0.2 <= best_linear / oracle <= 0.6, random and constants <~ 0."""
+listed below; best reported. LINEAR_RS (added for V1b, the linear reference): channel weights w sampled
+uniformly on the unit sphere (200 samples, rng 2026), each scored on held-out 16; best reported.  PASS rule (declared): 0.2 <= best_linear / oracle <= 0.6, random and constants <~ 0."""
 import os
 import sys
 import time
@@ -14,7 +15,7 @@ import numpy as np  # noqa: E402
 
 from baselines.tasks.waterworld_typed import HELDOUT, N_ACT, TURN, TypedWaterWorld  # noqa: E402
 
-W = {"xor": [(1, 0, 0), (-1, 0, 0), (0, 1, 1), (-0.5, 1, 1), (-1, 1, 1), (-1.5, 1, 1), (-2, 1, 1), (0, 1, -1), (0, 1, 0)],
+W = {"xor_m1": None, "xor_m2": None, "xor": [(1, 0, 0), (-1, 0, 0), (0, 1, 1), (-0.5, 1, 1), (-1, 1, 1), (-1.5, 1, 1), (-2, 1, 1), (0, 1, -1), (0, 1, 0)],
      "parity3": [(1, 0, 0, 0), (-1, 0, 0, 0), (0, 1, 1, 1), (-0.5, 1, 1, 1), (-1, 1, 1, 1), (-1.5, 1, 1, 1), (-2, 1, 1, 1),
                  (0, 1, 0, 0), (0, 1, -1, 0)]}
 
@@ -60,5 +61,14 @@ for var in sys.argv[1:]:
     for a in range(N_ACT):
         line(f"{var} CONST a{a}", run(env, lambda o: np.full(16, a)))
     orc = line(f"{var} ORACLE", run(env, oracle(env)))
-    best = max((line(f"{var} LINEAR w={w}", run(env, linear(w))), w) for w in W[var])
+    ws = W[var] if W[var] is not None else W["xor"]
+    best = max((line(f"{var} LINEAR w={w}", run(env, linear(w))), w) for w in ws)
     print(f"{var} A0 best_linear {best[0]:.3f} w={best[1]} oracle {orc:.3f} ratio {best[0] / orc:.3f}", flush=True)
+    if var.startswith("xor_m"):
+        g = np.random.default_rng(2026)
+        rs = []
+        for _ in range(200):
+            w = g.standard_normal(env.K + 1); w /= np.linalg.norm(w)
+            rs.append((run(env, linear(w)).mean(), tuple(np.round(w, 3))))
+        b = max(rs)
+        print(f"{var} A0 LINEAR_RS best {b[0]:.3f} w={b[1]} oracle {orc:.3f} ratio {b[0] / orc:.3f}", flush=True)
