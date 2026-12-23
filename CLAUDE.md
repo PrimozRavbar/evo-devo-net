@@ -54,6 +54,7 @@
 - No new controls unless a specific question needs one (cheap, declared CONTROL before launch).
 - (USER) When a task looks promising, keep exploring it: no early drops on pre-checks or one failed round.
 - (USER) Costs must stay low, observation costs included: count every observation op in learn cost; change the game if needed.
+- (USER) Cost < 0.1x and N >> P are FINAL GOALS, not gates: never drop a task or game on them. Objectives, in order: maximize score, minimize cost, maximize N/P.
 
 ## Agent system (.claude/agents/) and exploration loop
 - Agents read `docs/brief.md` (short status) and only the code they need. Reports <= 15 lines.
