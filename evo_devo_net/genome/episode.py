@@ -76,6 +76,10 @@ class GameConfig:
     cripple: int = 0               # 1: per 250-step segment one random actuator's gear x g ~ U{0, 0.3, 1} (body.cripple_schedule,
                                    #    growth [ep_seed, 10, 0], scoring [ep_seed, 10, 1], pair-shared) on the per-Body model copy
                                    #    (on top of dr); never observed; reward unchanged; schedule + gear writes in rule_fl
+    op_set: str = "all"            # "divwire": the policy's op choice is restricted to DIVIDE or WIRE (other op logits masked
+                                   #    to -inf before the Gumbel argmax; P and the policy cost unchanged)
+    wire_R: int = 0                # r > 0 (needs wire_recv): receiver-owned WIRE scans radius r instead of R (DIVIDE, CUT,
+                                   #    build_obs and the policy's dy/dx heads keep R; P unchanged); scan ops in learn_fl
     obs_lazy: int = 0              # 1 (sched birth2/birth1, no elig_obs): observation on demand. Own activity EMA (ema_m, ema_v,
                                    #    same rate/stride) is updated only for HNs with a decision still pending (from birth to their
                                    #    last scheduled decision; tracked list, ops in obs_fl); never for all live HNs. A slot shows
@@ -145,8 +149,16 @@ class GameConfig:
         no = self.n_op_logits()
         rf = 1 if self.rf_wire else 0
         if self.morph:
-            return PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf)
-        return PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf)
+            sp = PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf)
+        else:
+            sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf)
+        assert self.op_set in ("all", "divwire"), self.op_set
+        assert self.wire_R >= 0 and (self.wire_R == 0 or (self.wire_recv and not self.motor_mean)), "wire_R: wire_recv, no motor_mean"
+        if self.op_set == "divwire":                                       # only DIVIDE / WIRE can be chosen
+            from .net import DIVIDE, WIRE
+            sp.op_allow = np.zeros(no, np.bool_)
+            sp.op_allow[[DIVIDE, WIRE]] = True
+        return sp
 
     def dict(self):
         return asdict(self)
@@ -581,12 +593,12 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                       net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                      ev_cell, ev_kind, ev_n, wn, cfg.w_max, cfg.wire_recv) if (cfg.sleep or b2) else \
+                      ev_cell, ev_kind, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R) if (cfg.sleep or b2) else \
                       apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                       net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                      no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv)
+                      no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R)
             if rf:                                                         # receptive-field WIRE (after the other ops, id order)
                 learn_fl += 2 * dec.size + rf_wire_apply(dec, born0, op, slot, t, hA1, ha1, hA2, ha2, radii, net.role, net.born, net.m,
                                                          net.sens_ch, net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,

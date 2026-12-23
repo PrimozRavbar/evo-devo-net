@@ -16,6 +16,7 @@ class PolicySpec:
     def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0,
                  n_count: int = 0, rf_head: int = 0):
         self.n_count = n_count                                             # 1: extra last output = WIRE count head (tanh, no noise)
+        self.op_allow = None                                               # --op-set: bool mask of choosable ops (None: all)
         self.obs_dim, self.hidden, self.R = obs_dim, hidden, R
         self.n_ops, self.n_extra = n_ops, n_extra                          # morph: 10 ops, 10 extra outputs (m 4, key 6)
         self.nd = 2 * R + 1
@@ -61,7 +62,10 @@ class PolicySpec:
         a, k = 0, 0
         res = []
         for size in (self.n_ops, N_SLOTS, self.nd, self.nd):
-            res.append(np.argmax(z[:, a:a + size] + g[:, a:a + size], 1))
+            v = z[:, a:a + size] + g[:, a:a + size]
+            if a == 0 and self.op_allow is not None:                       # masked ops are never chosen
+                v = np.where(self.op_allow, v, -np.inf)
+            res.append(np.argmax(v, 1))
             a += size
         op, slot, iy, ix = res
         normal = np.sqrt(-2 * np.log(u[:, -2])) * np.cos(2 * np.pi * u[:, -1])

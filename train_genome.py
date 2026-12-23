@@ -41,7 +41,7 @@ def parse():
     p = argparse.ArgumentParser()
     d = GameConfig()
     for k, v in d.dict().items():
-        names = ["--" + k.replace("_", "-")] + (["--fi"] if k == "FI" else []) + (["--tg"] if k == "T_g" else [])   # aliases: --fi, --tg
+        names = ["--" + k.replace("_", "-")] + (["--fi", "--fanin-cap"] if k == "FI" else []) + (["--tg"] if k == "T_g" else [])   # aliases: --fi, --tg
         p.add_argument(*names, dest=k, type=type(v), default=v)
     p.add_argument("--iters", type=int, default=100)
     p.add_argument("--pairs", type=int, default=16)
@@ -85,6 +85,10 @@ def parse():
 def pixel_detail(cfg):
     """Declared fixed rules of the pixel batch-1 flags (config line); empty when all are off."""
     d = {}
+    if cfg.op_set != "all" or cfg.wire_R:
+        d["arbor_detail"] = (f"op_set {cfg.op_set} (divwire: op logits other than DIVIDE/WIRE masked to -inf before the Gumbel argmax); "
+                             f"wire_R {cfg.wire_R or cfg.R} (receiver-owned WIRE scan radius; DIVIDE/CUT/obs/dy-dx heads keep R={cfg.R}); "
+                             f"fan-in cap {cfg.FI}; sched {cfg.sched}; all fixed, never ramped; scan and count-head ops in learn_fl")
     if cfg.wire_recv:
         d["wire_recv_detail"] = (f"WIRE receiver-owned: deciding hidden/motor HN adds up to n = round((c+1)/2 * {cfg.bundle}) inputs "
                                  f"(count head, fixed cap {cfg.bundle}, also stops at own fan-in cap {cfg.FI}) from live HNs of any role "
@@ -468,7 +472,7 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
             extra += (f"fwd_fl/tick {fwd / steps / a.ticks:.0f} fwd1_fl/step {sum(r['fwd1_fl'] for r in res) / steps:.0f} "
                       f"ratio_cum_1tick {cums[2] / max(_FWD1[0], 1):.3f} ")
     net_c = net_cost(res, es_fl)
-    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} {net_c}"
+    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} centre_len {cn['len_s']:.0f} {net_c}"
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
         f"N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} {extra}ops [{opf}] wall {time.time() - t0:.1f}s "

@@ -89,3 +89,47 @@ def test_net_forward_excludes_encoding_and_action_scaling():
     lrn = r["learn_fl"] + 10
     assert f"ratio_net {lrn / r['fwd_net_fl']:.3f} ratio_net_cum {lrn / r['fwd_net_fl']:.3f}" in msg
     assert tg._NETC[0] == tg._NETC[2] + tg._NETC[3] + tg._NETC[4] + tg._NETC[5]
+
+
+ARBOR = dict(CFG, sensor_passive=1, wire_recv=1, obs_lazy=1, sched="birth1", op_set="divwire", wire_R=4, FI=32)
+
+
+def test_op_set_divwire_only_divide_or_wire():
+    from evo_devo_net.genome.net import DIVIDE, WIRE
+    cfg = GameConfig(**ARBOR)
+    spec = cfg.spec()
+    assert spec.P == GameConfig(**dict(ARBOR, op_set="all", wire_R=0)).spec().P   # P unchanged
+    for j in range(4):
+        tr = {}
+        r = run_episode(3.0 * spec.init(j), cfg, 7, trace=tr)
+        ops = np.concatenate([d[2] for d in tr["dec"]])
+        assert ops.size and set(np.unique(ops)) <= {DIVIDE, WIRE}
+        assert r["ops"].sum() == r["ops"][DIVIDE] + r["ops"][WIRE]
+
+
+def _wire_one(wR, FI, n_src):
+    """One hidden HN with n_src live hidden HNs placed at distance 3 in its row; receiver-owned WIRE, full bundle."""
+    from evo_devo_net.genome.net import WIRE, apply_ops, HIDDEN as HID
+    net = GameConfig(**dict(CFG, wire_recv=1, FI=FI)).net()
+    H, W = 4, 1024
+    i = 1 * W + 100
+    net.role[i] = HID
+    srcs = [y * W + 100 + dx for y in (1, 2) for dx in range(3, 3 + n_src // 2)]   # |dx| >= 3: outside R = 2
+    net.role[np.array(srcs)] = HID
+    done = np.zeros(10, np.int64)
+    no = np.zeros(0, np.int64)
+    fl = apply_ops(np.array([i]), np.array([WIRE]), np.zeros(1, np.int64), np.zeros(1, np.int64), np.ones(1, np.int64),
+                   np.ones(1), net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w, net.in_cnt,
+                   net.out_dst, net.out_cnt, H, W, 2, FI, 32, 0, 0, done, net.quiet, net.birth_role, 0, net.FI_m, 1,
+                   net.m, net.chem, np.zeros((1, 4)), np.zeros((1, 6)), no, no, np.zeros(1, np.int64),
+                   np.array([64]), 3.0, 1, wR)
+    return int(net.in_cnt[i]), fl, set(net.in_src[i, :net.in_cnt[i]].tolist()) <= set(srcs)
+
+
+def test_wire_radius_and_fanin_cap():
+    n0, f0, _ = _wire_one(0, 32, 4)                                        # R = 2: sources at dx >= 3 unreachable
+    n4, f4, ok = _wire_one(4, 32, 4)                                       # wire_R 4: dx 3, 4 reachable
+    assert n0 == 0 and n4 == 4 and ok
+    assert f4 > f0                                                         # larger scan counted
+    nc, _, _ = _wire_one(4, 3, 4)
+    assert nc == 3                                                         # fan-in cap binds

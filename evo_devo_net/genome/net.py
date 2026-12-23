@@ -370,7 +370,7 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0, wR=0):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
@@ -382,7 +382,8 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     recv (--wire-recv 1): WIRE is receiver-owned: the deciding hidden/motor HN i adds up to wn[n] inputs j -> i from
     live HNs of any role within R (sector scan, or key ranking with morph: same as the sender path with the roles of
     i and j swapped), skipping sources at the fan-out cap, stopping at i's fan-in cap; CUT removes i's own input
-    in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv)."""
+    in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv).
+    wR > 0 (--wire-R, needs recv): the receiver-owned WIRE scans radius wR instead of R (DIVIDE, CUT, obs keep R)."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
     ws = WIRE_SCALE * (wm / W_MAX)
@@ -417,10 +418,11 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             y0, x0 = i // W, i % W
             w = min(max(ws * a, -wm), wm)
             nc = 0
-            cand = np.empty((2 * R + 1) ** 2, np.int64)
-            score = np.empty((2 * R + 1) ** 2)
-            for ey in range(-R, R + 1):                                    # fixed row-major scan (sector or all of R)
-                for ex in range(-R, R + 1):
+            rw = wR if wR > 0 else R
+            cand = np.empty((2 * rw + 1) ** 2, np.int64)
+            score = np.empty((2 * rw + 1) ** 2)
+            for ey in range(-rw, rw + 1):                                  # fixed row-major scan (sector or all of rw)
+                for ex in range(-rw, rw + 1):
                     fl += 4
                     if not morph and ey * sy + ex * sx <= 0:
                         continue
