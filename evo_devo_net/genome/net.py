@@ -109,10 +109,12 @@ def ema_update(x, ema_m, ema_v, role, a):
 
 @njit
 def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt, out_dst, out_cnt,
-              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm):
+              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm, recv=0):
     """Local observation of each deciding HN (+ dopamine). Returns flops (reads/compares counted).
     morph: + own position (row, column offset from the sensor centre), 2 chemical concentrations and
-    their gradients (dy, dx) at its cell, own type state m."""
+    their gradients (dy, dx) at its cell, own type state m.
+    recv (--wire-recv 1): the 3 axon slots show the HN's own INPUT axons in_src[i, (base + s) % in_cnt[i]]
+    (weight / wm, source activity ema) instead of its outgoing axons."""
     fl = 0
     for n in range(dec.shape[0]):
         i = dec[n]
@@ -130,9 +132,17 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
         o[9] = 1.0 if role[i] == HIDDEN else 0.0
         fl += 12
         oc = out_cnt[i]
+        ic = in_cnt[i]
         for s in range(N_SLOTS):
             o[10 + 2 * s] = 0.0
             o[11 + 2 * s] = 0.0
+            if recv:                                                       # receiver-owned view: own inputs
+                if s < ic:
+                    k = (base + s) % ic
+                    o[10 + 2 * s] = in_w[i, k] / wm
+                    o[11 + 2 * s] = ema_m[in_src[i, k]]
+                    fl += 4
+                continue
             if s < oc:
                 j = out_dst[i, (base + s) % oc]
                 for k in range(in_cnt[j]):
@@ -289,7 +299,7 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     recv (--wire-recv 1): WIRE is receiver-owned: the deciding hidden/motor HN i adds up to wn[n] inputs j -> i from
     live HNs of any role within R (sector scan, or key ranking with morph: same as the sender path with the roles of
     i and j swapped), skipping sources at the fan-out cap, stopping at i's fan-in cap; CUT removes i's own input
-    in_src[i, (base + slot) % in_cnt[i]]. EDIT_W unchanged (own outgoing axons)."""
+    in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv)."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
     ws = WIRE_SCALE * (wm / W_MAX)
@@ -301,12 +311,17 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             continue
         o = op[n]
         a = amt[n]
-        if o == CUT and recv:                                              # receiver-owned CUT: one of i's own inputs
+        if (o == CUT or o == EDIT_W) and recv:                             # receiver-owned EDIT_W / CUT: the observed input slot
             ic = in_cnt[i]
             if ic == 0 or slot[n] >= ic:
                 continue
-            j = in_src[i, (base + slot[n]) % ic]
-            fl += _remove_axon(j, i, in_src, in_w, in_cnt, out_dst, out_cnt)
+            k = (base + slot[n]) % ic
+            if o == EDIT_W:
+                w = in_w[i, k] + es * a
+                in_w[i, k] = min(max(w, -wm), wm)
+                fl += 4
+            else:
+                fl += _remove_axon(in_src[i, k], i, in_src, in_w, in_cnt, out_dst, out_cnt)
             done[o] += 1
             fl += 8
         elif o == WIRE and recv:                                           # receiver-owned WIRE (bundle of inputs)

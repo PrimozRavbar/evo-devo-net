@@ -89,7 +89,8 @@ def pixel_detail(cfg):
                                  f"(count head, fixed cap {cfg.bundle}, also stops at own fan-in cap {cfg.FI}) from live HNs of any role "
                                  f"within R={cfg.R} with fan-out < {cfg.fo()}; " + ("key-ranked (key . (m_j, chem_j)), ties scan order"
                                  if cfg.morph else "sector scan (positive dot with (dy, dx)), row-major") +
-                                 "; CUT removes own input in_src[(base+slot) % in_cnt]; EDIT_W unchanged (own outgoing); scan ops in learn_fl")
+                                 "; axon interface receiver-owned: the 3 obs slots show own inputs in_src[(base+s) % in_cnt] (w / w_max, source ema), "
+                                 "EDIT_W / CUT act on the chosen input slot; scan and slot ops in learn_fl")
     if cfg.sensor_passive:
         d["sensor_passive_detail"] = "sensor HNs never scheduled (no policy calls, no ops, no bias/state); clamped; never divide/die"
     if cfg.act_softmax:

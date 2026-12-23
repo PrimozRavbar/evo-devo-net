@@ -389,7 +389,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                               net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                               cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, cfg.T_g, base, dopamine,
-                              cfg.morph, net.m, net.chem, net.cx, net.pos_scale, cfg.w_max)
+                              cfg.morph, net.m, net.chem, net.cx, net.pos_scale, cfg.w_max, cfg.wire_recv)
         u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
         acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
         if spec.n_count:                                                   # policy's WIRE count head -> 0..bundle

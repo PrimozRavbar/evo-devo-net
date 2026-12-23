@@ -1321,6 +1321,25 @@ def test_wire_recv_receiver_owned_sector_caps_and_cut():
     assert net.n_axons() == a0
 
 
+def test_wire_recv_obs_slots_and_edit_on_inputs():
+    from evo_devo_net.genome.net import build_obs
+    net = Net(12, 24, 2, 32, 32, 16)
+    net.role[(net.role < 0)] = HIDDEN
+    i = 6 * 24 + 12
+    _apply(net, [i], WIRE, dy=-1, dx=0, amt=0.4, recv=1)
+    net.ema_m[:] = np.arange(net.C) * 1e-3
+    obs = np.zeros((1, 22))
+    build_obs(np.array([i], np.int64), obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
+              net.in_cnt, net.out_dst, net.out_cnt, 12, 24, 2, 32, 32, 0, 60, 0, 0.0, 0, net.m, net.chem, 12, 1.0, 3.0, 1)
+    for s in range(3):
+        assert np.isclose(obs[0, 10 + 2 * s], net.in_w[i, s] / 3.0) and np.isclose(obs[0, 11 + 2 * s], net.ema_m[net.in_src[i, s]])
+    j = net.in_src[i, 2]
+    w0 = net.in_w[i, 2]
+    _apply(net, [i], EDIT_W, slot=2, amt=0.5, recv=1)
+    assert np.isclose(net.in_w[i, 2], w0 + 0.25) and net.in_src[i, 2] == j
+    net.check()
+
+
 def test_wire_recv_morph_key_ranked():
     net = Net(12, 24, 2, 32, 32, 16)
     net.role[(net.role < 0)] = HIDDEN
