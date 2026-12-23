@@ -5,6 +5,8 @@ share all randomness (common random numbers)."""
 from __future__ import annotations
 
 import numpy as np
+from numba import njit, types
+from numba.extending import intrinsic
 
 from .net import N_OPS, N_SLOTS, OBS_DIM, RF_H, RF_HEAD_P, RF_IN
 
@@ -15,6 +17,9 @@ _M = (1 << 64) - 1
 class PolicySpec:
     def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0,
                  n_count: int = 0, rf_head: int = 0):
+        self.staged = 0                                                    # --staged-heads: op head first, then only the chosen op's arg heads
+        self.icdf = 0                                                      # --icdf-sample: one uniform per categorical (inverse CDF)
+        self.needs = None                                                  # staged: {group: bool (n_ops,)} arg heads each op logit consumes
         self.n_count = n_count                                             # 1: extra last output = WIRE count head (tanh, no noise)
         self.op_allow = None                                               # --op-set: bool mask of choosable ops (None: all)
         self.obs_dim, self.hidden, self.R = obs_dim, hidden, R
@@ -78,12 +83,156 @@ class PolicySpec:
             out = out + (np.tanh(z[:, -1]),)
         return out
 
+    # ------------------------------------------------------------------ staged heads / inverse-CDF sampling
+    GROUPS = ("slot", "dy", "dx", "amt", "m", "key", "cnt")
 
-def hash_uniform(seed: int, t: int, ids: np.ndarray, n: int) -> np.ndarray:
-    """Uniforms in (0, 1), shape (len(ids), n), a pure function of (seed, t, id, draw)."""
+    def _cols(self):
+        """Output columns of z and uniform columns of each group (fixed layout, same as act)."""
+        o, nd = self.n_ops, self.nd
+        a = o + N_SLOTS + 2 * nd                                           # amount column
+        zc = dict(op=np.arange(o), slot=np.arange(o, o + N_SLOTS), dy=np.arange(o + N_SLOTS, o + N_SLOTS + nd),
+                  dx=np.arange(o + N_SLOTS + nd, a), amt=np.array([a]))
+        if self.n_extra:
+            zc["m"] = np.arange(a + 1, a + 5)
+            zc["key"] = np.arange(a + 5, a + 1 + self.n_extra)
+        if self.n_count:
+            zc["cnt"] = np.array([self.n_out - 1])
+        return zc
+
+    def act_staged(self, theta, obs, ufn, extra: bool = False):
+        """Same outputs as act (same distributions; bit-identical with Gumbel), evaluated as executed:
+        staged: hidden layer + op head (allowed op logits only), sample op, then only the argument heads the chosen
+        op consumes (self.needs); heads an op does not consume are returned as placeholders (slot 0, dy=dx 0,
+        amount 0, m/key 0, count -1) that apply_ops never reads for that op. Not staged: all heads (icdf only).
+        icdf: one uniform per categorical (column = the group's first uniform column), inverse CDF of softmax.
+        ufn(rows, cols) -> (uniforms (len(rows), len(cols)), number of hashed values). Returns (outputs, flops)."""
+        W1, b1, W2, b2 = self.unpack(theta)[:4]
+        n, hd = obs.shape[0], self.hidden
+        h = np.tanh(obs @ W1 + b1)
+        fl = n * (2 * self.obs_dim * hd + 2 * hd)                          # MACs, bias, tanh
+        st = bool(self.staged)
+        full = (not st) or n == 1                                          # n == 1: numpy uses gemv; keep the full product (counted)
+        if full:
+            zf = h @ W2 + b2
+            fl += n * self.n_out * (2 * hd + 1)
+        zc = self._cols()
+        cnt = [fl]
+
+        def head(rows, cols):
+            if full:
+                return zf[np.ix_(rows, cols)]
+            cnt[0] += rows.size * cols.size * (2 * hd + 1)
+            return _heads(h, W2, b2, rows.astype(np.int64), cols.astype(np.int64))
+
+        def sample(rows, g, lc):                                           # lc: local logit indices of group g (sorted)
+            cols = zc[g][lc]
+            v = head(rows, cols)
+            k = cols.size
+            if self.icdf:
+                u, nh = ufn(rows, zc[g][:1])
+                e = np.exp(v - v.max(1, keepdims=True))
+                c = np.cumsum(e, 1)
+                idx = np.minimum((c < u * c[:, -1:]).sum(1), k - 1)
+                cnt[0] += rows.size * (5 * k + 2) + 12 * nh
+            else:
+                u, nh = ufn(rows, cols)
+                idx = np.argmax(v + -np.log(-np.log(u)), 1)
+                cnt[0] += rows.size * 3 * k + 12 * nh
+            return lc[idx]
+
+        rows = np.arange(n)
+        allow = np.arange(self.n_ops) if self.op_allow is None else np.flatnonzero(self.op_allow)
+        op = sample(rows, "op", allow)                                     # staged: masked op logits never computed
+        nd_ = self.needs if st else None
+        need = (lambda g: np.flatnonzero(nd_[g][op])) if st else (lambda g: rows)
+        if st:
+            cnt[0] += n * len([g for g in self.GROUPS if g in nd_])         # need lookups
+        slot = np.zeros(n, np.int64)
+        iy = np.full(n, self.R, np.int64)
+        ix = np.full(n, self.R, np.int64)
+        for g, arr in (("slot", slot), ("dy", iy), ("dx", ix)):
+            r = need(g)
+            if r.size:
+                arr[r] = sample(r, g, np.arange(zc[g].size))
+        amt = np.zeros(n)
+        r = need("amt")
+        if r.size:
+            za = head(r, zc["amt"])[:, 0]
+            u, nh = ufn(r, np.array([self.n_u - 2, self.n_u - 1]))
+            normal = np.sqrt(-2 * np.log(u[:, 0])) * np.cos(2 * np.pi * u[:, 1])
+            amt[r] = np.tanh(za + AMT_NOISE * normal)
+            cnt[0] += r.size * (6 + 20) + 12 * nh
+        out = (op.astype(np.int64), slot, iy - self.R, ix - self.R, amt)
+        if extra:
+            mo, ky = np.zeros((n, 4)), np.zeros((n, self.n_extra - 4))
+            r = need("m")
+            if r.size:
+                mo[r] = np.tanh(head(r, zc["m"]))
+                cnt[0] += r.size * 4 * 2
+            r = need("key")
+            if r.size:
+                ky[r] = head(r, zc["key"])
+                cnt[0] += r.size * ky.shape[1] * 2
+            out = out + (mo, ky)
+        if self.n_count:
+            c = np.full(n, -1.0)
+            r = need("cnt")
+            if r.size:
+                c[r] = np.tanh(head(r, zc["cnt"])[:, 0])
+                cnt[0] += r.size * 2
+            out = out + (c,)
+        return out, int(cnt[0])
+
+
+def blas_order_ok(hidden: int, n_out: int, trials: int = 20) -> bool:
+    """True if _heads reproduces numpy's h @ W2 + b2 bit for bit (>= 2 rows) on random probes of this shape
+    (OpenBLAS Haswell dgemm: one FMA chain per element for hidden <= 15; not for 16+)."""
+    rng = np.random.default_rng([hidden, n_out, 7])
+    for _ in range(trials):
+        n = int(rng.integers(2, 64))
+        h = np.tanh(rng.standard_normal((n, hidden)))
+        W, b = 3 * rng.standard_normal((hidden, n_out)), rng.standard_normal(n_out)
+        r, c = np.arange(n), np.arange(n_out)
+        if not np.array_equal(h @ W + b, _heads(h, W, b, r, c)):
+            return False
+    return True
+
+
+@intrinsic
+def _fma(typingctx, a, b, c):
+    """Fused multiply-add (llvm.fma.f64, one rounding), as OpenBLAS dgemm's kernel."""
+    sig = types.float64(types.float64, types.float64, types.float64)
+
+    def codegen(context, builder, signature, args):
+        from llvmlite import ir
+        from numba.core import cgutils
+        d = ir.DoubleType()
+        fn = cgutils.get_or_insert_function(builder.module, ir.FunctionType(d, [d, d, d]), "llvm.fma.f64")
+        return builder.call(fn, args)
+    return sig, codegen
+
+
+@njit(cache=True)
+def _heads(h, W2, b2, rows, cols):
+    """z[rows, cols] of h @ W2 + b2 with OpenBLAS dgemm's per-element order for >= 2 rows (FMA chain over k from 0,
+    then + bias), so staged logits equal the full product bit for bit (checked in tests)."""
+    out = np.empty((rows.size, cols.size))
+    for i in range(rows.size):
+        for c in range(cols.size):
+            a = 0.0
+            for k in range(h.shape[1]):
+                a = _fma(h[rows[i], k], W2[k, cols[c]], a)
+            out[i, c] = a + b2[cols[c]]
+    return out
+
+
+def hash_uniform(seed: int, t: int, ids: np.ndarray, n: int, cols=None) -> np.ndarray:
+    """Uniforms in (0, 1), shape (len(ids), n), a pure function of (seed, t, id, draw).
+    cols (optional): only these draw indices (shape (len(ids), len(cols))); same values as the full call's columns."""
     key = ((seed * 0x9E3779B97F4A7C15) ^ (t * 0xC2B2AE3D27D4EB4F) ^ 0x165667B19E3779F9) & _M
+    d = np.arange(n, dtype=np.uint64) if cols is None else np.asarray(cols, dtype=np.uint64)
     z = np.uint64(key) + ids.astype(np.uint64)[:, None] * np.uint64(0xD6E8FEB86659FD93) \
-        + np.arange(n, dtype=np.uint64)[None, :] * np.uint64(0x9E3779B97F4A7C15)
+        + d[None, :] * np.uint64(0x9E3779B97F4A7C15)
     z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
     z = z ^ (z >> np.uint64(31))

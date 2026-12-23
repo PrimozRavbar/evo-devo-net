@@ -113,6 +113,11 @@ class GameConfig:
                                    #    live HN's last decision was that op within the last LAT_T steps (built for deciders only)
     io_fold: int = 0               # 1 (humanoid): compact I/O fold (humanoid.fold_cells): 348 sensors in a 12 x 29 block, row-major
                                    #    obs order, the 17 motors + 16 seed hidden HNs in one row through its middle; needs H >= 13
+    staged_heads: int = 0          # 1 (no sleep/rf_wire): policy call evaluates hidden layer + op head (allowed op logits only),
+                                   #    samples the op, then only the argument heads that op consumes (NOOP/DIE/QUIESCE: none);
+                                   #    same outputs bit for bit (same uniform columns); flops counted as executed (pol_fl)
+    icdf_sample: int = 0           # 1 (det 0/2): one uniform per categorical (the group's first uniform column), inverse CDF of
+                                   #    the softmax instead of Gumbel-max (same distributions; +/- pair shares the uniforms)
     contact_dec: int = 0           # 1 (sched birth2/birth1, no elig_obs/dopa_sched/sleep): when an HN is born, every live non-quiet
                                    #    hidden/motor HN within R of it gets one ordinary policy decision at t + 1 (all ops), unless it
                                    #    already decides at t + 1; refractory CONTACT_REF steps per HN (from its last triggered call);
@@ -167,7 +172,40 @@ class GameConfig:
             from .net import DIVIDE, WIRE
             sp.op_allow = np.zeros(no, np.bool_)
             sp.op_allow[[DIVIDE, WIRE]] = True
+        if self.icdf_sample:
+            assert self.det in (0, 2), "icdf_sample: det 0 or 2 (det 1 is argmax)"
+            sp.icdf = 1
+        if self.staged_heads:
+            from .policy import blas_order_ok
+            assert not (self.sleep or self.rf_wire), "staged_heads: not with sleep / rf_wire"
+            assert blas_order_ok(sp.hidden, sp.n_out), "staged_heads: BLAS order not reproduced at this hidden width"
+            sp.staged = 1
+            sp.needs = self.arg_needs(no)
         return sp
+
+    def arg_needs(self, no: int) -> dict:
+        """Argument heads each op logit consumes in apply_ops (read from net.apply_ops; flags fixed per run)."""
+        from .net import CUT, DIVIDE, EDIT_W, SECRETE, SET_BIAS, SET_STATE, WIRE
+        nd = {g: np.zeros(no, np.bool_) for g in ("slot", "dy", "dx", "amt")}
+        if self.morph:
+            nd["m"], nd["key"] = np.zeros(no, np.bool_), np.zeros(no, np.bool_)
+        if self.wc():
+            nd["cnt"] = np.zeros(no, np.bool_)
+        nd["slot"][[EDIT_W, CUT]] = True
+        nd["amt"][[EDIT_W, WIRE, SET_BIAS]] = True
+        if self.wc():
+            nd["cnt"][WIRE] = True
+        if self.morph:                                                     # key-ranked WIRE (sender or receiver)
+            nd["key"][WIRE] = True
+            nd["m"][[DIVIDE, SET_STATE]] = True                            # child's m / own m
+            nd["slot"][SECRETE] = nd["amt"][SECRETE] = True
+        else:                                                              # sector WIRE
+            nd["dy"][WIRE] = nd["dx"][WIRE] = True
+        if self.multi_divide:
+            nd["amt"][DIVIDE] = True                                       # number of children
+        else:
+            nd["dy"][DIVIDE] = nd["dx"][DIVIDE] = True                     # child cell
+        return nd
 
     def dict(self):
         return asdict(self)
@@ -231,6 +269,20 @@ def episode_uniforms(cfg: GameConfig, ep_seed: int, t: int, dec: np.ndarray, n_u
         u[:, -2:] = 0.25
         return u
     return hash_uniform(ep_seed, t, dec, n_u)
+
+
+def uniform_cols(cfg: GameConfig, ep_seed: int, t: int, ids: np.ndarray, n_u: int, cols) -> tuple[np.ndarray, int]:
+    """episode_uniforms(...)[:, cols] computed for these columns only; returns (u, number of hashed values)."""
+    cols = np.asarray(cols)
+    if cfg.det == 1:
+        return np.full((len(ids), cols.size), 0.25), 0
+    if cfg.det == 2:
+        u = np.full((len(ids), cols.size), 0.25)
+        h = cols < n_u - 2                                                 # det 2: no amount noise
+        if h.any():
+            u[:, h] = hash_uniform(cfg.run_seed, t, ids, n_u, cols[h])
+        return u, int(h.sum()) * len(ids)
+    return hash_uniform(ep_seed, t, ids, n_u, cols), cols.size * len(ids)
 
 
 def sleep_steps(K: int, amt: np.ndarray) -> np.ndarray:
@@ -573,8 +625,13 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             if trace is not None and (cfg.hn_id or cfg.lat_sig):
                 trace.setdefault("obs", []).append((t, dec.copy(), obs.copy()))
             obs_fl += learn_fl - l_o0
-            u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
-            acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
+            if spec.staged or spec.icdf:                                   # heads / uniforms as executed, flops counted per call
+                acted, fl_call = spec.act_staged(theta, obs, lambda r, c, d_=dec: uniform_cols(cfg, ep_seed, t, d_[r], spec.n_u, c),
+                                                 extra=bool(cfg.morph))
+            else:
+                u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
+                acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
+                fl_call = dec.size * spec.flops
             if spec.n_count:                                                   # policy's WIRE count head -> 0..bundle
                 wn = np.rint((acted[-1] + 1.0) * 0.5 * cfg.bundle).astype(np.int64)
                 acted = acted[:-1]
@@ -586,8 +643,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             else:
                 op, slot, dy, dx, amt = acted
                 m_out, key = np.zeros((dec.size, M_DIM)), np.zeros((dec.size, KEY_DIM))
-            learn_fl += dec.size * spec.flops
-            pol_fl += dec.size * (spec.flops + (4 if spec.n_count else 0))  # cost split: policy calls (incl. count head)
+            learn_fl += fl_call
+            pol_fl += fl_call + dec.size * (4 if spec.n_count else 0)      # cost split: policy calls (incl. count head)
             n_dec += dec.size
             op_raw = op.copy() if cfg.lat_sig else None                    # op logit index (lateral signal)
             if cfg.sleep:

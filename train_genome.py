@@ -103,6 +103,11 @@ def pixel_detail(cfg):
                                "middle (row 6 of 13): 17 motors centred, 8 seed hidden HNs left and 8 right of them; seed HNs have no axons; "
                                f"sensors within R={cfg.R} of a motor/seed hidden HN: {fold_reach(cfg.H, cfg.W, cfg.R).size}, "
                                f"within wire_R {cfg.wire_R or cfg.R}: {fold_reach(cfg.H, cfg.W, cfg.wire_R or cfg.R).size}")
+    if cfg.staged_heads or cfg.icdf_sample:
+        d["policy_eval_detail"] = (f"staged_heads {cfg.staged_heads}: hidden + op head (allowed logits only), sample op, then only the "
+                                   f"chosen op's argument heads (bit-identical outputs; single-row calls use the full product); "
+                                   f"icdf_sample {cfg.icdf_sample}: one uniform per categorical (group's first column), inverse CDF "
+                                   f"of the softmax; policy flops counted per call as executed (pol_fl/call in the log)")
     if cfg.contact_dec:
         d["contact_dec_detail"] = (f"when an HN is born (step t), every live non-quiet hidden/motor HN within R={cfg.R} of it gets one ordinary "
                                    "policy decision (all ops) at t + 1, unless it already decides at t + 1; refractory "
@@ -419,7 +424,8 @@ def net_cost(res, es_fl=0):
         _NETC[k] += v
     d = max(_NETC[1], 1)
     return (f"ratio_net {lrn / max(fn, 1):.3f} ratio_net_cum {_NETC[0] / d:.3f} (pol {_NETC[2] / d:.3f} obs {_NETC[3] / d:.3f} "
-            f"es {_NETC[4] / d:.3f} other {_NETC[5] / d:.3f}) fwd_net_fl/step {fn / max(sum(r['steps'] for r in res), 1):.0f} ")
+            f"es {_NETC[4] / d:.3f} other {_NETC[5] / d:.3f}) fwd_net_fl/step {fn / max(sum(r['steps'] for r in res), 1):.0f} "
+            f"pol_fl/call {p_ / max(sum(r['n_dec'] for r in res), 1):.0f} ")
 
 
 def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, extra=""):
