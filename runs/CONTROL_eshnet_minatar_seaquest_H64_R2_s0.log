@@ -1,0 +1,28 @@
+CONTROL es_hnet task seaquest n_ch 10 seed 0 H 64 F 16 R 2 wire_seed 20261225 code 01 params 1190 pairs 32 sigma 0.05 lr 0.01 eps 8 | fan-in hidden mean 5.5 motor [4, 4, 5, 4, 5, 5] sensor->unit axons 299 sensor->motor 24
+gen 0 centre 0.25 cand_mean 0.02 cand_max 0.88 steps 369164 t 7s
+gen 1 centre 0.38 cand_mean 0.04 cand_max 0.88 steps 754328 t 12s
+gen 2 centre 0.50 cand_mean 0.06 cand_max 0.62 steps 1066047 t 18s
+gen 3 centre 0.50 cand_mean 0.05 cand_max 0.75 steps 1358616 t 22s
+gen 4 centre 0.38 cand_mean 0.10 cand_max 0.75 steps 1593691 t 26s
+gen 5 centre 0.25 cand_mean 0.19 cand_max 0.75 steps 1804222 t 31s
+gen 6 centre 0.12 cand_mean 0.03 cand_max 0.38 steps 2053044 t 36s
+gen 7 centre 0.00 cand_mean 0.04 cand_max 0.50 steps 2266894 t 41s
+gen 8 centre 0.00 cand_mean 0.07 cand_max 0.75 steps 2428762 t 44s
+gen 9 centre 0.00 cand_mean 0.08 cand_max 0.50 steps 2609650 t 48s
+gen 10 centre 0.00 cand_mean 0.01 cand_max 0.25 steps 2765033 t 51s
+gen 11 centre 0.00 cand_mean 0.10 cand_max 0.75 steps 2965140 t 54s
+gen 12 centre 0.12 cand_mean 0.19 cand_max 1.00 steps 3140143 t 57s
+gen 13 centre 0.88 cand_mean 0.30 cand_max 0.88 steps 3332763 t 61s
+gen 14 centre 0.50 cand_mean 0.17 cand_max 0.75 steps 3563634 t 65s
+gen 15 centre 0.50 cand_mean 0.18 cand_max 0.75 steps 3781400 t 69s
+gen 16 centre 0.62 cand_mean 0.31 cand_max 1.00 steps 4070670 t 74s
+gen 17 centre 0.50 cand_mean 0.22 cand_max 0.88 steps 4391331 t 80s
+gen 18 centre 0.62 cand_mean 0.32 cand_max 0.75 steps 4703777 t 87s
+gen 19 centre 0.25 cand_mean 0.15 cand_max 0.50 steps 5016412 t 92s
+gen 20 centre 0.75 cand_mean 0.51 cand_max 1.00 steps 5323684 t 98s
+gen 21 centre 0.12 cand_mean 0.23 cand_max 0.75 steps 5634623 t 105s
+gen 22 centre 0.25 cand_mean 0.19 cand_max 0.50 steps 5982190 t 111s
+gen 23 centre 0.38 cand_mean 0.27 cand_max 0.62 steps 6319001 t 118s
+EVAL heldout16 mean 0.31 sd 0.58 min 0.0 max 2.0
+EVAL heldout16_zeroin mean 0.00 sd 0.00 min 0.0 max 0.0
+DONE steps 6319001 wall 118s

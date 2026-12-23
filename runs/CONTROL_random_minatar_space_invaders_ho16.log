@@ -1,0 +1,2 @@
+CONTROL random_minatar game space_invaders n_ch 6
+EVAL random cap1000 mean 2.62 sd 1.83 | uncapped mean 2.62 sd 1.83 | native_len mean 48 min 17 max 127 frac_len>1000 0.00
