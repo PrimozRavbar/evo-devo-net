@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 from evo_devo_net.genome import es as es_mod
 from evo_devo_net.genome.episode import GameConfig, episode_uniforms, run_episode
@@ -1271,6 +1272,23 @@ def test_minatar_action_tiebreak_and_sensor_input():
     assert x.size == 600 and set(np.unique(x)) <= {-1.0, 1.0}
     st = g.env.state()
     assert x[(4 * 10 + 7) * 6 + 2] == 2 * float(st[4, 7, 2]) - 1
+
+
+def test_minatar_sensor_code_01():
+    from evo_devo_net.genome.minatar_game import MinAtarGame
+    g = MinAtarGame("space_invaders")
+    g.start(3, 0)
+    x, b = g.sensors("pm1"), g.sensors("01")
+    assert set(np.unique(b)) <= {0.0, 1.0} and np.array_equal(x, 2 * b - 1)
+    assert np.array_equal(g.sensors(), x)
+    cfg = GameConfig(env="minatar", H=40, W=60, T_g=120, T_s=200, det=2, run_seed=0, morph=1, hidden=11, multi_divide=1,
+                     norm=1, bundle=24, sched="birth2", t2=50, c_axon=1e-4, wire_recv=1, sensor_passive=1)
+    th = 3 * cfg.spec().init(2)
+    r0 = run_episode(th, cfg, 5)
+    r1 = run_episode(th, GameConfig(**{**cfg.dict(), "sensor_code": "01"}), 5)
+    assert r0["fwd_fl"] != r1["fwd_fl"] or r0["axons"] != r1["axons"] or r0["ret"] != r1["ret"]
+    with pytest.raises(AssertionError):
+        GameConfig(sensor_code="01").net()
 
 
 def test_minatar_episode_frozen_seeded_and_counted():
