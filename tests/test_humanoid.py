@@ -40,3 +40,38 @@ def test_episode_deterministic_and_counts():
     assert a["steps"] == cfg.T_g + a["len_s"] and 1 <= a["len_s"] <= cfg.T_s
     c = run_episode(th, cfg, 8)
     assert c["ret"] != a["ret"]                                            # new episode seed, new reset
+
+
+def test_obs_lazy_tracks_only_pending_deciders():
+    base = dict(CFG, T_g=150, sensor_passive=1, wire_recv=1)
+    cfg0, cfg1 = GameConfig(**base), GameConfig(**dict(base, obs_lazy=1))
+    th = 3.0 * cfg0.spec().init(1)
+    t0, t1 = {}, {}
+    a, b = run_episode(th, cfg0, 7, trace=t0), run_episode(th, cfg1, 7, trace=t1)
+    assert b["obs_fl"] < a["obs_fl"] and b["learn_fl"] - b["obs_fl"] > 0
+    n0, n1 = t0["net"], t1["net"]
+    assert (n0.ema_m[n0.sensors] != 0).any() and (n1.ema_m[n1.sensors] == 0).all()   # sensors keep no stats
+    # first decisions (t = 0: own stats from one update, no input slots yet) see identical observations
+    assert np.array_equal(t0["dec"][0][1], t1["dec"][0][1]) and np.array_equal(t0["dec"][0][2], t1["dec"][0][2])
+    c = run_episode(th, cfg1, 7)
+    for k in ("score", "N", "axons", "learn_fl", "obs_fl", "fwd_fl"):
+        assert b[k] == c[k], k
+
+
+def test_obs_lazy_slot_shows_current_activity():
+    from evo_devo_net.genome.net import build_obs
+    from evo_devo_net.genome.episode import OBS_DIM, OBS_MORPH
+    net = GameConfig(**dict(CFG, wire_recv=1)).net()
+    h = int(np.flatnonzero(net.role == HIDDEN)[0])
+    s = int(net.sensors[0])
+    net.in_src[h, 0], net.in_w[h, 0], net.in_cnt[h] = s, 1.0, 1
+    net.out_dst[s, 0], net.out_cnt[s] = h, 1
+    net.x[s], net.ema_m[s] = 0.7, -0.3
+    out = []
+    for lazy in (0, 1):
+        obs = np.zeros((1, OBS_DIM + OBS_MORPH))
+        build_obs(np.array([h]), obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role, net.in_src, net.in_w,
+                  net.in_cnt, net.out_dst, net.out_cnt, 4, 1024, 2, 32, 32, 5, 60, 0, 0.0, 1, net.m, net.chem, net.cx,
+                  net.pos_scale, 3.0, 1, lazy)
+        out.append(obs[0, 11])
+    assert out == [-0.3, 0.7]

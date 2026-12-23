@@ -76,6 +76,10 @@ class GameConfig:
     cripple: int = 0               # 1: per 250-step segment one random actuator's gear x g ~ U{0, 0.3, 1} (body.cripple_schedule,
                                    #    growth [ep_seed, 10, 0], scoring [ep_seed, 10, 1], pair-shared) on the per-Body model copy
                                    #    (on top of dr); never observed; reward unchanged; schedule + gear writes in rule_fl
+    obs_lazy: int = 0              # 1 (sched birth2/birth1, no elig_obs): observation on demand. Own activity EMA (ema_m, ema_v,
+                                   #    same rate/stride) is updated only for HNs with a decision still pending (from birth to their
+                                   #    last scheduled decision; tracked list, ops in obs_fl); never for all live HNs. A slot shows
+                                   #    the source's current activity x instead of its EMA (sensors keep no stats)
     wire_count: int = 0            # 1 (on whenever bundle > BUNDLE): extra policy head c, WIRE adds n = round((c+1)/2 * bundle)
     env: str = "cheetah"           # "minatar": Pixel Genome on MinAtar (minatar_game.py); H, W set from px_stride by train_genome
     game: str = "space_invaders"   # minatar game
@@ -336,6 +340,15 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 if tt < cfg.T_g:
                     buckets[tt].extend(int(i) for i in alive0)
         learn_fl += 3 * alive0.size
+    lz = bool(cfg.obs_lazy)
+    assert cfg.obs_lazy in (0, 1) and (not lz or (b2 and not b1e and not cfg.elig_obs)), "obs_lazy: sched birth2/birth1, no elig_obs"
+    if lz:                                                                 # tracked list: seed deciders (queued at t = 0)
+        lz_off = 0 if b1 else cfg.t2                                       # last scheduled decision = first + lz_off
+        trk = alive0.astype(np.int64)
+        intrk = np.zeros(net.C, np.bool_)
+        intrk[trk] = True
+        learn_fl += trk.size
+        obs_fl += trk.size
     xs = bool(cfg.dopa_sched)
     assert cfg.dopa_sched in (0, 1) and (not xs or (mx and not cfg.sleep and cfg.sched != "birth1e")), \
         "dopa_sched: minatar, sched k/birth2/birth1, no sleep"
@@ -457,7 +470,17 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             da_bar += ELIG_RATE * (dopamine - da_bar)
             learn_fl += 4 + elig_update(t, net.x, net.role, net.quiet, net.in_src, net.in_cnt, net.born, nd, cfg.K,
                                         0 if b2 else 1, cfg.T_g, da_c, ELIG_RATE, tr_src, tr_born, e1, e2)
-        if t % cfg.ema_stride == 0:
+        if t % cfg.ema_stride == 0 and lz:                                 # obs_lazy: EMA for pending deciders only
+            keep = (net.role[trk] >= 0) & ~net.quiet[trk] & (first[trk] + lz_off >= t)
+            intrk[trk[~keep]] = False
+            trk = trk[keep]
+            dm = net.x[trk] - net.ema_m[trk]
+            net.ema_m[trk] += cfg.ema_rate * dm
+            net.ema_v[trk] += cfg.ema_rate * (dm * dm - net.ema_v[trk])
+            f_e = 4 * keep.size + 6 * trk.size                             # filter (3 compares + and) + update per tracked HN
+            learn_fl += f_e
+            obs_fl += f_e
+        elif t % cfg.ema_stride == 0:
             f_e = ema_update(net.x, net.ema_m, net.ema_v, net.role, cfg.ema_rate)
             learn_fl += f_e
             obs_fl += f_e                                                  # activity stats: observation side
@@ -506,7 +529,7 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
             learn_fl += build_obs(dec, obs, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                                   net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                                   cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, cfg.T_g, base, dopamine,
-                                  cfg.morph, net.m, net.chem, net.cx, net.pos_scale, cfg.w_max, cfg.wire_recv)
+                                  cfg.morph, net.m, net.chem, net.cx, net.pos_scale, cfg.w_max, cfg.wire_recv, cfg.obs_lazy)
             if el:
                 learn_fl += elig_obs(dec, obs, e_off, net.in_src, net.in_cnt, net.born, base, tr_src, tr_born, e1, e2)
             if cfg.hn_id:                                                  # identity: hashed from (ep seed, birth index) only
@@ -573,6 +596,12 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 f3, nb = (birth1e_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first, und) if b1e else
                           birth2_push(cfg, t, net, ev_cell, ev_kind, ev_n, buckets, first))
                 learn_fl += f3
+                if lz and nb.size:                                         # newborns join the tracked list (pending deciders)
+                    nb_new = nb[~intrk[nb]]
+                    intrk[nb_new] = True
+                    trk = np.concatenate([trk, nb_new])
+                    learn_fl += 2 * nb.size
+                    obs_fl += 2 * nb.size
                 n_ever += nb.size
                 if cfg.hn_id:                                              # newborns: next birth indices (never the parent's)
                     bidx[nb] = n_born + np.arange(nb.size)

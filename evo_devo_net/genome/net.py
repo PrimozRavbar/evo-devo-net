@@ -124,12 +124,14 @@ def ema_update(x, ema_m, ema_v, role, a):
 
 @njit
 def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt, out_dst, out_cnt,
-              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm, recv=0):
+              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm, recv=0, lazy=0):
     """Local observation of each deciding HN (+ dopamine). Returns flops (reads/compares counted).
     morph: + own position (row, column offset from the sensor centre), 2 chemical concentrations and
     their gradients (dy, dx) at its cell, own type state m.
     recv (--wire-recv 1): the 3 axon slots show the HN's own INPUT axons in_src[i, (base + s) % in_cnt[i]]
-    (weight / wm, source activity ema) instead of its outgoing axons."""
+    (weight / wm, source activity ema) instead of its outgoing axons.
+    lazy (--obs-lazy 1): a slot shows the source's / target's CURRENT activity x (no EMA kept for it); own
+    ema_m / ema_v are kept only while the HN has a decision pending (episode.py)."""
     fl = 0
     for n in range(dec.shape[0]):
         i = dec[n]
@@ -155,7 +157,7 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
                 if s < ic:
                     k = (base + s) % ic
                     o[10 + 2 * s] = in_w[i, k] / wm
-                    o[11 + 2 * s] = ema_m[in_src[i, k]]
+                    o[11 + 2 * s] = x[in_src[i, k]] if lazy else ema_m[in_src[i, k]]
                     fl += 4
                 continue
             if s < oc:
@@ -165,7 +167,7 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
                     if in_src[j, k] == i:
                         o[10 + 2 * s] = in_w[j, k] / wm
                         break
-                o[11 + 2 * s] = ema_m[j]
+                o[11 + 2 * s] = x[j] if lazy else ema_m[j]
                 fl += 3
         ncell, occ, free = 0, 0, 0.0
         sx, dens = 0.0, 0.0
