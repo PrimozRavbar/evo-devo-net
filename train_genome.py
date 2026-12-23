@@ -99,8 +99,11 @@ def pixel_detail(cfg):
     if cfg.sf_wire:
         from evo_devo_net.genome.net import SF_AXON_FL
         r = cfg.wire_R or cfg.R
-        d["sf_wire_detail"] = (f"signed-field WIRE: 3 policy heads (b, c, d) = tanh(h Wsf + bsf) (Wsf, bsf zero-initialised, no rng draw; "
-                               f"rs-init / elite_ga start keep them 0; ES perturbs them like all params). Each axon j -> i made by a "
+        d["sf_wire_detail"] = (f"signed-field WIRE: 3 policy heads (b, c, d) = tanh(h Wsf + bsf) (" + (
+                               "sf_init 1: Wsf ~ N(0,1)/sqrt(hidden) like the other output heads, bsf 0, drawn per genome seed (incl. each "
+                               "rs-init candidate) from a separate rng stream [seed, 999, 1], other params identical to sf_init 0"
+                               if cfg.sf_init else "Wsf, bsf zero-initialised, no rng draw; rs-init / elite_ga start keep them 0") +
+                               "; ES perturbs them like all params). Each axon j -> i made by a "
                                f"receiver-owned WIRE gets w_j = clip(ws (a + b x_j + c ey/r + d ex/r), +-wm), ws = {cfg.w_max / 3.0:g} "
                                f"(WIRE_SCALE * w_max / W_MAX), wm = {cfg.w_max}, a = amount, x_j = j's current activity (same x as "
                                f"forward), (ey, ex) = j's grid offset from i, r = {r} (scan radius); same rule for every source role "

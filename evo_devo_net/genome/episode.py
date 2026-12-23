@@ -126,6 +126,8 @@ class GameConfig:
                                    #    zero-initialised; each axon j -> i made by a receiver-owned WIRE gets w_j = clip(ws (a + b x_j +
                                    #    c ey / r + d ex / r), +-wm): x_j = j's current activity, (ey, ex) = offset of j from i, r = scan
                                    #    radius (wire_R or R); computed only for made axons (net.SF_AXON_FL ops each, in learn_fl)
+    sf_init: int = 0               # 1 (needs sf_wire): Wsf initialised like the other output heads (N(0,1)/sqrt(hidden), bias 0), from
+                                   #    rng [seed, 999, 1] (separate stream: all other params identical to sf_init 0); 0: heads zero
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -168,10 +170,12 @@ class GameConfig:
         rf = 1 if self.rf_wire else 0
         assert self.sf_wire in (0, 1) and (not self.sf_wire or (self.wire_recv and not self.rf_wire)), "sf_wire: wire_recv 1, no rf_wire"
         sf = SF_HEADS if self.sf_wire else 0
+        assert self.sf_init in (0, 1) and (not self.sf_init or self.sf_wire), "sf_init: needs sf_wire"
         if self.morph:
             sp = PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf, n_sf=sf)
         else:
             sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf, n_sf=sf)
+        sp.sf_init = self.sf_init
         assert self.op_set in ("all", "divwire"), self.op_set
         assert self.wire_R >= 0 and (self.wire_R == 0 or (self.wire_recv and not self.motor_mean)), "wire_R: wire_recv, no motor_mean"
         if self.op_set == "divwire":                                       # only DIVIDE / WIRE can be chosen

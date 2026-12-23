@@ -104,3 +104,21 @@ def test_field_formula_and_cost():
         w = np.clip(0.3 + 0.4 * net.x[j] - 0.6 * ey / 2 + 0.8 * ex / 2, -3, 3)
         assert np.isclose(n1.in_w[i, q], w)
     assert f1 - f0 == fz - f0 == k * SF_AXON_FL
+
+
+def test_sf_init_heads_nonzero_other_params_unchanged():
+    for base in (HUM, CHE):
+        s0 = GameConfig(**dict(base, sf_wire=1)).spec()
+        s1 = GameConfig(**dict(base, sf_wire=1, sf_init=1)).spec()
+        assert s1.P == s0.P
+        k = s0.P - s0.hidden * SF_HEADS - SF_HEADS
+        for seed in (4, 4000, 4001):
+            a, b = s0.init(seed), s1.init(seed)
+            assert np.array_equal(a[:k], b[:k]) and (a[k:] == 0).all()
+            Ws = b[k:k + s1.hidden * SF_HEADS]
+            assert (Ws != 0).all() and (b[-SF_HEADS:] == 0).all()           # Wsf drawn, bsf 0 (as b2)
+            assert 0.5 < Ws.std() * np.sqrt(s1.hidden) < 2.0                # N(0,1)/sqrt(hidden), like W2
+        assert not np.array_equal(s1.init(4000), s1.init(4001))            # per rs-init candidate
+    c = GameConfig(**dict(CHE, sf_wire=1, sf_init=1))
+    r = run_episode(3.0 * c.spec().init(1), c, 7)
+    assert np.isfinite(r["score"])

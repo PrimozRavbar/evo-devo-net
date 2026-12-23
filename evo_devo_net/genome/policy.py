@@ -10,6 +10,7 @@ from numba.extending import intrinsic
 
 from .net import N_OPS, N_SLOTS, OBS_DIM, RF_H, RF_HEAD_P, RF_IN, SF_HEADS
 
+SF_INIT_STREAM = 1                                                         # --sf-init: rng [seed, 999, 1] for Wsf (main init uses [seed, 999])
 AMT_NOISE = 0.3                                                            # fixed exploration noise of the amount
 _M = (1 << 64) - 1
 
@@ -32,6 +33,7 @@ class PolicySpec:
             self.shapes = self.shapes + [(RF_IN, RF_H), (RF_H,), (RF_H, 2), (2,)]
         assert not (self.rf_head and n_sf), "sf_wire: not with rf_wire"
         self.n_sf = int(n_sf)                                              # --sf-wire: 3 heads (b, c, d) = tanh(h Wsf + bsf), appended last
+        self.sf_init = 0                                                   # --sf-init 1: Wsf ~ N(0,1)/sqrt(hidden) (as W2), bsf 0
         self.sf_k = len(self.shapes)                                       # index of Wsf in shapes; Wsf, bsf zero-initialised
         if self.n_sf:
             assert self.n_sf == SF_HEADS
@@ -50,8 +52,11 @@ class PolicySpec:
         rng = np.random.default_rng([seed, 999])
         parts = []
         for q, s in enumerate(self.shapes):
-            if self.n_sf and q >= self.sf_k:                               # sf heads: zero (no rng draw: other params unchanged)
-                parts.append(np.zeros(s).ravel())
+            if self.n_sf and q >= self.sf_k:                               # sf heads: zero, or (sf_init) like the other output heads
+                if self.sf_init and len(s) == 2:                           # from a separate stream: other params unchanged
+                    parts.append(np.random.default_rng([seed, 999, SF_INIT_STREAM]).standard_normal(s).ravel() / np.sqrt(s[0]))
+                else:
+                    parts.append(np.zeros(s).ravel())
                 continue
             parts.append(rng.standard_normal(s).ravel() / np.sqrt(s[0]) if len(s) == 2 else np.zeros(s))
         return np.concatenate(parts)
