@@ -1,7 +1,7 @@
 """BASELINE / CONTROL ONLY: PPO (backprop) on the retina WaterWorld task (baselines/tasks/waterworld.py), pre-check A.
 Same structure and hyperparams as baselines/ppo_minatar.py (16 envs x 128 steps, 4 epochs, 8 minibatches, Adam 2.5e-4
 annealed, clip 0.1, ent 0.01, vf 0.5, gamma 0.99, lambda 0.95, grad clip 0.5, separate critic of the same type).
-obs = 2x16x16 retina. --policy cnn: Conv2d(2, 16, 3) ReLU, flatten (16*14*14), FC 128 ReLU, head (MinAtar-paper style).
+obs = 2x16x16 retina (or (1+K)x16x16 with --variant). --policy cnn: Conv2d(2, 16, 3) ReLU, flatten (16*14*14), FC 128 ReLU, head (MinAtar-paper style).
 --policy mlp --hidden H: flatten 512 -> H tanh -> head (h8, mlp256).
 Episodes are 1000 steps with no termination: truncation bootstraps gamma * V(last obs). Training episode seeds:
 SeedSequence([seed, 31337, env b, episode j]). End: greedy (argmax) eval on held-out seeds 9_000_000 + k, k < 16."""
@@ -18,17 +18,24 @@ import torch.nn as nn
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from baselines.tasks.waterworld import HELDOUT, N_ACT, WaterWorld  # noqa: E402
+from baselines.tasks.waterworld_typed import TypedWaterWorld  # noqa: E402
+
+VARIANT = None
 
 
-def make_net(kind, out, hidden):
+def make_env(B):
+    return WaterWorld(B) if VARIANT is None else TypedWaterWorld(B, VARIANT)
+
+
+def make_net(kind, out, hidden, C=2):
     if kind == "cnn":
-        return nn.Sequential(nn.Conv2d(2, 16, 3, 1), nn.ReLU(), nn.Flatten(),
+        return nn.Sequential(nn.Conv2d(C, 16, 3, 1), nn.ReLU(), nn.Flatten(),
                              nn.Linear(16 * 14 * 14, 128), nn.ReLU(), nn.Linear(128, out))
-    return nn.Sequential(nn.Flatten(), nn.Linear(512, hidden), nn.Tanh(), nn.Linear(hidden, out))
+    return nn.Sequential(nn.Flatten(), nn.Linear(C * 256, hidden), nn.Tanh(), nn.Linear(hidden, out))
 
 
 def greedy_eval(actor):
-    env = WaterWorld(len(HELDOUT))
+    env = make_env(len(HELDOUT))
     o = env.reset(HELDOUT); R = np.zeros(len(HELDOUT)); done = False
     with torch.no_grad():
         while not done:
@@ -53,17 +60,21 @@ def main():
     p.add_argument("--gamma", type=float, default=0.99)
     p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--variant", default=None, help="typed WaterWorld variant (baselines/tasks/waterworld_typed.py)")
     p.add_argument("--max-iters", type=int, default=0)
     a = p.parse_args()
     torch.set_num_threads(1)
+    global VARIANT
+    VARIANT = a.variant
     print("ARGS", vars(a), flush=True)
     torch.manual_seed(a.seed)
     B, T = a.envs, a.steps
-    env = WaterWorld(B)
+    env = make_env(B)
     ep_j = 0
     seeds = lambda j: [int(np.random.SeedSequence([a.seed, 31337, b, j]).generate_state(1)[0]) for b in range(B)]  # noqa: E731
     obs = env.reset(seeds(ep_j))
-    actor, critic = make_net(a.policy, N_ACT, a.hidden), make_net(a.policy, 1, a.hidden)
+    C = obs.shape[1]
+    actor, critic = make_net(a.policy, N_ACT, a.hidden, C), make_net(a.policy, 1, a.hidden, C)
     params = list(actor.parameters()) + list(critic.parameters())
     print(f"PARAMS actor {sum(q.numel() for q in actor.parameters())} critic {sum(q.numel() for q in critic.parameters())}", flush=True)
     opt = torch.optim.Adam(params, lr=a.lr, eps=1e-5)
