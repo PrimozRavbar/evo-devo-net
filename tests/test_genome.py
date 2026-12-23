@@ -1480,3 +1480,70 @@ def test_dopa_sched_extra_calls_capped_and_counted():
         t1["net"].check()
         return
     raise AssertionError("no extra calls in 8 episodes")
+
+
+def test_elig_obs_off_default_and_P():
+    assert GameConfig().elig_obs == 0
+    kw = dict(_PX, wire_recv=1, sensor_passive=1, act_softmax=3.0, motor_tile=8)
+    s0, s1 = GameConfig(**kw).spec(), GameConfig(**kw, elig_obs=1).spec()
+    assert s1.obs_dim == s0.obs_dim + 6 and s1.P == s0.P + 6 * 11
+
+
+def test_elig_update_traces_reset_and_obs():
+    from evo_devo_net.genome.net import ELIG_RATE, MOTOR, elig_obs, elig_update
+    C = 6
+    role = np.array([0, 0, 0, HIDDEN, HIDDEN, -1], np.int8)
+    x = np.array([0.5, -1.0, 1.0, 0.8, 0.3, 0.0])
+    quiet = np.zeros(C, np.bool_)
+    in_src = np.full((C, 4), -1, np.int32)
+    in_src[3, :3] = [0, 1, 2]
+    in_cnt = np.array([0, 0, 0, 3, 0, 0], np.int32)
+    born = np.zeros(C, np.int64)
+    nd = np.array([-1, -1, -1, 10, 10, -1], np.int64)
+    tr_src = np.full((C, 3), -1, np.int32)
+    tr_born = np.full((C, 3), -1, np.int64)
+    e1, e2 = np.zeros((C, 3)), np.zeros((C, 3))
+    a, K = ELIG_RATE, 40
+    for t in range(3):
+        fl = elig_update(t, x, role, quiet, in_src, in_cnt, born, nd, K, 0, 100, 2.0, a, tr_src, tr_born, e1, e2)
+        assert fl > 0
+    ref = 1 - (1 - a) ** 3                                                 # base (10 // 40) * 3 = 0: slots 0, 1, 2
+    assert np.allclose(e1[3], ref * x[[0, 1, 2]] * x[3]) and np.allclose(e2[3], 2.0 * e1[3])
+    assert (tr_src[4] == -1).all() and (e1[4] == 0).all()                  # no inputs: nothing tracked
+    obs = np.zeros((1, 10))
+    elig_obs(np.array([3]), obs, 4, in_src, in_cnt, born, 0, tr_src, tr_born, e1, e2)
+    assert np.allclose(obs[0, 4::2], e1[3]) and np.allclose(obs[0, 5::2], e2[3])
+    elig_obs(np.array([3]), obs, 4, in_src, in_cnt, born, 1, tr_src, tr_born, e1, e2)   # other slots shown: not tracked -> 0
+    assert (obs[0, 4:] == 0).all()
+    born[1] = 7                                                            # source of slot 1 reborn: reset at next update
+    elig_update(3, x, role, quiet, in_src, in_cnt, born, nd, K, 0, 100, 2.0, a, tr_src, tr_born, e1, e2)
+    assert np.isclose(e1[3, 1], a * x[1] * x[3]) and np.isclose(e1[3, 0], (1 - (1 - a) ** 4) * x[0] * x[3])
+    nd[3] = -1                                                             # no future decision: not updated
+    old = e1.copy()
+    elig_update(4, x, role, quiet, in_src, in_cnt, born, nd, K, 0, 100, 2.0, a, tr_src, tr_born, e1, e2)
+    assert np.array_equal(old, e1)
+    role[3] = MOTOR
+    nd[3] = 10
+    elig_update(5, x, role, quiet, in_src, in_cnt, born, nd, K, 0, 100, 2.0, a, tr_src, tr_born, e1, e2)
+    assert not np.array_equal(old, e1)
+
+
+def test_elig_obs_zero_weights_same_development_counted():
+    """elig_obs 1 with zero policy weights on the 6 trace inputs develops exactly as elig_obs 0 (traces only observed);
+    the trace ops add to learn_fl; growth length from T_g counted in steps."""
+    kw = dict(_PX, wire_recv=1, sensor_passive=1, act_softmax=3.0, motor_tile=8)
+    for sched in ("birth2", "k"):
+        c0, c1 = GameConfig(**{**kw, "sched": sched}), GameConfig(**{**kw, "sched": sched}, elig_obs=1)
+        s0, s1 = c0.spec(), c1.spec()
+        for j in range(3):
+            th0 = 3 * s0.init(j)
+            W1, b1, W2, b2 = s0.unpack(th0)
+            th1 = np.concatenate([np.vstack([W1, np.zeros((6, W1.shape[1]))]).ravel(), b1, W2.ravel(), b2])
+            assert th1.size == s1.P
+            r0, r1 = run_episode(th0, c0, 7 + j), run_episode(th1, c1, 7 + j)
+            for k in ("ret", "N", "axons", "n_dec", "fwd_fl", "steps"):
+                assert r0[k] == r1[k], k
+            assert np.array_equal(r0["done"], r1["done"]) and r1["learn_fl"] > r0["learn_fl"]
+            assert r1["steps"] == c1.T_g + r1["len_s"] and r1["grow_q"].sum() == r1["grow_ret"]
+    with pytest.raises(AssertionError):
+        run_episode(3 * s1.init(0), GameConfig(**{**kw, "wire_recv": 0}, elig_obs=1), 0)

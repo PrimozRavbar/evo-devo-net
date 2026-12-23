@@ -40,7 +40,7 @@ def parse():
     p = argparse.ArgumentParser()
     d = GameConfig()
     for k, v in d.dict().items():
-        names = ["--" + k.replace("_", "-")] + (["--fi"] if k == "FI" else [])   # --fi: alias of --FI (fan-in cap)
+        names = ["--" + k.replace("_", "-")] + (["--fi"] if k == "FI" else []) + (["--tg"] if k == "T_g" else [])   # aliases: --fi, --tg
         p.add_argument(*names, dest=k, type=type(v), default=v)
     p.add_argument("--iters", type=int, default=100)
     p.add_argument("--pairs", type=int, default=16)
@@ -110,6 +110,13 @@ def pixel_detail(cfg):
                                   f"extra call in the last {XCALL_GAP} steps of its life gets one extra ordinary policy decision "
                                   "(full op set incl. NOOP, nothing masked/forced, obs incl. dopamine as before, same uniform keys); "
                                   "counted in n_dec/c_dec; scan (N live ops + 3/candidate) and calls (build_obs + policy + apply_ops) in learn_fl")
+    if cfg.elig_obs:
+        from evo_devo_net.genome.net import ELIG_RATE
+        d["elig_obs_detail"] = (f"each live non-quiet hidden/motor HN with a future decision keeps, for the 3 input slots it will observe "
+                                f"at that decision (in_src[(base_next + s) % in_cnt]), e1 = ema(x_src x_own) and e2 = ema(x_src x_own (da - da_bar)), "
+                                f"rate {ELIG_RATE}; da = dopamine (r - reward ema), da_bar one global ema (rate {ELIG_RATE}); trace reset to 0 when "
+                                "its slot's axon changes (source id or birth step); 6 values appended to the policy obs (0 for an empty or "
+                                "untracked slot); EDIT_W/CUT unchanged (policy decides); all trace ops in learn_fl; growth steps counted")
     if cfg.ticks != 1:
         d["ticks_detail"] = (f"{cfg.ticks} forward hops per env step on the same frame, action after the last; decisions and "
                              "step budget in env steps; ratio_cum vs K-tick forward and ratio_cum_1tick vs the first tick only")

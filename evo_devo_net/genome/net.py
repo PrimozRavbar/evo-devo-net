@@ -194,6 +194,72 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
     return fl
 
 
+ELIG_RATE = 0.05                                                           # --elig-obs: fixed EMA rate of the traces and of da_bar
+ELIG_OBS = 6                                                               # --elig-obs: (e1, e2) for each of the N_SLOTS observed input slots
+
+
+@njit
+def elig_update(t, x, role, quiet, in_src, in_cnt, born, nd, K, kmode, T_g, da_c, a, tr_src, tr_born, e1, e2):
+    """--elig-obs (receiver-owned slots): for every live non-quiet hidden/motor HN with a future decision, the N_SLOTS
+    input slots it will observe at that decision (k = (base + s) % in_cnt, base = (t_next // K) * 3, as build_obs)
+    keep e1 = ema(pre * post) and e2 = ema(pre * post * da_c) (pre = source x, post = own x, da_c = dopamine - da_bar).
+    A trace is reset to 0 when its slot's axon changes (source id or the source's birth step). t_next: kmode 1 (sched k)
+    the next phase step t + (i % K - t) % K; kmode 0 (birth2/birth1) nd[i] (-1: none). Returns ops."""
+    fl = 0
+    for i in range(role.shape[0]):
+        r = role[i]
+        if r != MOTOR and r != HIDDEN:
+            continue
+        fl += 2                                                            # live check + pending-decision check
+        if quiet[i]:
+            continue
+        ndi = t + ((i % K) - t) % K if kmode else nd[i]
+        if ndi < t or ndi >= T_g:
+            continue
+        base = (ndi // K) * 3
+        ic = in_cnt[i]
+        post = x[i]
+        fl += 3
+        for s in range(N_SLOTS):
+            j, bj = -1, -1
+            if s < ic:
+                j = in_src[i, (base + s) % ic]
+                bj = born[j]
+            fl += 5
+            if j != tr_src[i, s] or bj != tr_born[i, s]:                   # slot's axon changed: reset
+                tr_src[i, s] = j
+                tr_born[i, s] = bj
+                e1[i, s] = 0.0
+                e2[i, s] = 0.0
+                fl += 4
+            if j >= 0:
+                h = x[j] * post
+                e1[i, s] += a * (h - e1[i, s])
+                e2[i, s] += a * (h * da_c - e2[i, s])
+                fl += 8
+    return fl
+
+
+@njit
+def elig_obs(dec, obs, off, in_src, in_cnt, born, base, tr_src, tr_born, e1, e2):
+    """--elig-obs: obs[n, off + 2 s] = e1, obs[n, off + 2 s + 1] = e2 of observed input slot s (the slot build_obs shows
+    with recv), 0 if that slot's axon is not the tracked one or the slot is empty. Returns ops."""
+    fl = 0
+    for n in range(dec.shape[0]):
+        i = dec[n]
+        ic = in_cnt[i]
+        for s in range(N_SLOTS):
+            v1, v2 = 0.0, 0.0
+            if s < ic:
+                j = in_src[i, (base + s) % ic]
+                if j == tr_src[i, s] and born[j] == tr_born[i, s]:
+                    v1, v2 = e1[i, s], e2[i, s]
+            obs[n, off + 2 * s] = v1
+            obs[n, off + 2 * s + 1] = v2
+            fl += 6
+    return fl
+
+
 @njit
 def _find_in(in_src, in_cnt, j, i):
     for k in range(in_cnt[j]):
