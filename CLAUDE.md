@@ -39,8 +39,9 @@
 - **HN neuron:** x = tanh(sum w*input + bias) (or the audited variants: norm). Sensors read the screen.
 - **Policy:** the shared genome (P ~ 800) as on the cheetah game (morph, birth schedules, bundle WIRE
   with count head, multi-divide). A divided child starts with no axons.
-- **Targets:** N >> P (N >~ 10P). Yardstick: CONTROL backprop (PPO with the MinAtar CNN, fixed step
-  budget), measured and frozen in this file before any ES launch.
+- **Targets:** N >> P (N >~ 10P). Yardstick (CONTROL, FROZEN 2026-12-23): PPO with the MinAtar CNN,
+  5M steps, sticky 0.1, 1000-step cap, greedy held-out 16: s0 115.8, s1 110.7 -> Y = 113.25.
+  Success threshold 0.785 x Y = 88.9 (cap binds for the CNN in ~7/16 episodes).
 - **Success:** held-out mean scoring return >= 0.785 x yardstick in every seed (0.785 = 1081/1377, the
   old BPTT-hypernet/MLP ratio), with N >> P and learning cost < 0.1x forward, within 24M env steps per
   seed (growth steps counted). N need not grow further once the score is reached.
