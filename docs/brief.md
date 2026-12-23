@@ -86,3 +86,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - Pixel batch 1 (researcher): G1 receiver-owned WIRE + passive sensors (no policy calls) + softmax-sampled action B=3; G2 interleaved motor populations (--motor-tile 8, group-mean readout); G3 4 internal ticks per env step. Order G1, G1+G2, G3.
 - Pixel G1 (810489b) random-genome check FAILED all clauses: wired_s p50 17/12 (< 60), ratio_pool 1.90/2.11 (> 0.6), min>7.0 0/64, 2/64; pool mean 2.06/1.59 (was 0.46/0.38), actHemp 1.73/1.76. ES gate runs after code audit (learning test).
 - Pixel batch 1 code audit PASS (68f394a..810489b). Launching G1 ES gate.
+- Pixel G1 ES gate FAILED: it14 centre s0 2.5, s1 1.5 (need >= 20). Nets lose wiring: s0 axons 36 -> 6, wired_s 24 -> 4; s1 axons 0 by it7 (score = sampled random play). ratio_cum 1.44/1.57. Next: G1+G2 (motor-tile 8).
