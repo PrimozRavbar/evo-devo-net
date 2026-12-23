@@ -1,0 +1,2 @@
+CONTROL random_minatar game breakout n_ch 4
+EVAL random cap1000 mean 0.75 sd 0.66 | uncapped mean 0.75 sd 0.66 | native_len mean 14 min 6 max 28 frac_len>1000 0.00

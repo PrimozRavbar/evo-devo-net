@@ -1,0 +1,3 @@
+CONTROL random_minatar game freeway n_ch 7
+EVAL random cap1000 mean 0.19 sd 0.39 | uncapped mean 0.38 sd 0.70 | native_len mean 2501 min 2501 max 2501 frac_len>1000 1.00
+EVAL always_2 cap1000 mean 10.75 sd 4.93 | uncapped mean 18.75 sd 11.87 | native_len mean 2501 min 2501 max 2501 frac_len>1000 1.00
