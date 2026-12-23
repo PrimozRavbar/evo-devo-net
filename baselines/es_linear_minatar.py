@@ -1,7 +1,7 @@
 """CONTROL (outside the framework): OpenAI-ES on a linear controller for MinAtar.
 
-Features (19): for each channel ch (6), count of active cells in cols 0-2 / 3-6 / 7-9 of the 10x10 screen, / 10;
-plus bias 1. logits = W (6 x 19) . f; action = argmax (ties -> lowest). Protocol as genome scoring: sticky 0.1,
+Features: for each channel ch (n_ch, per game), count of active cells in cols 0-2 / 3-6 / 7-9 of the 10x10 screen, / 10;
+--feat rows adds per channel counts in rows 0-2 / 3-6 / 7-9; plus bias 1. EVAL heldout16_zerofeat: greedy, inputs zeroed. logits = W (6 x 19) . f; action = argmax (ties -> lowest). Protocol as genome scoring: sticky 0.1,
 env seeded per episode via minatar_game.env_seed(ep_seed, 1), 1000-step cap. ES: antithetic pairs, centred-rank
 fitness, Adam; 8 episode seeds per generation shared by all candidates (CRN). Held-out: seeds 9_000_000 + k.
 """
@@ -22,6 +22,10 @@ _G: dict = {}
 
 def feats(s: np.ndarray) -> np.ndarray:
     f = [s[:, a:b, ch].sum() / 10.0 for ch in range(s.shape[2]) for a, b in THIRDS]
+    if _G.get("feat", "cols") == "rows":                                   # --feat rows: + row-third counts per channel
+        f += [s[a:b, :, ch].sum() / 10.0 for ch in range(s.shape[2]) for a, b in THIRDS]
+    if _G.get("zero", False):                                              # held-out check: inputs zeroed, bias kept
+        f = [0.0] * len(f)
     return np.array(f + [1.0])
 
 
@@ -45,7 +49,8 @@ def episode(W: np.ndarray, ep_seed: int, beta: float = 0.0) -> tuple[float, int]
 
 
 def evaluate(args):
-    W, seeds, beta = args
+    W, seeds, beta = args[:3]
+    _G["zero"] = len(args) > 3 and args[3]
     out = [episode(W, s, beta) for s in seeds]
     return float(np.mean([o[0] for o in out])), int(sum(o[1] for o in out)), [o[0] for o in out]
 
@@ -66,15 +71,17 @@ def main():
     ap.add_argument("--gens", type=int, default=100)
     ap.add_argument("--step-cap", type=int, default=6_000_000)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--feat", default="cols", choices=["cols", "rows"])
     a = ap.parse_args()
     _G["game"] = a.game
+    _G["feat"] = a.feat
     n_ch = MinAtarGame(a.game).n_ch
-    D = N_ACT * (3 * n_ch + 1)
+    D = N_ACT * ((6 if a.feat == "rows" else 3) * n_ch + 1)
     rng = np.random.default_rng([a.seed, 777])
     theta = np.zeros(D)
     m, v, b1, b2 = np.zeros(D), np.zeros(D), 0.9, 0.999
     steps, t0 = 0, time.time()
-    print(f"CONTROL es_linear game {a.game} seed {a.seed} params {D} pairs {a.pairs} sigma {a.sigma} lr {a.lr} eps {a.eps}", flush=True)
+    print(f"CONTROL es_linear game {a.game} feat {a.feat} n_ch {n_ch} seed {a.seed} params {D} pairs {a.pairs} sigma {a.sigma} lr {a.lr} eps {a.eps}", flush=True)
     with Pool(a.workers) as pool:
         for gen in range(a.gens):
             if steps >= a.step_cap:
@@ -93,8 +100,8 @@ def main():
             print(f"gen {gen} centre {res[-1][0]:.2f} cand_mean {F.mean():.2f} cand_max {F.max():.2f} steps {steps} t {time.time()-t0:.0f}s", flush=True)
         W = theta.reshape(N_ACT, -1)
         ho = [9_000_000 + k for k in range(16)]
-        for beta, tag in ((0.0, "heldout16"), (3.0, "heldout16_softmax3")):
-            rets = [r for chunk in pool.map(evaluate, [(W, [s], beta) for s in ho]) for r in chunk[2]]
+        for beta, tag, z in ((0.0, "heldout16", False), (3.0, "heldout16_softmax3", False), (0.0, "heldout16_zerofeat", True)):
+            rets = [r for chunk in pool.map(evaluate, [(W, [s], beta, z) for s in ho]) for r in chunk[2]]
             print(f"EVAL {tag} mean {np.mean(rets):.2f} sd {np.std(rets):.2f} min {np.min(rets):.1f} max {np.max(rets):.1f}", flush=True)
     print(f"DONE steps {steps} wall {time.time()-t0:.0f}s", flush=True)
 

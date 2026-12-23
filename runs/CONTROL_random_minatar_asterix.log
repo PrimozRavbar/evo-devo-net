@@ -1,2 +1,2 @@
-ARGS {'game': 'asterix', 'policy': 'cnn', 'hidden': 8, 'layers': 1, 'total_steps': 5000000, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 8, 'lr': 0.00025, 'clip': 0.1, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'sticky': 0.1, 'cap': 1000, 'seed': 0, 'threads': 1, 'max_iters': 0, 'random': 100}
-RANDOM game asterix episodes 100 mean 0.360 sd 0.732 min 0.0 max 5.0 capped 0/100 mean_len 63.5
+CONTROL random_minatar game asterix n_ch 4
+EVAL random cap1000 mean 0.38 sd 0.70 | uncapped mean 0.38 sd 0.70 | native_len mean 70 min 20 max 184 frac_len>1000 0.00
