@@ -1,0 +1,12 @@
+checkpoints/genome_full_b5i1rs_s0.npz.pkl heldout16 score mean 1243.4 sd 18.8 min 1197.1 max 1264.9 ret mean 1243.4 N mean 39.0 axons mean 43.0
+ratio_cum 0.714
+it 199 steps 21783000
+checkpoints/genome_full_b5i1rs_s1.npz.pkl heldout16 score mean 1744.7 sd 132.9 min 1388.8 max 1892.1 ret mean 1744.7 N mean 39.0 axons mean 123.0
+ratio_cum 0.436
+it 199 steps 21783000
+checkpoints/genome_full_b5i1rs_s2.npz.pkl heldout16 score mean 1148.8 sd 25.9 min 1073.2 max 1186.0 ret mean 1148.8 N mean 32.9 axons mean 43.5
+ratio_cum 0.782
+it 199 steps 21783000
+checkpoints/genome_full_b5i1rs_s3.npz.pkl heldout16 score mean 1776.8 sd 109.4 min 1565.1 max 2042.2 ret mean 1776.8 N mean 50.8 axons mean 167.7
+ratio_cum 0.423
+it 199 steps 21783000
