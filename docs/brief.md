@@ -88,3 +88,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - Pixel batch 1 code audit PASS (68f394a..810489b). Launching G1 ES gate.
 - Pixel G1 ES gate FAILED: it14 centre s0 2.5, s1 1.5 (need >= 20). Nets lose wiring: s0 axons 36 -> 6, wired_s 24 -> 4; s1 axons 0 by it7 (score = sampled random play). ratio_cum 1.44/1.57. Next: G1+G2 (motor-tile 8).
 - Pixel G1+G2 ES gate FAILED: it14 centre s0 2.0, s1 6.0 (need 20); axons 15 -> 2 / 0 -> 1, wired_s 1/1, N_policy 111/22, ratio_cum 1.50/1.37. Same failure: ES drops wiring; score ~ sampled random play; fee is negligible (36 axons = 0.004), so wiring itself scores no better than none. Running G3 (ticks 4) to finish batch 1; researcher batch 2 in parallel.
+- Pixel G1+G2+G3 (ticks 4) ES gate FAILED: it14 centre s0 1.5, s1 6.0; axons 17/1, wired_s 9/1, ratio_cum 0.44/0.36 (1-tick 1.66/1.37). Batch 1 used up, all failed, no partial signal (batch 1 of 3).
