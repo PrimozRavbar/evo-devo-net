@@ -1,3 +1,14 @@
+# CURRENT (2026-12-24, branch dynamics-tasks from main b7de4ac = PR #8 merged)
+- Cheetah/Humanoid dropped (user). Best cheetah: b5i1rs held-out 1243/1745/1149/1777 (4 seeds, cost 0.42-0.78);
+  combo cheetah_cal2 1984/1721 (2 seeds, cost 0.19-0.28; uses sf-wire = too HyperNEAT-like, not reused).
+  Humanoid: every game plateaued at the open-loop pose (~430-560 held-out; best constant action 521).
+- Lesson: one-shot development (birth2, 1-2 calls/HN, frozen scoring) cannot adapt; cost chasing forced it.
+- New direction (CLAUDE.md "Direction"): tasks needing complex dynamics. Regime A develop->train
+  (grown net, then ridge readout / PPO / BPTT), regime B lifelong (policy only learner, all-life decisions).
+  Task notes: docs/task_search_2026-12-24.md. First: A = NARMA-10 + memory capacity vs tuned random ESN
+  (CONTROL); B = 2-armed Bernoulli bandit (100 pulls) vs RL2 GRU + Thompson.
+- No HyperNEAT/NEAT-like mechanisms (no coordinate->weight, no genome per-connection rules).
+
 # Brief (read this, not the history)
 
 **Framework:** see CLAUDE.md. Shared policy (genome, P ~ 2k) trained by ES on the global reward;
