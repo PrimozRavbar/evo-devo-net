@@ -164,3 +164,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
   Old NARMA/MG/bandit runs reniced to 19 (still run to full length).
 - FW-CAP screen L4 (2 seeds x60) FAILED: acc_test 0.2750 / 0.2667 vs frozen 0.2333 (GRU L4 1.00); learn/fwd 0.338 / 0.235. Dropped.
 - ESN N=900 bias/leak CONTROL on popauto: acc_test 0.3853 (new random-net bar). STF-CQ smoke15 s0: acc_test 0.3763, step0 0.2583, N 1247, P 321, learn/fwd_dev 0.350 (0.751 vs fwd without u). Code audit pending, then 2-seed screen.
+- STF-CQ and GATE-CHAIN code audits PASS. Screens (2 seeds x100) running: G1synGstf_popauto_screen_s*, G1synGgs_popauto_screen_s*. GATE-CHAIN smoke15: acc_test 0.3423, N 324, P 316, learn/fwd_dev 0.449; hand-wired chain CONTROL Autoencode-8 1.00 vs random N131 0.675 (expressivity exists).
