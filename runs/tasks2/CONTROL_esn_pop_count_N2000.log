@@ -1,0 +1,19 @@
+count 2000 0.9 0.05 0 best so far 0.214
+count 2000 0.9 0.05 0.3 best so far 0.214
+count 2000 0.9 0.2 0 best so far 0.214
+count 2000 0.9 0.2 0.3 best so far 0.214
+count 2000 0.9 1.0 0 best so far 0.214
+count 2000 0.9 1.0 0.3 best so far 0.214
+count 2000 1.0 0.05 0 best so far 0.275
+count 2000 1.0 0.05 0.3 best so far 0.275
+count 2000 1.0 0.2 0 best so far 0.275
+count 2000 1.0 0.2 0.3 best so far 0.275
+count 2000 1.0 1.0 0 best so far 0.275
+count 2000 1.0 1.0 0.3 best so far 0.275
+count 2000 1.1 0.05 0 best so far 0.275
+count 2000 1.1 0.05 0.3 best so far 0.278
+count 2000 1.1 0.2 0 best so far 0.278
+count 2000 1.1 0.2 0.3 best so far 0.278
+count 2000 1.1 1.0 0 best so far 0.278
+count 2000 1.1 1.0 0.3 best so far 0.278
+FINAL count ESN N=2000 linear readout best acc 0.278 params (1.1, 0.05, 0.3, 0.1)

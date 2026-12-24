@@ -1,0 +1,6 @@
+count it 500 acc 0.287 146s
+count it 1000 acc 0.292 305s
+count it 1500 acc 0.302 445s
+count it 2000 acc 0.288 565s
+count it 2500 acc 0.285 697s
+count it 3000 acc 0.290 785s
