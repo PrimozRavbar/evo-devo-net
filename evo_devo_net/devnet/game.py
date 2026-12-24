@@ -698,9 +698,12 @@ class Net:
                 continue
             if bys is not None and r in bys:
                 k = bys[r]
-                self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k],
-                               None if dd is None else dd[k],
-                               None if sf is None else (sf[0][k], sf[1][k]))
+                if sf is None:
+                    self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k],
+                                   None if dd is None else dd[k])
+                else:
+                    self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k], None,
+                                   stf=(sf[0][k], sf[1][k]))
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t)
 
     def _gate(self, ids, theta, spec, t):
