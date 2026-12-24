@@ -189,7 +189,8 @@ class Net:
         o[:, 2] = (hc[:, 1:] * hc[:, :-1]).mean(1)
         L = min(10, W - 1)
         o[:, 3] = (hc[:, L:] * hc[:, :-L]).mean(1)
-        fl += len(ids) * 14 * W
+        # own trace: mean W, sd 3W+1, standardize 2W, lag-1 2(W-1), lag-L 2(W-L), 4 stores
+        fl += len(ids) * (8 * W + 1 + 2 * (W - 1) + 2 * (W - L) + 4)
         syn = bool(c.syn_head)
         S = []                                              # (row, slot, src, feat) per synapse
         sfl = 0
@@ -203,7 +204,8 @@ class Net:
                 crs = (hsc * hc[r]).mean(1)
                 cr = np.abs(crs)
                 o[r, 4], o[r, 5] = cr.mean(), cr.max()
-                fl += nf * 10 * W
+                # per source: mean W, sd 3W+1, standardize 2W, corr 2W, abs 1; mean+max 2nf
+                fl += nf * (8 * W + 2) + 2 * nf
                 if syn:                                     # reuses hsc / crs / hm / hsd
                     sl = np.flatnonzero(fill)
                     sr = self.src[i, sl]
@@ -217,18 +219,18 @@ class Net:
                     if bud:
                         f[:, 7] = 1 - self.wsum(i) / c.w_budget
                     S.append((np.full(nf, r), sl, sr, f))
-                    sfl += nf * (2 * W + 8)
+                    sfl += nf * (2 * (W - 1) + 3 + int(bud))   # lag-1 corr, fo/FI, budget
             if self.wu[i] != 0.0:
                 uc = (uh - uh.mean()) / (uh.std() + 1e-8)
                 o[r, 6] = (uc * hc[r]).mean()
                 o[r, 7] = 1.0
-                fl += 10 * W
+                fl += 8 * W + 2
                 if syn:
                     f = np.array([[self.wu[i], o[r, 6], (uc[:-1] * hc[r, 1:]).mean(), uh.mean(),
                                    uh.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
                                                           if bud else [])])
                     S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
-                    sfl += 2 * W + 8
+                    sfl += 2 * (W - 1) + 1 + int(bud)
             box = self._box(i)[0]
             o[r, 11] = (box >= 0).sum() / (2 * c.R + 1) ** 2
             fl += box.size + 30

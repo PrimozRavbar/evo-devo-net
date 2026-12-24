@@ -34,7 +34,8 @@ def run(pool, jobs):
 def main():
     p = argparse.ArgumentParser()
     for k, v in G.Cfg().dict().items():
-        p.add_argument("--" + k.replace("_", "-"), dest=k, type=type(v), default=v)
+        names = ["--" + k.replace("_", "-")] + (["--win"] if k == "WIN" else [])
+        p.add_argument(*names, dest=k, type=type(v), default=v)
     p.add_argument("--iters", type=int, default=15)
     p.add_argument("--rs-init", type=int, default=32)
     p.add_argument("--init-scale", type=float, default=1.0)
