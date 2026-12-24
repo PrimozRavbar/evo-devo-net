@@ -1,0 +1,32 @@
+ESN N=100 E=1000 seed=0 NARMA test 0.3211 (val 0.3393 rho 0.9 in 0.1 leak 1.0) | MC test 28.14 (val 27.30 rho 1.0 in 0.1 leak 1.0)
+ESN N=100 E=1000 seed=1 NARMA test 0.2761 (val 0.2885 rho 0.9 in 0.3 leak 1.0) | MC test 30.48 (val 31.28 rho 1.0 in 0.1 leak 1.0)
+ESN N=100 E=1000 seed=2 NARMA test 0.2960 (val 0.3299 rho 0.9 in 0.1 leak 1.0) | MC test 26.38 (val 26.23 rho 1.0 in 0.1 leak 1.0)
+ESN N=100 E=1000 seed=3 NARMA test 0.3059 (val 0.3592 rho 0.7 in 0.1 leak 1.0) | MC test 24.55 (val 24.69 rho 0.9 in 0.1 leak 1.0)
+ESN N=100 E=1000 seed=4 NARMA test 0.2916 (val 0.3050 rho 0.9 in 0.6 leak 1.0) | MC test 25.52 (val 25.54 rho 1.0 in 0.1 leak 1.0)
+ESN N=100 SUMMARY NARMA test mean 0.2982 sd 0.0150 [0.321 0.276 0.296 0.306 0.292] | MC test mean 27.01 sd 2.10 [28.1 30.5 26.4 24.6 25.5] | t/eval narma 0.05s mc 0.07s | readout flops narma 1.40e+08 mc 5.46e+08 | fwd flops/step 2600 | grid 360 evals in 12s
+LAGS L=100 NARMA test 0.3964 | MC test 99.03 (max_delay 200) | 0.05s
+ESN N=300 E=3000 seed=0 NARMA test 0.1701 (val 0.1718 rho 0.9 in 0.6 leak 1.0) | MC test 44.90 (val 44.70 rho 1.0 in 0.1 leak 1.0)
+ESN N=300 E=3000 seed=1 NARMA test 0.1565 (val 0.1742 rho 0.9 in 0.3 leak 1.0) | MC test 44.38 (val 45.06 rho 1.0 in 0.1 leak 1.0)
+ESN N=300 E=3000 seed=2 NARMA test 0.1647 (val 0.1909 rho 0.7 in 0.3 leak 1.0) | MC test 43.02 (val 42.77 rho 1.0 in 0.1 leak 1.0)
+ESN N=300 E=3000 seed=3 NARMA test 0.1727 (val 0.2039 rho 0.7 in 0.1 leak 1.0) | MC test 45.17 (val 46.93 rho 1.0 in 0.1 leak 1.0)
+ESN N=300 E=3000 seed=4 NARMA test 0.1624 (val 0.1661 rho 0.9 in 0.3 leak 1.0) | MC test 41.84 (val 42.68 rho 1.0 in 0.1 leak 1.0)
+ESN N=300 SUMMARY NARMA test mean 0.1653 sd 0.0057 [0.170 0.157 0.165 0.173 0.162] | MC test mean 43.86 sd 1.25 [44.9 44.4 43.0 45.2 41.8] | t/eval narma 0.12s mc 0.30s | readout flops narma 1.57e+09 mc 5.38e+09 | fwd flops/step 7800 | grid 360 evals in 40s
+LAGS L=300 NARMA test 0.4162 | MC test 299.27 (max_delay 600) | 0.22s
+ESN N=1000 E=10000 seed=0 NARMA test 0.1214 (val 0.1497 rho 0.9 in 0.1 leak 1.0) | MC test 68.66 (val 72.58 rho 1.0 in 0.1 leak 1.0)
+ESN N=1000 E=10000 seed=1 NARMA test 0.1132 (val 0.1396 rho 0.9 in 0.3 leak 1.0) | MC test 69.77 (val 76.15 rho 1.0 in 0.1 leak 1.0)
+ESN N=1000 E=10000 seed=2 NARMA test 0.1418 (val 0.1638 rho 0.7 in 0.1 leak 1.0) | MC test 70.06 (val 77.04 rho 1.0 in 0.1 leak 1.0)
+ESN N=1000 E=10000 seed=3 NARMA test 0.1222 (val 0.1521 rho 0.9 in 0.1 leak 1.0) | MC test 70.89 (val 76.05 rho 1.0 in 0.1 leak 1.0)
+ESN N=1000 E=10000 seed=4 NARMA test 0.1139 (val 0.1410 rho 0.9 in 0.1 leak 1.0) | MC test 66.64 (val 74.03 rho 1.0 in 0.1 leak 1.0)
+ESN N=1000 SUMMARY NARMA test mean 0.1225 sd 0.0103 [0.121 0.113 0.142 0.122 0.114] | MC test mean 69.20 sd 1.47 [68.7 69.8 70.1 70.9 66.6] | t/eval narma 0.72s mc 2.14s | readout flops narma 3.00e+10 mc 7.80e+10 | fwd flops/step 26000 | grid 360 evals in 266s
+LAGS L=1000 NARMA test 0.5221 | MC test 999.34 (max_delay 2000) | 2.16s
+LAGS L=10 NARMA test 0.5709
+LAGS L=20 NARMA test 0.4015
+BANDIT k=2 T=100 n=10000 Random regret 16.501 +- 0.119 | 0.08s
+BANDIT k=2 T=100 n=10000 UCB1 regret 5.544 +- 0.024 | 0.12s
+BANDIT k=2 T=100 n=10000 Thompson regret 2.805 +- 0.023 | 0.19s
+BANDIT k=5 T=100 n=10000 Random regret 33.134 +- 0.116 | 0.12s
+BANDIT k=5 T=100 n=10000 UCB1 regret 17.294 +- 0.046 | 0.20s
+BANDIT k=5 T=100 n=10000 Thompson regret 8.323 +- 0.040 | 0.47s
+BANDIT k=10 T=100 n=10000 Random regret 40.786 +- 0.093 | 0.14s
+BANDIT k=10 T=100 n=10000 UCB1 regret 27.454 +- 0.059 | 0.24s
+BANDIT k=10 T=100 n=10000 Thompson regret 13.897 +- 0.049 | 0.82s
