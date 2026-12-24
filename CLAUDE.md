@@ -16,7 +16,7 @@
 - **Learning cost far below backprop.** Count the per-step learning cost (ES update, policy calls)
   against the forward pass. Target < 0.1x forward, falling as N grows (BPTT is ~2x forward at any N).
 - **No hard-coded/scripted rules** that change weights or structure without the policy's decision.
-  Fixed rules are allowed only for the game itself (costs, reward, episode structure).
+  Fixed rules are allowed only as game rules (costs, I/O, episode structure) or as part of the task.
 - HNs are added by division and removed by death (both policy actions). Structure must emerge:
   don't force it (no built-in oscillators, inhibition, wiring templates, inherited wiring).
 - No ramping of costs or fees. No rules aimed at an observed failure.
@@ -25,24 +25,26 @@
 - Controls/baselines may break the framework only if cheap, declared CONTROL before launch, and
   reported only as a control.
 
-## Current game: Genome (branch `shared-genome`)
-- **Episode:** the net is regrown from a seed every episode.
-  1. Seed: 17 sensor HNs, 6 motor HNs, ~16 hidden HNs.
-  2. Growth phase (not scored): the growing net drives the body; each HN decides every K steps
-     (staggered) with the shared policy; N grows by division only.
-  3. Scoring phase: net frozen, forward only. Score = return - small fixed cost per axon.
-  Deciding during the scoring phase is a later variant.
-- **HN neuron:** x = tanh(sum w*input + bias), up to ~32 inputs. Sensors read the body, motors drive it.
-- **Policy input (~20, local + dopamine):** own state (output stats, bias, age, degree, role), up to 3
-  own axons (weight, target activity), neighbourhood (activity, alive, free slot, density),
-  dopamine, time in growth.
-- **Policy output:** op (EDIT_W, WIRE, CUT, SET_BIAS, DIVIDE, DIE, NOOP) + target + amount.
-  A divided child starts with no axons.
-- **Targets:** P ~ 2k; N >> P. Yardstick (backprop, already recorded, DESIGN.md): BPTT on the
-  hypernet architecture +1081, 64x64 MLP +1377, at 2.4M body steps.
-- **Success:** scoring-phase cheetah return >= +1081 in every seed, with N >> P and learning cost
-  < 0.1x forward, within 24M body steps per seed (growth steps counted). N need not grow further
-  once the score is reached.
+## Nomenclature
+- **Task** = the environment the net is scored on (e.g. NARMA, POPGym, SHD).
+- **Game** = the rules between HNs (observations, actions, neuron model, signals, costs, birth/death,
+  I/O layout, episode structure). Researchers propose games; tasks are chosen by the main session.
+
+## Direction (USER, 2026-12-24)
+- Cheetah and Humanoid dropped. New tasks: ones that need complex neural dynamics and are hard for
+  standard training (reservoir benchmarks, memory RL, spiking temporal, within-episode adaptation).
+  Literature check in progress; first task not chosen yet.
+- Two regimes on the same tasks:
+  (A) develop -> train: a longer, shared-policy-driven development (several calls per HN) builds a
+  larger net; then any learner may train it (local rules, ridge readout, BPTT, PPO). Claim: the
+  developed net trains much more efficiently than standard nets. Count ES + development + training
+  cost (or show ES amortises by reuse); report score at training step 0 separately.
+  (B) lifelong: the shared policy (ES) is the only learner; HNs keep deciding all life.
+- The framework rules (no backprop, policy decides every change) apply to development and to (B);
+  in (A) the post-development learner is allowed by user direction.
+- Nothing HyperNEAT/NEAT-like: no coordinate->weight queries, no genome-chosen per-connection rules,
+  no direct topology evolution. Frequent policy calls allowed; score first, then cost, then N/P.
+- Pre-checks never gate a task. Calibrate checks on a known-solvable case of the same task.
 
 ## Framework vs rules
 - The framework above is fixed. The rules of the game (HN observations, actions, neuron model,
@@ -55,6 +57,9 @@
 - Before launching a run, show the exact command. Report raw log lines; say "failed" when it failed.
 - Never report a result that breaks the framework as progress. If unsure, ask first.
 - No new controls unless a specific question needs one (cheap, declared CONTROL before launch).
+- (USER) When a task looks promising, keep exploring it: no early drops on pre-checks or one failed round.
+- (USER) Costs must stay low, observation costs included: count every observation op in learn cost; change the game if needed.
+- (USER) Cost < 0.1x and N >> P are FINAL GOALS, not gates: never drop a task or game on them. Objectives, in order: maximize score, minimize cost, maximize N/P.
 
 ## Agent system (.claude/agents/) and exploration loop
 - Agents read `docs/brief.md` (short status) and only the code they need. Reports <= 15 lines.
@@ -64,10 +69,11 @@
 - `auditor`: independent, read-only. One audit per game design (re-audit only when code or flags
   that touch learning change); results checked in batches. DOES NOT COUNT results are never
   reported as progress.
-- `experimenter`: one task per game: build, tests, pre-check/smoke with measured cost. Fixes go to
+- `experimenter`: one job per game: build, tests, pre-check/smoke with measured cost. Fixes go to
   the same agent, not a new spawn.
-- Main session: orchestrates, does small tasks itself, one game in flight at a time.
+- Main session: orchestrates, picks tasks, does small jobs itself, one game in flight at a time.
 - Per game: audit -> build -> pre-check -> screen (2 seeds) -> full run (4 seeds) if it passes.
   Drop after one failed round unless it is a clear bug.
-- Stop: success (above); hopeless = 3 batches (9 games) fail with no partial signal; a partial
+- Stop: success (above); a task is hopeless = 3 batches (9 games) fail on it with no partial signal
+  (then pick the next task); a partial
   signal (some seeds beat the trend, or N grows with return holding) earns one follow-up batch.

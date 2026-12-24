@@ -1,0 +1,24 @@
+CONTROL img_backprop dataset fashion arm mlp256 seed 0 params 203530
+epoch 0 loss 0.3589 val 0.8492 best 0.8492 t 1s
+epoch 1 loss 0.3704 val 0.8580 best 0.8580 t 2s
+epoch 2 loss 0.4377 val 0.8696 best 0.8696 t 3s
+epoch 3 loss 0.4325 val 0.8776 best 0.8776 t 4s
+epoch 4 loss 0.3203 val 0.8752 best 0.8776 t 5s
+epoch 5 loss 0.1644 val 0.8784 best 0.8784 t 6s
+epoch 6 loss 0.2300 val 0.8850 best 0.8850 t 7s
+epoch 7 loss 0.4100 val 0.8878 best 0.8878 t 8s
+epoch 8 loss 0.2046 val 0.8836 best 0.8878 t 8s
+epoch 9 loss 0.1392 val 0.8902 best 0.8902 t 9s
+epoch 10 loss 0.2937 val 0.8844 best 0.8902 t 10s
+epoch 11 loss 0.2668 val 0.8852 best 0.8902 t 11s
+epoch 12 loss 0.2779 val 0.8934 best 0.8934 t 12s
+epoch 13 loss 0.1525 val 0.8936 best 0.8936 t 14s
+epoch 14 loss 0.2291 val 0.8942 best 0.8942 t 15s
+epoch 15 loss 0.2309 val 0.8924 best 0.8942 t 16s
+epoch 16 loss 0.2509 val 0.8950 best 0.8950 t 17s
+epoch 17 loss 0.2970 val 0.8874 best 0.8950 t 19s
+epoch 18 loss 0.1003 val 0.8916 best 0.8950 t 20s
+epoch 19 loss 0.1790 val 0.8934 best 0.8950 t 21s
+epoch 20 loss 0.1349 val 0.8902 best 0.8950 t 23s
+epoch 21 loss 0.1532 val 0.8932 best 0.8950 t 24s
+EVAL test_acc 0.8881 best_val 0.8950 epochs 22 wall 24s

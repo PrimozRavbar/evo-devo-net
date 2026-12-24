@@ -1,0 +1,44 @@
+CONTROL es_linear game seaquest feat cols n_ch 10 seed 1 params 186 pairs 32 sigma 0.1 lr 0.03 eps 8
+gen 0 centre 0.00 cand_mean 0.04 cand_max 1.12 steps 391029 t 30s
+gen 1 centre 0.12 cand_mean 0.06 cand_max 0.75 steps 687241 t 53s
+gen 2 centre 0.75 cand_mean 0.11 cand_max 1.12 steps 923896 t 74s
+gen 3 centre 0.38 cand_mean 0.15 cand_max 1.00 steps 1117921 t 89s
+gen 4 centre 0.38 cand_mean 0.18 cand_max 0.88 steps 1315737 t 107s
+gen 5 centre 0.25 cand_mean 0.15 cand_max 1.12 steps 1527829 t 125s
+gen 6 centre 0.62 cand_mean 0.28 cand_max 1.12 steps 1695731 t 138s
+gen 7 centre 0.50 cand_mean 0.44 cand_max 1.38 steps 1829274 t 148s
+gen 8 centre 0.88 cand_mean 0.44 cand_max 1.25 steps 2028435 t 165s
+gen 9 centre 0.50 cand_mean 0.45 cand_max 1.38 steps 2218302 t 182s
+gen 10 centre 0.25 cand_mean 0.48 cand_max 1.25 steps 2376670 t 198s
+gen 11 centre 0.88 cand_mean 0.34 cand_max 1.38 steps 2557727 t 218s
+gen 12 centre 0.88 cand_mean 0.55 cand_max 1.62 steps 2701713 t 230s
+gen 13 centre 0.25 cand_mean 0.34 cand_max 0.88 steps 2847695 t 241s
+gen 14 centre 0.25 cand_mean 0.41 cand_max 1.25 steps 2967983 t 252s
+gen 15 centre 0.25 cand_mean 0.48 cand_max 1.75 steps 3129409 t 264s
+gen 16 centre 1.00 cand_mean 0.43 cand_max 1.50 steps 3303946 t 282s
+gen 17 centre 0.50 cand_mean 0.47 cand_max 1.25 steps 3442650 t 295s
+gen 18 centre 1.25 cand_mean 0.44 cand_max 1.25 steps 3626718 t 312s
+gen 19 centre 0.38 cand_mean 0.65 cand_max 1.50 steps 3747548 t 323s
+gen 20 centre 0.50 cand_mean 0.59 cand_max 1.38 steps 3869306 t 335s
+gen 21 centre 0.38 cand_mean 0.40 cand_max 1.12 steps 3999742 t 348s
+gen 22 centre 0.25 cand_mean 0.54 cand_max 1.38 steps 4118336 t 357s
+gen 23 centre 0.50 cand_mean 0.63 cand_max 1.12 steps 4224886 t 365s
+gen 24 centre 0.75 cand_mean 0.54 cand_max 1.12 steps 4330054 t 374s
+gen 25 centre 1.25 cand_mean 0.70 cand_max 1.38 steps 4446629 t 385s
+gen 26 centre 0.50 cand_mean 0.54 cand_max 1.25 steps 4592221 t 398s
+gen 27 centre 0.50 cand_mean 0.45 cand_max 1.12 steps 4724875 t 410s
+gen 28 centre 0.50 cand_mean 0.49 cand_max 1.00 steps 4867295 t 427s
+gen 29 centre 0.62 cand_mean 0.62 cand_max 1.38 steps 5003167 t 440s
+gen 30 centre 0.75 cand_mean 0.45 cand_max 1.00 steps 5110409 t 449s
+gen 31 centre 0.50 cand_mean 0.47 cand_max 0.88 steps 5240739 t 461s
+gen 32 centre 1.00 cand_mean 0.69 cand_max 1.38 steps 5367545 t 471s
+gen 33 centre 0.88 cand_mean 0.53 cand_max 1.25 steps 5498923 t 483s
+gen 34 centre 0.88 cand_mean 0.75 cand_max 1.50 steps 5619095 t 494s
+gen 35 centre 0.50 cand_mean 0.69 cand_max 1.38 steps 5741225 t 504s
+gen 36 centre 1.50 cand_mean 1.01 cand_max 1.75 steps 5858206 t 514s
+gen 37 centre 0.75 cand_mean 0.59 cand_max 1.12 steps 5972235 t 522s
+gen 38 centre 0.38 cand_mean 0.50 cand_max 1.00 steps 6116597 t 534s
+EVAL heldout16 mean 0.56 sd 0.70 min 0.0 max 2.0
+EVAL heldout16_softmax3 mean 0.25 sd 0.43 min 0.0 max 1.0
+EVAL heldout16_zerofeat mean 0.00 sd 0.00 min 0.0 max 0.0
+DONE steps 6116597 wall 535s

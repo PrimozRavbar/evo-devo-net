@@ -22,6 +22,8 @@ from evo_devo_net.genome.es import (ELITE_TOL, Adam, EliteGA, SepCMA, elite_step
 from evo_devo_net.genome.net import HAVE_NUMBA, NOOP, OP_NAMES, QUIESCE, Net, force_fill_CONTROL
 
 _CFG = None
+_FWD1 = [0]                                                                # cumulative 1-tick-equivalent forward ops (--ticks; not resumed)
+_NETC = [0, 0, 0, 0, 0, 0]                                                 # cumulative learn, net forward, pol, obs, es, other (rs-init incl.; not resumed)
 SLEEP_C_DEC = 2e-3
 
 
@@ -39,7 +41,7 @@ def parse():
     p = argparse.ArgumentParser()
     d = GameConfig()
     for k, v in d.dict().items():
-        names = ["--" + k.replace("_", "-")] + (["--fi"] if k == "FI" else [])   # --fi: alias of --FI (fan-in cap)
+        names = ["--" + k.replace("_", "-")] + (["--fi", "--fanin-cap"] if k == "FI" else []) + (["--tg"] if k == "T_g" else [])   # aliases: --fi, --tg
         p.add_argument(*names, dest=k, type=type(v), default=v)
     p.add_argument("--iters", type=int, default=100)
     p.add_argument("--pairs", type=int, default=16)
@@ -70,9 +72,125 @@ def parse():
         cfg.run_seed = a.seed
     if cfg.pop_noise > 0:
         cfg.pop = 1
+    if cfg.env == "minatar":                                               # grid from the sensor spacing; declared fixed axon fee
+        from evo_devo_net.genome.minatar_game import C_AXON, grid_shape
+        cfg.H, cfg.W = grid_shape(cfg.px_stride)
+        if cfg.c_axon == GameConfig.c_axon:
+            cfg.c_axon = C_AXON
     if cfg.sleep and cfg.c_dec == GameConfig.c_dec:
         cfg.c_dec = SLEEP_C_DEC                                            # fixed decision cost with --sleep 1 (printed in config)
     return a, cfg
+
+
+def pixel_detail(cfg):
+    """Declared fixed rules of the pixel batch-1 flags (config line); empty when all are off."""
+    d = {}
+    if cfg.op_set != "all" or cfg.wire_R:
+        d["arbor_detail"] = (f"op_set {cfg.op_set} (divwire: op logits other than DIVIDE/WIRE masked to -inf before the Gumbel argmax); "
+                             f"wire_R {cfg.wire_R or cfg.R} (" + ("receiver" if cfg.wire_recv else "sender") + f"-owned WIRE scan radius for targets/sources; DIVIDE/CUT/obs/dy-dx heads keep R={cfg.R}); "
+                             f"fan-in cap {cfg.FI}; sched {cfg.sched}; all fixed, never ramped; scan and count-head ops in learn_fl")
+    if cfg.wire_recv:
+        d["wire_recv_detail"] = (f"WIRE receiver-owned: deciding hidden/motor HN adds up to n = round((c+1)/2 * {cfg.bundle}) inputs "
+                                 f"(count head, fixed cap {cfg.bundle}, also stops at own fan-in cap {cfg.FI}) from live HNs of any role "
+                                 f"within R={cfg.R} with fan-out < {cfg.fo()}; " + ("key-ranked (key . (m_j, chem_j)), ties scan order"
+                                 if cfg.morph else "sector scan (positive dot with (dy, dx)), row-major") +
+                                 "; axon interface receiver-owned: the 3 obs slots show own inputs in_src[(base+s) % in_cnt] (w / w_max, source ema), "
+                                 "EDIT_W / CUT act on the chosen input slot; scan and slot ops in learn_fl")
+    if cfg.sf_wire:
+        from evo_devo_net.genome.net import SF_AXON_FL
+        r = cfg.wire_R or cfg.R
+        d["sf_wire_detail"] = (f"signed-field WIRE: 3 policy heads (b, c, d) = tanh(h Wsf + bsf) (" + (
+                               "sf_init 1: Wsf ~ N(0,1)/sqrt(hidden) like the other output heads, bsf 0, drawn per genome seed (incl. each "
+                               "rs-init candidate) from a separate rng stream [seed, 999, 1], other params identical to sf_init 0"
+                               if cfg.sf_init else "Wsf, bsf zero-initialised, no rng draw; rs-init / elite_ga start keep them 0") +
+                               "; ES perturbs them like all params). Each axon made by a " + (
+                               "receiver-owned WIRE (j -> i, j = SOURCE)" if cfg.wire_recv else
+                               "sender-owned WIRE (i -> j, j = TARGET; " + ("key-ranked" if cfg.morph else "sector scan") + ")") +
+                               f" gets w_j = clip(ws (a + b x_j + c ey/r + d ex/r), +-wm), ws = {cfg.w_max / 3.0:g} "
+                               f"(WIRE_SCALE * w_max / W_MAX), wm = {cfg.w_max}, a = amount, x_j = j's current activity (same x as "
+                               f"forward), (ey, ex) = j's grid offset from the decider i, r = {r} (scan radius); same rule for every role "
+                               f"(no per-sensor/per-role case). The offset carries source identity only through the fixed I/O layout "
+                               + ("(io_fold: sensor k at a fixed block cell, so (ey, ex) from a given decider encodes which obs index)"
+                                  if cfg.io_fold else "(fixed sensor/motor cells, so (ey, ex) from a given decider encodes which sensor / motor cell)") +
+                               f"; computed only for made axons (<= count-head n), {SF_AXON_FL} ops each (read x_j + offset + field + "
+                               f"clip) in learn_fl; head flops in pol_fl; b = c = d = 0 -> identical to sf_wire 0")
+    if cfg.io_tag:
+        from evo_devo_net.genome.iotag import tag_table
+        sp_ = cfg.spec()
+        d["io_tag_detail"] = dict(tag_table(cfg.env, cfg.io_tag)[2], uses=(
+            f"(1) key-ranked WIRE score += kt . tag_j (tag-key head {cfg.io_tag} outputs, init N(0,1)/sqrt(hidden) from rng [seed, 999, 2]); "
+            + ("(2) sf-wire field += e . tag_j (e head tanh, " + ("random N(0,1)/sqrt(hidden) from rng [seed, 999, 3]" if cfg.sf_init else "zero init")
+               + "); " if cfg.sf_wire else "") + f"(3) own tag appended to the policy obs ({cfg.io_tag} dims, 0 for hidden)"),
+            P_with_tag=sp_.P, P_without_tag=GameConfig(**{**cfg.dict(), "io_tag": 0}).spec().P,
+            cost="obs copy D+1 per decider, head flops per WIRE call (as executed), 2D per ranked candidate, 2D per made axon (sf), all in learn_fl")
+    if cfg.io_fold:
+        from evo_devo_net.genome.humanoid import FOLD_COLS, fold_reach
+        d["io_fold_detail"] = (f"compact I/O fold (fixed function of obs/action index only): sensor k at block row k // {FOLD_COLS}, col "
+                               f"k % {FOLD_COLS} (row-major obs order, columns centred on cx); motor row inserted through the block's "
+                               "middle (row 6 of 13): 17 motors centred, 8 seed hidden HNs left and 8 right of them; seed HNs have no axons; "
+                               f"sensors within R={cfg.R} of a motor/seed hidden HN: {fold_reach(cfg.H, cfg.W, cfg.R).size}, "
+                               f"within wire_R {cfg.wire_R or cfg.R}: {fold_reach(cfg.H, cfg.W, cfg.wire_R or cfg.R).size}")
+    if cfg.staged_heads or cfg.icdf_sample:
+        d["policy_eval_detail"] = (f"staged_heads {cfg.staged_heads}: hidden + op head (allowed logits only), sample op, then only the "
+                                   f"chosen op's argument heads (bit-identical outputs; single-row calls use the full product); "
+                                   f"icdf_sample {cfg.icdf_sample}: one uniform per categorical (group's first column), inverse CDF "
+                                   f"of the softmax; policy flops counted per call as executed (pol_fl/call in the log)")
+    if cfg.contact_dec:
+        d["contact_dec_detail"] = (f"when an HN is born (step t), every live non-quiet hidden/motor HN within R={cfg.R} of it gets one ordinary "
+                                   "policy decision (all ops) at t + 1, unless it already decides at t + 1; refractory "
+                                   f"{netmod.CONTACT_REF} steps per HN from its last triggered call; sensors never triggered; trigger scans "
+                                   "in learn_fl (other), the calls counted in pol (and n_dec / c_dec)")
+    if cfg.sensor_passive:
+        d["sensor_passive_detail"] = "sensor HNs never scheduled (no policy calls, no ops, no bias/state); clamped; never divide/die"
+    if cfg.sensor_once:
+        d["sensor_once_detail"] = (f"sched birth2 schedule rule: sensor HNs get only their first (birth) policy call, no second call at "
+                                   f"+t2={cfg.t2}; hidden/motor HNs keep both calls; with obs_lazy a sensor leaves the EMA-tracked list "
+                                   "after its call; role checks in learn_fl")
+    if cfg.act_softmax:
+        d["act_softmax_detail"] = (f"action ~ softmax({cfg.act_softmax} u), inverse CDF of 1 uniform/step, rng [ep_seed, 12, phase] "
+                                   "(pair-shared), growth + scoring; readout ops in fwd_fl")
+    if cfg.motor_tile:
+        d["motor_tile_detail"] = (f"motor cells y % {cfg.motor_tile} == {cfg.motor_tile - 1}; group (x // 4) % 6; role from landing cell "
+                                  "(only DIVIDE fills them); seed: 1 motor per group, motor row nearest H//2, col 4b+1 with b the "
+                                  "group's block nearest the centre (ties lower); no premade axons; u_g = mean x of live group-g "
+                                  "motors (0 if none); readout ops in fwd_fl")
+    if cfg.sensor_code != "pm1":
+        d["sensor_code_detail"] = "sensor HN output = screen bit (0/1) instead of 2 bit - 1; forward flop count unchanged (dense)"
+    if cfg.dopa_sched:
+        from evo_devo_net.genome.episode import XCALL_GAP, XCALL_X
+        d["dopa_sched_detail"] = (f"growth only: on a step with game reward != 0 or game over (MinAtar SI has no lives), every live "
+                                  f"non-quiet hidden/motor HN with |x| > {XCALL_X} that is not a regular decider this step and had no "
+                                  f"extra call in the last {XCALL_GAP} steps of its life gets one extra ordinary policy decision "
+                                  "(full op set incl. NOOP, nothing masked/forced, obs incl. dopamine as before, same uniform keys); "
+                                  "counted in n_dec/c_dec; scan (N live ops + 3/candidate) and calls (build_obs + policy + apply_ops) in learn_fl")
+    if cfg.elig_obs:
+        from evo_devo_net.genome.net import ELIG_RATE
+        d["elig_obs_detail"] = (f"each live non-quiet hidden/motor HN with a future decision keeps, for the 3 input slots it will observe "
+                                f"at that decision (in_src[(base_next + s) % in_cnt]), e1 = ema(x_src x_own) and e2 = ema(x_src x_own (da - da_bar)), "
+                                f"rate {ELIG_RATE}; da = dopamine (r - reward ema), da_bar one global ema (rate {ELIG_RATE}); trace reset to 0 when "
+                                "its slot's axon changes (source id or birth step); 6 values appended to the policy obs (0 for an empty or "
+                                "untracked slot); EDIT_W/CUT unchanged (policy decides); all trace ops in learn_fl; growth steps counted")
+    if cfg.rf_wire:
+        d["rf_wire_detail"] = (f"op RF_WIRE (last op logit) by a live hidden/motor HN: r = {netmod.RF_RADII}[slot head], R_max {netmod.RF_RMAX} "
+                               f"(fixed cap); candidates = live sensors and HNs j != i in the Euclidean disc r with fan-out < {cfg.fo()}, "
+                               f"not already inputs; genome head ({netmod.RF_HEAD_P} params in theta: {netmod.RF_IN} -> tanh {netmod.RF_H} -> 2) "
+                               "queried once per candidate on (dy, dx)/R_max, class one-hot (sensor channel 0..5 or 6 = HN), own m (4); "
+                               f"source activity not an input; w = {cfg.w_max} tanh(o0) (no default weight); keep iff o1 > {netmod.RF_GATE_TH} "
+                               f"(fixed threshold); kept added by descending o1 until own fan-in cap {cfg.FI}; one rf-wire per HN life "
+                               f"(fixed rule); applied after the other ops of the step; {netmod.RF_CAND_FL} ops per head query "
+                               f"(2 x {netmod.RF_MACS} MACs + tanh/input) + scan/selection/writes in learn_fl")
+    if cfg.hn_id:
+        d["hn_id_detail"] = (f"{cfg.hn_id}-dim identity obs 2u-1, u = hash_uniform(ep_seed, {netmod.HNID_T}, birth index): seed HNs "
+                             "0.. in cell order, newborns next in birth order; never from the parent; same map for both pair members; "
+                             "computed for deciders at observation time, ops in learn_fl")
+    if cfg.lat_sig:
+        d["lat_sig_detail"] = (f"obs += {cfg.n_op_logits()} values: per op logit, fraction of neighbour cells within R={cfg.R} whose live HN's "
+                               f"last decision took that op at a step in [t-{netmod.LAT_T}, t); reset at birth; built for deciders only, "
+                               "ops in learn_fl")
+    if cfg.ticks != 1:
+        d["ticks_detail"] = (f"{cfg.ticks} forward hops per env step on the same frame, action after the last; decisions and "
+                             "step budget in env steps; ratio_cum vs K-tick forward and ratio_cum_1tick vs the first tick only")
+    return d
 
 
 def control_timing(a, cfg):
@@ -110,7 +228,8 @@ def rs_init(a, cfg, spec, pool):
     res = pool.map(_work_cfg, jobs) if pool else [_work_cfg(j) for j in jobs]
     sc = np.array([r["score"] for r in res]).reshape(a.rs_init, 2)
     b = rs_pick(sc)
-    msg = f"rs_init best {sc[b].min():.1f} {sc[b].mean():.1f} (genome {b} of {a.rs_init}, {len(jobs)} episodes)"
+    _FWD1[0] += sum(r.get("fwd1_fl", r["fwd_fl"]) for r in res)
+    msg = f"rs_init best {sc[b].min():.1f} {sc[b].mean():.1f} (genome {b} of {a.rs_init}, {len(jobs)} episodes) {net_cost(res)}"
     return (ths[b], sum(r["steps"] for r in res), sum(r["fwd_fl"] for r in res),
             sum(r["learn_fl"] for r in res), msg)
 
@@ -205,7 +324,7 @@ def main():
                                 "morph_consts": {"M_DIM": netmod.M_DIM, "KEY_DIM": netmod.KEY_DIM, "CHEM_R": netmod.CHEM_R,
                                                  "CHEM_DECAY": netmod.CHEM_DECAY, "OBS_MORPH": netmod.OBS_MORPH,
                                                  "pos_scale": "col offset / (sensor_span/2)", "obs_dim": spec.obs_dim,
-                                                 "n_ops": spec.n_ops, "n_out": spec.n_out}}))
+                                                 "n_ops": spec.n_ops, "n_out": spec.n_out}, **pixel_detail(cfg)}))
     pool = mp.get_context("fork").Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
@@ -312,10 +431,32 @@ def evaluate(thetas, seeds, pool):
                          ret=float(np.mean([r["ret"] for r in rr])), ax_cost=float(np.mean([r["ax_cost"] for r in rr])),
                          dec_cost=float(np.mean([r["dec_cost"] for r in rr])), n_wake=float(np.mean([r["n_wake"] for r in rr])),
                          dpn=float(np.mean([r["n_dec"] / max(r["N"], 1) for r in rr])),
+                         xpn=float(np.mean([r.get("n_xcall", 0) / max(r["N"], 1) for r in rr])),
+                         cdec=float(np.mean([r.get("n_cdec", 0) for r in rr])),
+                         ndec=float(np.mean([r["n_dec"] for r in rr])),
+                         xev=float(np.mean([r.get("n_xev", 0) for r in rr])),
                          dpe=float(np.mean([r["n_dec"] / max(r["n_ever"], 1) for r in rr])),
                          fanin=float(np.mean([r["fanin"] for r in rr])),
-                         fanout=float(np.mean([r["fanout"] for r in rr]))))
+                         fanout=float(np.mean([r["fanout"] for r in rr])),
+                         n_hidden=float(np.mean([r["n_hidden"] for r in rr])), n_wired_s=float(np.mean([r["n_wired_s"] for r in rr])),
+                         len_s=float(np.mean([r["len_s"] for r in rr])),
+                         n_policy=float(np.mean([r["n_policy"] for r in rr])), act_H=float(np.mean([r["act_H"] for r in rr])),
+                         act_Hemp=float(np.mean([r["act_Hemp"] for r in rr]))))
     return np.array([d["score"] for d in info]), res, info
+
+
+def net_cost(res, es_fl=0):
+    """Headline cost: learn_fl / net forward (forward minus sensor encoding and action scaling), this iteration and
+    cumulative, with the split policy calls / observation / ES update / other (writes, scheduler, dopamine)."""
+    lrn = sum(r["learn_fl"] for r in res) + es_fl
+    fn = sum(r["fwd_net_fl"] for r in res)
+    p_, o_ = sum(r["pol_fl"] for r in res), sum(r["obs_fl"] for r in res)
+    for k, v in enumerate((lrn, fn, p_, o_, es_fl, lrn - es_fl - p_ - o_)):
+        _NETC[k] += v
+    d = max(_NETC[1], 1)
+    return (f"ratio_net {lrn / max(fn, 1):.3f} ratio_net_cum {_NETC[0] / d:.3f} (pol {_NETC[2] / d:.3f} obs {_NETC[3] / d:.3f} "
+            f"es {_NETC[4] / d:.3f} other {_NETC[5] / d:.3f}) fwd_net_fl/step {fn / max(sum(r['steps'] for r in res), 1):.0f} "
+            f"pol_fl/call {p_ / max(sum(r['n_dec'] for r in res), 1):.0f} ")
 
 
 def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, extra=""):
@@ -360,7 +501,36 @@ def log_it(a, it, t0, res, npop, sc, centre, reverted, cn, P, log, es_fl, cums, 
     if a.w_max != GameConfig.w_max or a.fan_out or a.FI != GameConfig.FI:   # quantal synapses: fan-in/out, N, axons
         extra += (f"centre_fanin {cn['fanin']:.2f} centre_fanout {cn['fanout']:.2f} "
                   f"fanin mean {np.mean([r['fanin'] for r in pop]):.2f} fanout mean {np.mean([r['fanout'] for r in pop]):.2f} ")
-    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} "
+    if a.dopa_sched:                                                       # extra event calls: per HN, events, op shares
+        xo = sum(r["xops"] for r in res)
+        xof = " ".join(f"{n}={c / max(xo.sum(), 1):.2f}" for n, c in zip(OP_NAMES, xo))
+        extra += (f"centre_xcall/HN {cn['xpn']:.2f} centre_xev {cn['xev']:.0f} "
+                  f"xcall/HN mean {np.mean([r['n_xcall'] / max(r['N'], 1) for r in pop]):.2f} "
+                  f"xcall frac of dec {sum(r['n_xcall'] for r in res) / max(sum(r['n_dec'] for r in res), 1):.3f} xops [{xof}] ")
+    if a.contact_dec or a.io_fold:                                         # decision rate: calls / (end policy HNs x growth steps)
+        dr_ = lambda r, k: r[k] / max(r["n_policy"], 1) / max(a.T_g, 1)
+        extra += (f"centre_dec {cn['ndec']:.0f} centre_cdec {cn['cdec']:.0f} centre_Npol {cn['n_policy']:.0f} "
+                  f"centre_dec/HN/step {cn['ndec'] / max(cn['n_policy'], 1) / max(a.T_g, 1):.4f} "
+                  f"centre_cdec/HN/step {cn['cdec'] / max(cn['n_policy'], 1) / max(a.T_g, 1):.4f} "
+                  f"dec/HN/step mean {np.mean([dr_(r, 'n_dec') for r in pop]):.4f} cdec/HN/step mean {np.mean([dr_(r, 'n_cdec') for r in pop]):.4f} "
+                  f"cdec frac of dec {sum(r['n_cdec'] for r in res) / max(sum(r['n_dec'] for r in res), 1):.3f} ")
+    if a.env == "humanoid":                                                # terminating task: scoring length, growth resets
+        extra += (f"centre_ret {cn['ret']:.1f} centre_len {cn['len_s']:.0f} centre_hidN {cn['n_hidden']:.0f} "
+                  f"len mean {np.mean([r['len_s'] for r in pop]):.0f} grow_resets mean {np.mean([r['n_reset'] for r in pop]):.1f} ")
+    if a.env == "minatar":                                                 # pixel genome: hidden N, wired sensors, fan-in, dec/HN, scoring length
+        extra += (f"centre_ret {cn['ret']:.1f} centre_hidN {cn['n_hidden']:.0f} centre_wired_s {cn['n_wired_s']:.0f} "
+                  f"centre_fanin {cn['fanin']:.2f} centre_dec/HN {cn['dpn']:.2f} centre_len {cn['len_s']:.0f} "
+                  f"hidN mean {np.mean([r['n_hidden'] for r in pop]):.0f} wired_s mean {np.mean([r['n_wired_s'] for r in pop]):.0f} "
+                  f"wired_s max {np.max([r['n_wired_s'] for r in pop])} ")
+        _FWD1[0] += sum(r["fwd1_fl"] for r in res)
+        extra += (f"centre_N_policy {cn['n_policy']:.0f} N_policy mean {np.mean([r['n_policy'] for r in pop]):.0f} "
+                  f"N_policy max {np.max([r['n_policy'] for r in pop])} centre_actH {cn['act_H']:.3f} centre_actHemp {cn['act_Hemp']:.3f} "
+                  f"actHemp mean {np.mean([r['act_Hemp'] for r in pop]):.3f} ")
+        if a.ticks != 1:
+            extra += (f"fwd_fl/tick {fwd / steps / a.ticks:.0f} fwd1_fl/step {sum(r['fwd1_fl'] for r in res) / steps:.0f} "
+                      f"ratio_cum_1tick {cums[2] / max(_FWD1[0], 1):.3f} ")
+    net_c = net_cost(res, es_fl)
+    log(f"it {it} steps {cums[0]} centre {centre:.1f}{' reverted' if reverted else ''} best {sc.max():.1f} centre_len {cn['len_s']:.0f} {net_c}"
         f"centre_N {cn['N']:.0f} centre_mu {cn['n_motor']:.0f} centre_axons {cn['axons']:.0f} centre_srow {cn['n_srow']:.0f} "
         f"ret mean {ret.mean():.1f} max {ret.max():.1f} min {ret.min():.1f} score mean {sc.mean():.1f} "
         f"N mean {N.mean():.0f} max {N.max()} axons mean {ax.mean():.0f} {extra}ops [{opf}] wall {time.time() - t0:.1f}s "

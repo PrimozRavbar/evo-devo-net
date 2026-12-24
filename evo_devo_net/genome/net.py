@@ -29,6 +29,21 @@ OP_NAMES = OP_NAMES + ["SECRETE", "SET_STATE"]
 SLEEP = 10                                                                 # sleep op (scheduler only, never writes the net)
 N_OPS_TOT = 11
 OP_NAMES = OP_NAMES + ["SLEEP"]
+RF_WIRE = 11                                                               # --rf-wire: receptive-field WIRE (last op logit)
+N_OPS_RF = 12
+OP_NAMES = OP_NAMES + ["RF_WIRE"]
+RF_RADII = (3, 5, 8)                                                       # --rf-wire: r = RF_RADII[slot head] (policy picks r)
+RF_RMAX = 8                                                                # fixed cap R_max (assert max(RF_RADII) <= RF_RMAX)
+RF_NCLS = 7                                                                # source class one-hot: sensor channel 0..5, 6 = HN (hidden/motor)
+RF_IN = 2 + RF_NCLS + 4                                                    # head input: dy, dx (/ R_max), class one-hot 7, receiver m (4)
+RF_H = 4                                                                   # head hidden width (tanh); outputs (weight, gate)
+RF_GATE_TH = 0.0                                                           # keep the source iff gate output > 0 (fixed threshold)
+RF_HEAD_P = RF_IN * RF_H + RF_H + RF_H * 2 + 2                             # 66 params appended to theta
+RF_MACS = RF_IN * RF_H + RF_H * 2                                          # 60 multiply-adds per candidate
+RF_CAND_FL = 2 * RF_MACS + RF_H + 2 + 1 + RF_IN                            # per candidate: MACs x2, tanh hidden, tanh(w), compare, input build
+HNID_DIM = 8                                                               # --hn-id: identity vector size (obs)
+HNID_T = 5 * 10 ** 7                                                       # --hn-id hash key offset (never a decision/noise draw key)
+LAT_T = 10                                                                 # --lat-sig: a neighbour's last op is visible for 10 steps
 EV_CENTRE, EV_OWN_AXON, EV_BIRTH = 0, 1, 2                                 # event kinds recorded for the sleep scheduler
 OBS_MORPH = 12                                                             # morph obs: pos 2, chem 2, grad 4, m 4
 M_DIM, KEY_DIM = 4, 6                                                      # type state m; WIRE key (m 4 + chem 2)
@@ -52,6 +67,8 @@ BIN_TH_SD = 2.0                                                            # bin
 SIGN_ZERO = 0.0                                                            # binary: sign(0) = 0 (sign(s) = +1 if s > 0, -1 if s < 0, else 0)
 CHILD_INIT = "bias 0, x 0, no axons, not quiescent"
 SYN_FAIL_T, HN_FAIL_T = 3 * 10 ** 7, 4 * 10 ** 7                           # failure-gate hash offsets (never decision/noise draws)
+SF_HEADS = 3                                                               # --sf-wire: policy heads b, c, d
+SF_AXON_FL = 16                                                            # --sf-wire per made axon: read x_j 1, offset j//W, j%W, 2 sub, 2 div by r, 3 mul, 3 add, ws mul, clip 2
 FAIL_OPS = 24                                                              # ops per hash draw (key build + splitmix + compare)
 
 
@@ -109,10 +126,14 @@ def ema_update(x, ema_m, ema_v, role, a):
 
 @njit
 def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt, out_dst, out_cnt,
-              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm):
+              H, W, R, FI, FO, t, T_g, base, dopamine, morph, m, chem, cx, pos_scale, wm, recv=0, lazy=0):
     """Local observation of each deciding HN (+ dopamine). Returns flops (reads/compares counted).
     morph: + own position (row, column offset from the sensor centre), 2 chemical concentrations and
-    their gradients (dy, dx) at its cell, own type state m."""
+    their gradients (dy, dx) at its cell, own type state m.
+    recv (--wire-recv 1): the 3 axon slots show the HN's own INPUT axons in_src[i, (base + s) % in_cnt[i]]
+    (weight / wm, source activity ema) instead of its outgoing axons.
+    lazy (--obs-lazy 1): a slot shows the source's / target's CURRENT activity x (no EMA kept for it); own
+    ema_m / ema_v are kept only while the HN has a decision pending (episode.py)."""
     fl = 0
     for n in range(dec.shape[0]):
         i = dec[n]
@@ -130,9 +151,17 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
         o[9] = 1.0 if role[i] == HIDDEN else 0.0
         fl += 12
         oc = out_cnt[i]
+        ic = in_cnt[i]
         for s in range(N_SLOTS):
             o[10 + 2 * s] = 0.0
             o[11 + 2 * s] = 0.0
+            if recv:                                                       # receiver-owned view: own inputs
+                if s < ic:
+                    k = (base + s) % ic
+                    o[10 + 2 * s] = in_w[i, k] / wm
+                    o[11 + 2 * s] = x[in_src[i, k]] if lazy else ema_m[in_src[i, k]]
+                    fl += 4
+                continue
             if s < oc:
                 j = out_dst[i, (base + s) % oc]
                 for k in range(in_cnt[j]):
@@ -140,7 +169,7 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
                     if in_src[j, k] == i:
                         o[10 + 2 * s] = in_w[j, k] / wm
                         break
-                o[11 + 2 * s] = ema_m[j]
+                o[11 + 2 * s] = x[j] if lazy else ema_m[j]
                 fl += 3
         ncell, occ, free = 0, 0, 0.0
         sx, dens = 0.0, 0.0
@@ -181,6 +210,72 @@ def build_obs(dec, obs, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
             for k in range(M_DIM):
                 o[30 + k] = m[i, k]
             fl += 24
+    return fl
+
+
+ELIG_RATE = 0.05                                                           # --elig-obs: fixed EMA rate of the traces and of da_bar
+ELIG_OBS = 6                                                               # --elig-obs: (e1, e2) for each of the N_SLOTS observed input slots
+
+
+@njit
+def elig_update(t, x, role, quiet, in_src, in_cnt, born, nd, K, kmode, T_g, da_c, a, tr_src, tr_born, e1, e2):
+    """--elig-obs (receiver-owned slots): for every live non-quiet hidden/motor HN with a future decision, the N_SLOTS
+    input slots it will observe at that decision (k = (base + s) % in_cnt, base = (t_next // K) * 3, as build_obs)
+    keep e1 = ema(pre * post) and e2 = ema(pre * post * da_c) (pre = source x, post = own x, da_c = dopamine - da_bar).
+    A trace is reset to 0 when its slot's axon changes (source id or the source's birth step). t_next: kmode 1 (sched k)
+    the next phase step t + (i % K - t) % K; kmode 0 (birth2/birth1) nd[i] (-1: none). Returns ops."""
+    fl = 0
+    for i in range(role.shape[0]):
+        r = role[i]
+        if r != MOTOR and r != HIDDEN:
+            continue
+        fl += 2                                                            # live check + pending-decision check
+        if quiet[i]:
+            continue
+        ndi = t + ((i % K) - t) % K if kmode else nd[i]
+        if ndi < t or ndi >= T_g:
+            continue
+        base = (ndi // K) * 3
+        ic = in_cnt[i]
+        post = x[i]
+        fl += 3
+        for s in range(N_SLOTS):
+            j, bj = -1, -1
+            if s < ic:
+                j = in_src[i, (base + s) % ic]
+                bj = born[j]
+            fl += 5
+            if j != tr_src[i, s] or bj != tr_born[i, s]:                   # slot's axon changed: reset
+                tr_src[i, s] = j
+                tr_born[i, s] = bj
+                e1[i, s] = 0.0
+                e2[i, s] = 0.0
+                fl += 4
+            if j >= 0:
+                h = x[j] * post
+                e1[i, s] += a * (h - e1[i, s])
+                e2[i, s] += a * (h * da_c - e2[i, s])
+                fl += 8
+    return fl
+
+
+@njit
+def elig_obs(dec, obs, off, in_src, in_cnt, born, base, tr_src, tr_born, e1, e2):
+    """--elig-obs: obs[n, off + 2 s] = e1, obs[n, off + 2 s + 1] = e2 of observed input slot s (the slot build_obs shows
+    with recv), 0 if that slot's axon is not the tracked one or the slot is empty. Returns ops."""
+    fl = 0
+    for n in range(dec.shape[0]):
+        i = dec[n]
+        ic = in_cnt[i]
+        for s in range(N_SLOTS):
+            v1, v2 = 0.0, 0.0
+            if s < ic:
+                j = in_src[i, (base + s) % ic]
+                if j == tr_src[i, s] and born[j] == tr_born[i, s]:
+                    v1, v2 = e1[i, s], e2[i, s]
+            obs[n, off + 2 * s] = v1
+            obs[n, off + 2 * s + 1] = v2
+            fl += 6
     return fl
 
 
@@ -277,7 +372,8 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0, wR=0, sfw=0, sf=None,
+              tagD=0, tg=None, tk=None, te=None):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
@@ -285,7 +381,21 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     an axon removed by a death, newborn), ev_n[0] = count; each record is counted (2 ops).
     wn[n]: max axons decision n's WIRE adds (BUNDLE by default; --bundle B; the policy's count head with --wire-count).
     wm: weight bound (--w-max, default W_MAX); EDIT_W step and WIRE weight scale by wm / W_MAX (fixed).
-    A WIRE whose targets are all at their fan-in cap (or the sender at its fan-out cap) adds nothing."""
+    A WIRE whose targets are all at their fan-in cap (or the sender at its fan-out cap) adds nothing.
+    recv (--wire-recv 1): WIRE is receiver-owned: the deciding hidden/motor HN i adds up to wn[n] inputs j -> i from
+    live HNs of any role within R (sector scan, or key ranking with morph: same as the sender path with the roles of
+    i and j swapped), skipping sources at the fan-out cap, stopping at i's fan-in cap; CUT removes i's own input
+    in_src[i, (base + slot) % in_cnt[i]] and EDIT_W changes its weight (the slot build_obs shows with recv).
+    wR > 0 (--wire-R): WIRE (receiver-owned, or sender-owned sector / key-ranked) scans radius wR instead of R
+    (DIVIDE, CUT, obs, dy/dx heads keep R).
+    sfw (--sf-wire 1) with sf (n, 3) = policy heads (b, c, d): signed-field WIRE. Each axon the WIRE makes (receiver-owned
+    j -> i, or sender-owned i -> j, sector or key-ranked) gets its own weight w_j = clip(ws * (a + b x_j + c ey / r + d ex / r),
+    +-wm), j = the other end (source if recv, target if sender-owned), x_j = j's current activity, (ey, ex) = j's offset
+    from the decider i, r = scan radius (wR or R); computed only for made axons
+    (SF_AXON_FL = 16 ops each: read x_j, offset, field, clip). b = c = d = 0 gives the same weight as the bundle weight ws * a.
+    tagD > 0 (--io-tag D, morph key-ranked WIRE only): tg (C, D) fixed public I/O tags (0 for hidden), tk (n, D) the policy's
+    tag-key head: candidate score += tk[n] . tg[j] (2 D ops per candidate); with sfw, te (n, D) the policy's e head: field
+    += te[n] . tg[j] (2 D ops per made axon). tagD = 0: identical to before."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
     ws = WIRE_SCALE * (wm / W_MAX)
@@ -297,7 +407,98 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             continue
         o = op[n]
         a = amt[n]
-        if o == EDIT_W or o == CUT:
+        if (o == CUT or o == EDIT_W) and recv:                             # receiver-owned EDIT_W / CUT: the observed input slot
+            ic = in_cnt[i]
+            if ic == 0 or slot[n] >= ic:
+                continue
+            k = (base + slot[n]) % ic
+            if o == EDIT_W:
+                w = in_w[i, k] + es * a
+                in_w[i, k] = min(max(w, -wm), wm)
+                fl += 4
+            else:
+                fl += _remove_axon(in_src[i, k], i, in_src, in_w, in_cnt, out_dst, out_cnt)
+            done[o] += 1
+            fl += 8
+        elif o == WIRE and recv:                                           # receiver-owned WIRE (bundle of inputs)
+            if role[i] != MOTOR and role[i] != HIDDEN:
+                continue
+            cap_i = FI_m if role[i] == MOTOR else FI
+            sy, sx = dy[n], dx[n]
+            if not morph and sy == 0 and sx == 0:
+                continue
+            y0, x0 = i // W, i % W
+            w = min(max(ws * a, -wm), wm)
+            nc = 0
+            rw = wR if wR > 0 else R
+            cand = np.empty((2 * rw + 1) ** 2, np.int64)
+            score = np.empty((2 * rw + 1) ** 2)
+            for ey in range(-rw, rw + 1):                                  # fixed row-major scan (sector or all of rw)
+                for ex in range(-rw, rw + 1):
+                    fl += 4
+                    if not morph and ey * sy + ex * sx <= 0:
+                        continue
+                    yy, x2 = y0 + ey, x0 + ex
+                    if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                        continue
+                    j = yy * W + x2
+                    if role[j] < 0 or out_cnt[j] >= FO:
+                        continue
+                    fl += in_cnt[i]
+                    if _find_in(in_src, in_cnt, i, j) >= 0:
+                        continue
+                    sc = 0.0
+                    if morph:
+                        for k in range(M_DIM):
+                            sc += key[n, k] * m[j, k]
+                        sc += key[n, 4] * chem[0, j] + key[n, 5] * chem[1, j]
+                        fl += 2 * KEY_DIM
+                        if tg is not None:                                 # --io-tag: tag-key head . target tag
+                            for k in range(tagD):
+                                sc += tk[n, k] * tg[j, k]
+                            fl += 2 * tagD
+                    cand[nc] = j
+                    score[nc] = sc
+                    nc += 1
+            made = 0
+            while made < wn[n] and in_cnt[i] < cap_i and nc > 0:
+                b = 0
+                if morph:
+                    for q in range(1, nc):                                 # highest score; ties: first in scan order
+                        if score[q] > score[b]:
+                            b = q
+                    fl += nc
+                j = cand[b]
+                wj = w
+                if sf is not None:
+                    if sfw:                                                # signed field over (x_j, offset / r)
+                        v = a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rw) + sf[n, 2] * ((j % W - x0) / rw)
+                        if tg is not None:                                 # --io-tag: + e . tag_j
+                            if te is not None:
+                                if tagD > 0:
+                                    et = 0.0
+                                    for k in range(tagD):
+                                        et += te[n, k] * tg[j, k]
+                                    v += et
+                                    fl += 2 * tagD
+                        wj = min(max(ws * v, -wm), wm)
+                        fl += SF_AXON_FL
+                in_src[i, in_cnt[i]] = j
+                in_w[i, in_cnt[i]] = wj
+                in_cnt[i] += 1
+                out_dst[j, out_cnt[j]] = i
+                out_cnt[j] += 1
+                made += 1
+                fl += 6
+                for q in range(b, nc - 1):                                 # remove b, keep scan order
+                    cand[q] = cand[q + 1]
+                    score[q] = score[q + 1]
+                nc -= 1
+                fl += nc - b
+            if made > 0:
+                done[o] += 1
+            fl += 8
+        elif o == EDIT_W or o == CUT:
             oc = out_cnt[i]
             if oc == 0 or slot[n] >= oc:
                 continue
@@ -321,10 +522,11 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             y0, x0 = i // W, i % W
             w = min(max(ws * a, -wm), wm)
             nc = 0
-            cand = np.empty((2 * R + 1) ** 2, np.int64)
-            score = np.empty((2 * R + 1) ** 2)
-            for ey in range(-R, R + 1):                                    # fixed row-major scan
-                for ex in range(-R, R + 1):
+            rs = wR if wR > 0 else R                                       # --wire-R: sender scan radius
+            cand = np.empty((2 * rs + 1) ** 2, np.int64)
+            score = np.empty((2 * rs + 1) ** 2)
+            for ey in range(-rs, rs + 1):                                    # fixed row-major scan
+                for ex in range(-rs, rs + 1):
                     fl += 4
                     yy, x2 = y0 + ey, x0 + ex
                     if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
@@ -341,6 +543,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         sc += key[n, k] * m[j, k]
                     sc += key[n, 4] * chem[0, j] + key[n, 5] * chem[1, j]
                     fl += 2 * KEY_DIM
+                    if tg is not None:                                     # --io-tag: tag-key head . target tag
+                        for k in range(tagD):
+                            sc += tk[n, k] * tg[j, k]
+                        fl += 2 * tagD
                     cand[nc] = j
                     score[nc] = sc
                     nc += 1
@@ -352,8 +558,22 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         b = q
                 fl += nc
                 j = cand[b]
+                wj = w
+                if sf is not None:
+                    if sfw:                                                # signed field over (target x_j, offset / r)
+                        v = a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rs) + sf[n, 2] * ((j % W - x0) / rs)
+                        if tg is not None:                                 # --io-tag: + e . tag_j
+                            if te is not None:
+                                if tagD > 0:
+                                    et = 0.0
+                                    for k in range(tagD):
+                                        et += te[n, k] * tg[j, k]
+                                    v += et
+                                    fl += 2 * tagD
+                        wj = min(max(ws * v, -wm), wm)
+                        fl += SF_AXON_FL
                 in_src[j, in_cnt[j]] = i
-                in_w[j, in_cnt[j]] = w
+                in_w[j, in_cnt[j]] = wj
                 in_cnt[j] += 1
                 out_dst[i, out_cnt[i]] = j
                 out_cnt[i] += 1
@@ -373,8 +593,9 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
             y0, x0 = i // W, i % W
             w = min(max(ws * a, -wm), wm)
             made = 0
-            for ey in range(-R, R + 1):                                    # fixed row-major scan of the sector
-                for ex in range(-R, R + 1):
+            rs = wR if wR > 0 else R                                       # --wire-R: sender scan radius
+            for ey in range(-rs, rs + 1):                                    # fixed row-major scan of the sector
+                for ex in range(-rs, rs + 1):
                     fl += 4
                     if made >= wn[n] or out_cnt[i] >= FO:
                         break
@@ -390,8 +611,13 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                     cap = FI_m if role[j] == MOTOR else FI
                     if in_cnt[j] >= cap or _find_in(in_src, in_cnt, j, i) >= 0:
                         continue
+                    wj = w
+                    if sf is not None:
+                        if sfw:                                            # signed field over (target x_j, offset / r)
+                            wj = min(max(ws * (a + sf[n, 0] * x[j] + sf[n, 1] * (ey / rs) + sf[n, 2] * (ex / rs)), -wm), wm)
+                            fl += SF_AXON_FL
                     in_src[j, in_cnt[j]] = i
-                    in_w[j, in_cnt[j]] = w
+                    in_w[j, in_cnt[j]] = wj
                     in_cnt[j] += 1
                     out_dst[i, out_cnt[i]] = j
                     out_cnt[i] += 1
@@ -505,7 +731,7 @@ class Net:
                  sensor_span: int = 272, motor_span: int = 96, norm: int = 0, motor_mean: int = 0,
                  FI_motor: int = 256, motor_units: int = 0, mu_span: int = 6 * 512, rf_sensors: int = 0,
                  rf_span: int = 17 * 64, unit_noise: float = 0.0, pop: int = 0, pop_noise: float = 0.0,
-                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17):
+                 binary: int = 0, periph_noise: float = 0.0, n_obs: int = 17, px_layout=None, motor_tile: int = 0):
         self.H, self.W, self.R, self.FI, self.FO = H, W, R, FI, FO
         self.norm, self.motor_mean = int(norm), int(motor_mean)
         self.FI_m = FI_motor if motor_mean else FI                         # motor fan-in cap
@@ -527,6 +753,7 @@ class Net:
         assert not (self.periph_noise and (self.pop or self.unit_noise)), "periph_noise excludes pop / unit_noise"
         self.io_rep_CONTROL = 1                                            # CONTROL only (ideal averaging); 1 in the system
         self.noise_acc = 0                                                 # sensor-noise ops (logged as noise, not forward)
+        self.enc_acc = 0                                                   # sensor-encoding ops inside step()'s forward count (log split)
         self.noise_seed = 0                                                # set per episode (episode seed)
         self.mu_mask = None                                                # CONTROL lesion only (never set in the system)
         self.in_w_fwd = None                                               # scoring-phase gate (syn_fail / hn_fail): masked COPY of in_w
@@ -549,10 +776,24 @@ class Net:
         self.chem = np.zeros((2, C))                                       # chemical field (morph; written only by SECRETE)
         self.cx, self.pos_scale = W // 2, sensor_span / 2.0
         cx = W // 2
-        assert n_obs in (17, 18) and (n_obs == 17 or not (self.pools or self.rf or self.pop or self.binary)), \
+        self.px = px_layout is not None                                    # MinAtar pixel sheet (minatar_game.layout)
+        if self.px:
+            assert not (self.pools or self.motor_units or self.rf or self.pop or self.binary or self.periph_noise or self.unit_noise)
+            pH, pW, ps, pm, ph = px_layout
+            assert (pH, pW) == (H, W) and n_obs == ps.size, "minatar grid / sensor count mismatch"
+            self.pos_scale = W / 2.0
+        assert self.px or n_obs in (17, 18) and (n_obs == 17 or not (self.pools or self.rf or self.pop or self.binary)), \
             "n_obs 18 (cmd channel) only with the plain sensor row"
         self.n_obs = n_obs
-        if self.pools:
+        self.mt = int(motor_tile)                                          # minatar motor tile (minatar_game.motor_rows / motor_group)
+        assert not self.mt or self.px, "motor_tile needs the minatar pixel sheet"
+        self.sens_ch = np.full(C, -1, np.int64)                            # --rf-wire: channel of each sensor cell (minatar)
+        if self.px:
+            self.sensors, self.motors = ps.copy(), pm.copy()
+            n_ch = n_obs // 100                                            # sensor k = (r * 10 + c) * n_ch + ch
+            assert n_ch * 100 == n_obs and n_ch <= RF_NCLS - 1
+            self.sens_ch[ps] = np.arange(n_obs) % n_ch
+        elif self.pools:
             # body map: sensor row 0, columns [s0, s0 + 17 bs) in 17 blocks; motor row H-1, [m0, m0 + 6 bm) in 6 blocks
             bs, bm = sensor_span // 17, motor_span // 6
             s0, m0 = cx - sensor_span // 2, cx - motor_span // 2
@@ -606,12 +847,18 @@ class Net:
             self.birth_role[:W] = SENSOR
         if self.rf:
             self.birth_role[:W][self.s_blk >= 0] = SENSOR
+        if self.mt:                                                        # motor rows: any HN born there is a motor
+            from .minatar_game import motor_group, motor_rows
+            self.mt_rows = motor_rows(H, self.mt)
+            for y in self.mt_rows:
+                self.birth_role[y * W:(y + 1) * W] = MOTOR
+            self.mt_grp = np.tile(motor_group(W), H)                       # group of every cell (used on motor cells only)
         # hidden block at the centre, rows 1..H-2 only (never on the sensor or motor row)
         side = int(np.ceil(np.sqrt(n_hidden0)))
         rows = max(1, min(side, H - 2))
         cols = int(np.ceil(n_hidden0 / rows))
         r0 = max(1, H // 2 - rows // 2)
-        hid = [(r0 + k // cols) * W + cx - cols // 2 + k % cols for k in range(n_hidden0)]
+        hid = [(r0 + k // cols) * W + cx - cols // 2 + k % cols for k in range(n_hidden0)] if not self.px else list(ph)
         self.role[self.sensors] = SENSOR
         self.role[self.motors] = MOTOR
         self.role[np.array(hid, np.int64)] = HIDDEN
@@ -668,6 +915,9 @@ class Net:
                 z, nf = self.gauss(t + 2 * 10 ** 7, cols, self.io_rep_CONTROL)
                 self.x[cols] += self.pop_noise * z
                 self.noise_acc += nf
+        elif self.px:                                                      # MinAtar: sensor = 2 * bit - 1 (clamped, given)
+            self.x[self.sensors] = obs_n
+            fl += self.sensors.size
         elif self.rf:                                                      # row-0 sensors: Gaussian receptive fields
             cols = np.flatnonzero((self.role[: self.W] == SENSOR) & (self.s_blk >= 0))
             d = obs_n[self.s_blk[cols]] - self.rf_c[cols]
@@ -676,6 +926,7 @@ class Net:
         else:
             self.x[self.sensors] = np.tanh(obs_n)
             fl += 2 * self.sensors.size
+        self.enc_acc += fl                                                 # everything before the hop = sensor encoding
         w = self.in_w if self.in_w_fwd is None else self.in_w_fwd           # gate: stored in_w never written
         fl += forward(self.x, self.xn, self.role, self.bias, self.in_src, w, self.in_cnt,
                       self.norm, self.motor_mean, self.binary)
@@ -748,6 +999,12 @@ class Net:
 
     def motor_out(self):
         """Torques and their flops. pools: torque j = mean output of live motor-row HNs in block j (0 if none)."""
+        if self.mt:                                                        # minatar motor tile: u_g = mean x of live group-g motors
+            ids = np.flatnonzero(self.role == MOTOR)
+            g = self.mt_grp[ids]
+            s = np.bincount(g, weights=self.x[ids], minlength=6)
+            n = np.bincount(g, minlength=6)
+            return np.where(n > 0, s / np.maximum(n, 1), 0.0), ids.size + 6 * 2
         if self.motor_units:                                               # torque_j = clip(sum of unit outputs / MU_SCALE)
             base = (self.H - 1) * self.W
             cols = np.flatnonzero((self.role[base:] == MOTOR) & (self.m_blk >= 0))
@@ -852,3 +1109,168 @@ def birth1e_trigger(cells, t, H, W, R, role, und, first, out):
             und[c] = True
         fl += 3
     return n, fl
+
+
+CONTACT_REF = 100                                                          # --contact-dec: refractory (steps) per HN, fixed
+CONTACT_NEVER = -(10 ** 9)                                                 # --contact-dec: no triggered call in this HN's life
+
+
+@njit
+def contact_trigger(cells, t, H, W, R, role, quiet, first, t2, b1, ctrig, refr, out):
+    """--contact-dec: for each newborn cell of step t, every live non-quiet hidden/motor HN j within radius R
+    (Chebyshev window, j != cell) is scheduled for one ordinary decision at t + 1 (ctrig[j] = t + 1, out), unless
+    j already decides at t + 1 (first[j] == t + 1, which covers this step's newborns, or birth2's second decision
+    first[j] + t2 == t + 1) or j had a triggered call less than refr steps before t + 1. Sensors are never
+    triggered. Touches only windows around the newborns. Returns (n scheduled into out, ops)."""
+    n = 0
+    fl = 0
+    for e in range(cells.shape[0]):
+        c = cells[e]
+        if role[c] < 0:
+            continue
+        y0, x0 = c // W, c % W
+        for ey in range(-R, R + 1):
+            for ex in range(-R, R + 1):
+                yy, x2 = y0 + ey, x0 + ex
+                fl += 4
+                if (ey == 0 and ex == 0) or yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                j = yy * W + x2
+                if (role[j] != MOTOR and role[j] != HIDDEN) or quiet[j]:
+                    continue
+                fl += 4
+                if first[j] == t + 1 or (b1 == 0 and first[j] + t2 == t + 1):
+                    continue
+                if ctrig[j] != CONTACT_NEVER and t + 1 - ctrig[j] < refr:
+                    continue
+                ctrig[j] = t + 1
+                out[n] = j
+                n += 1
+                fl += 2
+    return n, fl
+
+
+# ---------------------------------------------------------------------------------------- rf-wire / lat-sig
+@njit
+def rf_wire_apply(dec, born0, op, slot, t, A1, a1, A2, a2, radii, role, born, m, sens_ch, in_src, in_w, in_cnt,
+                  out_dst, out_cnt, H, W, FI, FI_m, FO, wm, rf_t, done, stat):
+    """--rf-wire: for each decider n with op RF_WIRE (in id order, after apply_ops): if it is a live hidden/motor HN
+    that has not rf-wired in this life (rf_t[i] < born[i]) and is the same HN that decided (born[i] == born0[n],
+    born0 = born before apply_ops: a cell freed and refilled this step is skipped), query the genome's head once
+    per candidate source j within the Euclidean disc of radius r = radii[slot[n]] (<= RF_RMAX): j live (sensor or HN),
+    j != i, out_cnt[j] < FO, not already an input of i. Head input: (dy, dx) / RF_RMAX, class one-hot (sensor channel
+    or 6 = HN), m[i] (4); h = tanh(x A1 + a1), o = h A2 + a2. Weight = wm * tanh(o0) (no default weight); keep iff
+    o1 > RF_GATE_TH. Kept sources are added in descending gate order until i's fan-in cap. One rf-wire per HN life:
+    rf_t[i] = t even if nothing was kept. stat[0] += rf-wires done, stat[1] += candidates queried, stat[2] += axons made.
+    Returns the op count (scan, every head MAC x2, selection, writes)."""
+    fl = 0
+    nmax = (2 * RF_RMAX + 1) ** 2
+    cand = np.empty(nmax, np.int64)
+    wgt = np.empty(nmax)
+    gate = np.empty(nmax)
+    xin = np.empty(RF_IN)
+    h = np.empty(RF_H)
+    for n in range(dec.shape[0]):
+        if op[n] != RF_WIRE:
+            continue
+        i = dec[n]
+        fl += 4
+        if (role[i] != MOTOR and role[i] != HIDDEN) or born[i] != born0[n] or rf_t[i] >= born[i]:
+            continue
+        rf_t[i] = t
+        stat[0] += 1
+        r = radii[slot[n]]
+        cap_i = FI_m if role[i] == MOTOR else FI
+        y0, x0 = i // W, i % W
+        nk = 0
+        for ey in range(-r, r + 1):
+            for ex in range(-r, r + 1):
+                fl += 4
+                if ey * ey + ex * ex > r * r or (ey == 0 and ex == 0):
+                    continue
+                yy, x2 = y0 + ey, x0 + ex
+                if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                j = yy * W + x2
+                if role[j] < 0 or out_cnt[j] >= FO:
+                    continue
+                fl += in_cnt[i]
+                if _find_in(in_src, in_cnt, i, j) >= 0:
+                    continue
+                for k in range(RF_IN):
+                    xin[k] = 0.0
+                xin[0] = ey / RF_RMAX
+                xin[1] = ex / RF_RMAX
+                c = sens_ch[j] if role[j] == SENSOR else RF_NCLS - 1
+                xin[2 + c] = 1.0
+                for k in range(4):
+                    xin[2 + RF_NCLS + k] = m[i, k]
+                for q in range(RF_H):
+                    s = a1[q]
+                    for k in range(RF_IN):
+                        s += xin[k] * A1[k, q]
+                    h[q] = np.tanh(s)
+                o0, o1 = a2[0], a2[1]
+                for q in range(RF_H):
+                    o0 += h[q] * A2[q, 0]
+                    o1 += h[q] * A2[q, 1]
+                fl += RF_CAND_FL
+                stat[1] += 1
+                if o1 > RF_GATE_TH:
+                    cand[nk] = j
+                    wgt[nk] = wm * np.tanh(o0)
+                    gate[nk] = o1
+                    nk += 1
+        while nk > 0 and in_cnt[i] < cap_i:                                # highest gate first (ties: scan order)
+            b = 0
+            for q in range(1, nk):
+                if gate[q] > gate[b]:
+                    b = q
+            fl += nk
+            j = cand[b]
+            in_src[i, in_cnt[i]] = j
+            in_w[i, in_cnt[i]] = wgt[b]
+            in_cnt[i] += 1
+            out_dst[j, out_cnt[j]] = i
+            out_cnt[j] += 1
+            stat[2] += 1
+            fl += 6
+            for q in range(b, nk - 1):
+                cand[q] = cand[q + 1]
+                wgt[q] = wgt[q + 1]
+                gate[q] = gate[q + 1]
+            fl += nk - 1 - b
+            nk -= 1
+        done[RF_WIRE] += 1
+        fl += 8
+    return fl
+
+
+@njit
+def lat_obs(dec, obs, off, n_lo, t, role, last_op, last_t, H, W, R):
+    """--lat-sig: obs[n, off + o] = fraction of the in-grid neighbour cells within R (Chebyshev, excluding self) holding a
+    live HN whose last decision (op logit o) was at a step in [t - LAT_T, t). Built only for deciders. Returns ops."""
+    fl = 0
+    for n in range(dec.shape[0]):
+        i = dec[n]
+        y, xx = i // W, i % W
+        for o in range(n_lo):
+            obs[n, off + o] = 0.0
+        ncell = 0
+        for dy in range(-R, R + 1):
+            for dx in range(-R, R + 1):
+                if dy == 0 and dx == 0:
+                    continue
+                yy, x2 = y + dy, xx + dx
+                fl += 4
+                if yy < 0 or yy >= H or x2 < 0 or x2 >= W:
+                    continue
+                ncell += 1
+                j = yy * W + x2
+                if role[j] >= 0 and last_t[j] >= 0 and t - last_t[j] <= LAT_T and last_t[j] < t:
+                    obs[n, off + last_op[j]] += 1.0
+                    fl += 2
+        for o in range(n_lo):
+            obs[n, off + o] /= max(ncell, 1)
+        fl += n_lo + 2
+    return fl

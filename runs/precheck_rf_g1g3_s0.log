@@ -1,0 +1,5 @@
+ARM base P 805 obs 34 seed 0: wired_s p50 16 p90 151 max 586 | ent>=0.7 1/64 ent p50 0.00 max 0.91 | score mean 0.15 p50 -0.00 max 3.00 | axons p50 18 N p50 622 n_rf p50 0 | learn/fwd 1.880 | steps 67652
+ARM G1 P 883 obs 34 seed 0: wired_s p50 35 p90 199 max 592 | ent>=0.7 1/64 ent p50 0.00 max 0.87 | score mean 0.51 p50 -0.00 max 3.00 | axons p50 47 N p50 622 n_rf p50 2 | learn/fwd 1.523 | steps 67678
+RESULT G1: FAIL (wired_s p50 35 >= 200, ent>=0.7 1 >= 16)
+ARM G1G3 P 1092 obs 53 seed 0: wired_s p50 42 p90 292 max 542 | ent>=0.7 1/64 ent p50 0.00 max 0.86 | score mean 0.38 p50 -0.00 max 3.09 | axons p50 68 N p50 630 n_rf p50 4 | learn/fwd 1.657 | steps 67774
+RESULT G1G3: FAIL (wired_s p50 42 >= 200, ent>=0.7 1 >= 16)

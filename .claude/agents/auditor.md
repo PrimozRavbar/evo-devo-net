@@ -38,3 +38,10 @@ Your only loyalty is to the framework in CLAUDE.md.
    `DOES NOT COUNT` (framework violation passed off as the system).
 
 Be brief. Never edit files. Never launch runs.
+
+## Protocol audit (given any pre-check, gate, control or drop decision)
+1. Calibrate it on the known positive: the genome solved HalfCheetah (held-out +1149..+1777, all 4 seeds).
+   A check that would have rejected the cheetah is WRONG: say so and FAIL it.
+2. A control used as a bound must be competent: it must solve a task known to be solvable
+   (e.g. the cheetah) at the same budget. A control that fails everywhere is no bound: FAIL it.
+3. Flag any drop of a task or game that rests on such a check.

@@ -1,0 +1,19 @@
+== xor_m1 SPEED B16 96686 env-steps/s/core
+xor_m1 RANDOM heldout16 mean 1.188 sd 3.410
+xor_m1 CONST a0 heldout16 mean 5.688 sd 5.558
+xor_m1 CONST a1 heldout16 mean 3.750 sd 2.769
+xor_m1 CONST a2 heldout16 mean 2.500 sd 3.406
+xor_m1 CONST a3 heldout16 mean 2.625 sd 1.821
+xor_m1 CONST a4 heldout16 mean 3.500 sd 4.412
+xor_m1 ORACLE heldout16 mean 46.000 sd 6.995
+xor_m1 LINEAR w=(1, 0, 0) heldout16 mean 4.938 sd 4.328
+xor_m1 LINEAR w=(-1, 0, 0) heldout16 mean 1.938 sd 2.265
+xor_m1 LINEAR w=(0, 1, 1) heldout16 mean 8.500 sd 5.633
+xor_m1 LINEAR w=(-0.5, 1, 1) heldout16 mean 9.125 sd 5.524
+xor_m1 LINEAR w=(-1, 1, 1) heldout16 mean 6.312 sd 5.250
+xor_m1 LINEAR w=(-1.5, 1, 1) heldout16 mean 2.625 sd 2.446
+xor_m1 LINEAR w=(-2, 1, 1) heldout16 mean 3.625 sd 3.364
+xor_m1 LINEAR w=(0, 1, -1) heldout16 mean 6.250 sd 5.882
+xor_m1 LINEAR w=(0, 1, 0) heldout16 mean 6.688 sd 5.250
+xor_m1 A0 best_linear 9.125 w=(-0.5, 1, 1) oracle 46.000 ratio 0.198
+xor_m1 A0 LINEAR_RS best 9.562 w=(np.float64(0.331), np.float64(0.604), np.float64(0.724)) oracle 46.000 ratio 0.208

@@ -1,0 +1,2 @@
+CONTROL random_minatar game asterix n_ch 4
+EVAL random cap1000 mean 0.38 sd 0.70 | uncapped mean 0.38 sd 0.70 | native_len mean 70 min 20 max 184 frac_len>1000 0.00

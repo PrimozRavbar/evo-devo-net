@@ -22,3 +22,6 @@ You research ideas for evo-devo-net. Read CLAUDE.md and docs/brief.md first; avo
 - The goals: learning cost far below backprop; final N much larger than the policy.
 - Propose a ranked batch of 3 games, each with a cheap falsifying pre-check and numeric threshold.
 - Be brief (<= 15 lines). Rank ideas by expected impact per CPU-hour.
+
+Before proposing any pre-check or control, state how it would have scored the cheetah (a known
+success). If it would have rejected the cheetah, do not propose it.

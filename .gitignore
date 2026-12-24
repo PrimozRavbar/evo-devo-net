@@ -5,3 +5,5 @@ runs/
 *.egg-info/
 MUJOCO_LOG.TXT
 checkpoints/*.npz.pkl
+checkpoints/*.pkl
+data/

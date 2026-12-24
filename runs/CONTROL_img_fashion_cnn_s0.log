@@ -1,0 +1,22 @@
+CONTROL img_backprop dataset fashion arm cnn seed 0 params 421642
+epoch 0 loss 0.3046 val 0.8666 best 0.8666 t 26s
+epoch 1 loss 0.2868 val 0.8834 best 0.8834 t 56s
+epoch 2 loss 0.3160 val 0.8992 best 0.8992 t 90s
+epoch 3 loss 0.3060 val 0.9090 best 0.9090 t 119s
+epoch 4 loss 0.2306 val 0.9142 best 0.9142 t 147s
+epoch 5 loss 0.1184 val 0.9140 best 0.9142 t 181s
+epoch 6 loss 0.1887 val 0.9110 best 0.9142 t 211s
+epoch 7 loss 0.2788 val 0.9204 best 0.9204 t 243s
+epoch 8 loss 0.0761 val 0.9178 best 0.9204 t 273s
+epoch 9 loss 0.1302 val 0.9226 best 0.9226 t 305s
+epoch 10 loss 0.1702 val 0.9252 best 0.9252 t 334s
+epoch 11 loss 0.1130 val 0.9270 best 0.9270 t 362s
+epoch 12 loss 0.0854 val 0.9268 best 0.9270 t 390s
+epoch 13 loss 0.0566 val 0.9252 best 0.9270 t 420s
+epoch 14 loss 0.0922 val 0.9252 best 0.9270 t 448s
+epoch 15 loss 0.0768 val 0.9204 best 0.9270 t 481s
+epoch 16 loss 0.0840 val 0.9276 best 0.9276 t 515s
+epoch 17 loss 0.0806 val 0.9170 best 0.9276 t 549s
+epoch 18 loss 0.0425 val 0.9262 best 0.9276 t 578s
+epoch 19 loss 0.0326 val 0.9212 best 0.9276 t 610s
+EVAL test_acc 0.9204 best_val 0.9276 epochs 20 wall 613s

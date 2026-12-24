@@ -1,0 +1,17 @@
+CONTROL es_linear game freeway feat cols n_ch 7 seed 1 params 132 pairs 32 sigma 0.1 lr 0.03 eps 8
+gen 0 centre 0.00 cand_mean 0.90 cand_max 12.25 steps 520000 t 33s
+gen 1 centre 10.25 cand_mean 2.60 cand_max 14.00 steps 1040000 t 63s
+gen 2 centre 13.00 cand_mean 5.62 cand_max 13.38 steps 1560000 t 93s
+gen 3 centre 10.50 cand_mean 6.19 cand_max 13.50 steps 2080000 t 122s
+gen 4 centre 12.00 cand_mean 8.93 cand_max 13.12 steps 2600000 t 154s
+gen 5 centre 9.88 cand_mean 9.07 cand_max 13.12 steps 3120000 t 183s
+gen 6 centre 8.25 cand_mean 8.10 cand_max 11.00 steps 3640000 t 213s
+gen 7 centre 10.12 cand_mean 10.01 cand_max 13.50 steps 4160000 t 242s
+gen 8 centre 9.25 cand_mean 9.19 cand_max 11.75 steps 4680000 t 276s
+gen 9 centre 9.75 cand_mean 9.76 cand_max 11.25 steps 5200000 t 309s
+gen 10 centre 14.12 cand_mean 14.12 cand_max 14.12 steps 5720000 t 343s
+gen 11 centre 10.12 cand_mean 10.13 cand_max 10.62 steps 6240000 t 373s
+EVAL heldout16 mean 10.75 sd 4.93 min 2.0 max 19.0
+EVAL heldout16_softmax3 mean 7.25 sd 2.33 min 4.0 max 11.0
+EVAL heldout16_zerofeat mean 10.75 sd 4.93 min 2.0 max 19.0
+DONE steps 6240000 wall 376s
