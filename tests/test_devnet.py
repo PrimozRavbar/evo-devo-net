@@ -456,3 +456,48 @@ def test_gate_closed_means_no_full_calls_after_first():
     assert net.cnt["calls"] <= cfg.n_seed_in + cfg.n_seed_hid + births
     r1 = G.episode(th, spec, cfg, 3)
     assert r1 == G.episode(th, spec, cfg, 3) and r1["gate_evals"] > 0
+
+
+# ---- POPGym tasks: --task popauto / popcount ----
+def test_pop_streams_match_env_oracle():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    for task, d, L, na in (("popauto", 6, 104, 52), ("popcount", 4, 52, 51)):
+        U, Y, M, E, sc = P.episode_stream(task, 3, 7)
+        assert U.shape == (3 * L, d) and (U.sum(1) == 2).all()
+        assert all(M[E == e].sum() == na for e in range(3)) and abs(sc * na - 1) < 1e-12
+        U2, Y2, M2, _, _ = P.episode_stream(task, 3, 7)
+        assert np.array_equal(U, U2) and np.array_equal(Y, Y2)
+    U, Y, M, E, _ = P.episode_stream("popauto", 1, 3)       # play answers = watched suits reversed
+    seen = U[:52, 2:].argmax(1)
+    assert np.array_equal(Y[M], seen[::-1])
+
+
+def test_pop_no_writes_outside_policy_and_after_freeze_channels():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    for task in ("popauto", "popcount"):
+        cfg = G.Cfg(H=16, W=16, T_d=400, K=25, WIN=10, syn_head=1, gate=1, task=task)
+        spec = G.spec_for(cfg)
+        th = 3 * spec.init(2)
+        net = G.Net(cfg, 11)
+        prev = [snap(net)]
+
+        def hook(n, t, ncall):
+            cur = snap(n)
+            if ncall == 0:
+                assert same(prev[0], cur)
+            prev[0] = cur
+
+        net.develop(th, spec, P.dev_stream(task, cfg.T_d, 5), hook=hook)
+        A = np.flatnonzero(net.alive)
+        assert np.array_equal(net.ch[A], net.pos[A, 0] % P.input_dim(task))
+        net.frozen_flag = True
+        f, _ = net.frozen()
+        U = P.dev_stream(task, 50, 9)
+        X = f(U)
+        n2 = copy.deepcopy(net)                          # frozen states == live step()
+        n2.x[:] = 0.0
+        for t in range(50):
+            n2.step(U[t])
+        assert np.allclose(X[-1], n2.x[A])
+        r = G.episode_pop(th, spec, cfg, 3)
+        assert r == G.episode_pop(th, spec, cfg, 3) and 0 <= r["score"] <= 1

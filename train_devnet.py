@@ -26,6 +26,8 @@ def _work(job):
     th, s, test = job
     if _C["cfg"].task == "mg":
         return G.episode_mg(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task.startswith("pop"):
+        return G.episode_pop(th, _C["spec"], _C["cfg"], s, test=test)
     return G.episode(th, _C["spec"], _C["cfg"], s, test=test, mc=test)
 
 
@@ -128,6 +130,18 @@ def main():
                 f"ridge/fwd cum {cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
+        if cfg.task.startswith("pop"):
+            log(f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median "
+                f"{np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
+                f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
+                f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
+                f"{top[0]['fail']} syn_ops {top[0]['syn_ops']} | pop N mean "
+                f"{np.mean([r['N'] for r in res]):.0f} max {max(r['N'] for r in res)} | "
+                f"learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum {cum['learn'] / cum['fwd_dev']:.3f} "
+                f"learn/fwd ep {learn_ep / fwd_ep:.3f} readout/fwd cum "
+                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
+                f"{time.time() - t1:.0f}s")
+            continue
         log(f"it {it} top_parent nrmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
             f"{-np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
             f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
@@ -152,6 +166,25 @@ def main():
             f"syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod {ps / r['fwd_dev']:.3f}; fwd_dev "
             f"{r['fwd_dev']:.3g} calls {r['calls']} n_syn {r['n_syn']} syn_ops {r['syn_ops']} d_ops "
             f"{r['d_ops']}) ridge_flops {r['readout']:.3g} fwd_step {r['fwd_step']}{gstr([r])} "
+            f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task.startswith("pop"):
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        log(f"TEST top parent (dev seed {G.POP_DEV_TEST_SEED}, fixed test episodes): acc_test "
+            f"{r['acc_test']:.4f} reward_test {r['reward_test']:+.4f} acc_val {r['acc_val']:.4f} "
+            f"majority_test {r['majority_test']:.4f} alpha {r['alpha']:.0e} | step0 (seed net, "
+            f"readout only) acc_test {r['step0_acc_test']:.4f} reward_test "
+            f"{r['step0_reward_test']:+.4f} N0 {r['step0_N']} | N {r['N']} E {r['E']} P {spec.P} "
+            f"N/P {r['N'] / spec.P:.2f} | learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} (obs_hn "
+            f"{(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} pol_hn {ph / r['fwd_dev']:.3f} "
+            f"syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod {ps / r['fwd_dev']:.3f}; fwd_dev "
+            f"{r['fwd_dev']:.3g} calls {r['calls']} n_syn {r['n_syn']} syn_ops {r['syn_ops']}) "
+            f"learn/fwd(dev+readout) {r['learn'] / r['fwd']:.3f} readout_flops {r['readout']:.3g} "
+            f"readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step {r['fwd_step']}{gstr([r])} "
             f"| total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)

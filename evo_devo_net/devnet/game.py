@@ -70,7 +70,7 @@ class Cfg:
     syn_hidden: int = 4
     w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
     delay: int = 0                    # >0: per-synapse delays in {1..delay}, edited by syn head
-    task: str = "narma"               # narma | mg
+    task: str = "narma"               # narma | mg | popauto | popcount
     mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
     mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
     obs_ema: int = 0                  # 1: O(1) running-EMA obs instead of the WIN window
@@ -81,6 +81,14 @@ class Cfg:
 
     def dict(self):
         return asdict(self)
+
+
+def input_dim_for(cfg):
+    """Input channels: 1 (narma, mg) or the one-hot obs size of the POPGym task."""
+    if cfg.task.startswith("pop"):
+        from evo_devo_net.tasks2.popgym_tasks import input_dim
+        return input_dim(cfg.task)
+    return 1
 
 
 def obs_dim_for(cfg):
@@ -113,7 +121,9 @@ class Net:
         self.birth = np.zeros(n, np.int64)
         self.next_call = np.full(n, 1 << 60, np.int64)
         self.hist = np.zeros((n + 1, c.WIN))
-        self.uhist = np.zeros(c.WIN)
+        self.din = input_dim_for(c)
+        self.uhist = np.zeros(c.WIN) if self.din == 1 else np.zeros((c.WIN, self.din))
+        self.ch = np.zeros(n, np.int64)                     # input channel (I/O layout: row % din)
         self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0,
                         ops=np.zeros(N_OPS + int(c.gate > 0), np.int64),
                         fail=0, obs_syn=0.0, pol_syn=0.0, n_syn=0,
@@ -128,6 +138,7 @@ class Net:
             self.called = np.zeros(n, bool)                 # first scheduled call is ungated
             self.cnt.update(gate_evals=0, gate_fires=0, gate_fl=0.0, hn_steps=0)
         if c.obs_ema:
+            assert self.din == 1, "--obs-ema needs a scalar input"
             self.beta = 2.0 / (c.WIN + 1)
             self.em = np.zeros(n + 1)                       # EMA x
             self.eq = np.zeros(n + 1)                       # EMA x^2
@@ -172,6 +183,7 @@ class Net:
         self.a[i] = 0.1 + 0.9 * r[0]
         self.b[i] = 0.0
         self.wu[i] = (2 * r[1] - 1) * c.IN0 if xx < c.in_cols else 0.0
+        self.ch[i] = y % self.din
         if c.w_budget > 0:                                  # newborn w_u counts against the cap
             self.wu[i] = np.sign(self.wu[i]) * min(abs(self.wu[i]), c.w_budget)
         self.src[i] = self.cap
@@ -222,7 +234,8 @@ class Net:
         if self.cfg.obs_ema:
             self._step_ema(A, s, u)
             return
-        self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + self.wu[A] * u)
+        ui = u if self.din == 1 else u[self.ch[A]]
+        self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + self.wu[A] * ui)
         if D > 0:
             self.xbuf[self.t % D, A] = self.x[A]
             self.cnt["fwd"] += len(A)                       # buffer writes
@@ -231,7 +244,7 @@ class Net:
         self.uhist[k] = u
         E = int((self.src[A] < self.cap).sum())
         self.cnt["fwd"] += 2 * E + 8 * len(A)
-        self.cnt["obs"] += len(A) + 1                       # history writes
+        self.cnt["obs"] += len(A) + self.din                # history writes
         self.t += 1
 
     def _step_ema(self, A, s, u):
@@ -394,13 +407,14 @@ class Net:
                     S.append((np.full(nf, r), sl, sr, f))
                     sfl += nf * (2 * (W - 1) + 3 + int(bud))   # lag-1 corr, fo/FI, budget
             if self.wu[i] != 0.0:
-                uc = (uh - uh.mean()) / (uh.std() + 1e-8)
+                uhi = uh if self.din == 1 else uh[:, self.ch[i]]
+                uc = (uhi - uhi.mean()) / (uhi.std() + 1e-8)
                 o[r, 6] = (uc * hc[r]).mean()
                 o[r, 7] = 1.0
                 fl += 8 * W + 2
                 if syn:
-                    f = np.array([[self.wu[i], o[r, 6], (uc[:-1] * hc[r, 1:]).mean(), uh.mean(),
-                                   uh.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
+                    f = np.array([[self.wu[i], o[r, 6], (uc[:-1] * hc[r, 1:]).mean(), uhi.mean(),
+                                   uhi.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
                                                           if bud else [])
                                   + ([0.0] if c.delay > 0 else [])])
                     S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
@@ -453,9 +467,15 @@ class Net:
             fl = len(ids) * (8 * Wg + 2 * (Wg - 1) + 2)
             if ni:
                 uh = self.uhist[order[-Wg:]]
-                uc = (uh - uh.mean()) / (uh.std() + 1e-8)
-                f[inp, 3] = (hc[inp] * uc).mean(1)
-                fl += 6 * Wg + 1 + ni * (2 * Wg)
+                if self.din == 1:
+                    uc = (uh - uh.mean()) / (uh.std() + 1e-8)
+                    f[inp, 3] = (hc[inp] * uc).mean(1)
+                    fl += 6 * Wg + 1 + ni * (2 * Wg)
+                else:                                       # own channel of each input HN
+                    uh = uh[:, self.ch[ids[inp]]]           # (Wg, ni)
+                    uc = (uh - uh.mean(0)) / (uh.std(0) + 1e-8)
+                    f[inp, 3] = (hc[inp] * uc.T).mean(1)
+                    fl += ni * (6 * Wg + 1 + 2 * Wg)
         if c.w_budget > 0:
             f[:, 4] = [1 - self.wsum(i) / c.w_budget for i in ids]
             fl += len(ids) * (c.FI + 4)
@@ -679,10 +699,13 @@ class Net:
         M = sp.csr_matrix((self.w[A][rr, cc], (rr, idx[S[rr, cc]])), shape=(len(A), len(A)))
         a, b, wu = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy()
         n = len(A)
+        chA = self.ch[A].copy()
 
         def states_fn(u):
             X = np.empty((len(u), n))
             x = np.zeros(n)
+            if np.ndim(u) == 2:                             # multi-channel: own channel per HN
+                u = np.asarray(u)[:, chA]
             for t in range(len(u)):
                 x = (1 - a) * x + a * np.tanh(M @ x + b + wu * u[t])
                 X[t] = x
@@ -828,4 +851,43 @@ def episode_mg(theta, spec, cfg, ep_seed, test=False):
     if test:
         out.update(vpt_inst_test=ev["vpt_inst_test"], vpt_inst_test_sd=ev["vpt_inst_test_sd"],
                    vpt_test=ev["vpt_test"], nrmse1_test=ev["nrmse1_test"])
+    return out
+
+
+# ---------------------------------------------------------------- task: POPGym (popauto / popcount)
+POP_DEV_TEST_SEED = 2025              # fixed development stream for the reported test
+
+
+def episode_pop(theta, spec, cfg, ep_seed, test=False):
+    """Develop on a POPGym obs stream (own dev seed, labels unused), freeze, ridge one-vs-all on
+    the net state at answer steps. Training: episodes from the episode's data seed, score = val
+    accuracy. test=True: fixed dev stream POP_DEV_TEST_SEED, fixed episodes P.POP_SEED, reports
+    test accuracy / mean episode reward and the step-0 (seed net, readout only) score."""
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    dseed, rseed = (POP_DEV_TEST_SEED, P.POP_SEED) if test else data_seeds(ep_seed)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        f0, _ = net.frozen()
+        r0 = P.evaluate_pop(f0, cfg.task, seed=rseed, test=True)
+        out.update(step0_acc_test=r0["acc_test"], step0_reward_test=r0["reward_test"],
+                   step0_N=net.N)
+    u_dev = P.dev_stream(cfg.task, cfg.T_d, dseed)
+    net.develop(theta, spec, u_dev)
+    net.frozen_flag = True                          # scoring: any write asserts
+    f, fwd_step = net.frozen()
+    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test)
+    fwd = net.cnt["fwd"] + fwd_step * ev["T"]
+    learn = net.cnt["obs"] + net.cnt["pol"]
+    out.update(score=ev["acc_val"], acc_val=ev["acc_val"], alpha=ev["alpha"], N=net.N,
+               E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], fwd_step=fwd_step,
+               obs=net.cnt["obs"], pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],
+               calls=net.cnt["calls"], ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"],
+               obs_syn=net.cnt["obs_syn"], pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
+               syn_ops=net.cnt["syn_ops"].tolist(),
+               leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()))
+    _gate_out(net, out)
+    if test:
+        out.update(acc_test=ev["acc_test"], reward_test=ev["reward_test"],
+                   majority_test=ev["majority_test"])
     return out
