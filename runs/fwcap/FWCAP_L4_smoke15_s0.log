@@ -1,0 +1,18 @@
+config {"L": 4, "n_eps": 30, "n_h": 256, "reps": 4, "k": 16, "K_g": 10, "C": 4.0, "DW": 0.5, "WMAX": 2.0, "BETA": 0.1, "iters": 15, "rs_init": 32, "pairs": 16, "ga_mu": 4, "sigma": 0.1, "eval_seeds": 2, "seed": 0, "workers": 1, "log": "runs/fwcap/FWCAP_L4_smoke15_s0.log", "P": 18, "game": "FW-CAP", "es": "elite_ga"}
+rs_init best min -0.5000 mean -0.4417 (genome 19) all-best -0.1833 median -0.5417 | 27s
+it 0 top_parent reward -0.4250 best -0.3833 median -0.4167 | top acc 0.287 first/last half -0.550/-0.300 fire 0.0905 writes 2327 fail 369 | learn/fwd ep 0.198 cum 0.210 | eps 130 | 25s
+it 1 top_parent reward -0.5667 best -0.4083 median -0.5000 | top acc 0.217 first/last half -0.617/-0.517 fire 0.0961 writes 2164 fail 500 | learn/fwd ep 0.200 cum 0.207 | eps 202 | 30s
+it 2 top_parent reward -0.4750 best -0.4417 median -0.4833 | top acc 0.263 first/last half -0.483/-0.467 fire 0.0809 writes 2026 fail 182 | learn/fwd ep 0.194 cum 0.203 | eps 274 | 24s
+it 3 top_parent reward -0.3750 best -0.3417 median -0.4125 | top acc 0.312 first/last half -0.350/-0.400 fire 0.0756 writes 2072 fail 84 | learn/fwd ep 0.196 cum 0.202 | eps 346 | 26s
+it 4 top_parent reward -0.5083 best -0.4583 median -0.5083 | top acc 0.246 first/last half -0.533/-0.483 fire 0.0955 writes 2438 fail 170 | learn/fwd ep 0.196 cum 0.201 | eps 418 | 28s
+it 5 top_parent reward -0.5417 best -0.4000 median -0.5083 | top acc 0.229 first/last half -0.483/-0.600 fire 0.0794 writes 2105 fail 147 | learn/fwd ep 0.197 cum 0.200 | eps 490 | 12s
+it 6 top_parent reward -0.5167 best -0.3083 median -0.4917 | top acc 0.242 first/last half -0.483/-0.550 fire 0.1105 writes 2622 fail 458 | learn/fwd ep 0.201 cum 0.200 | eps 562 | 13s
+it 7 top_parent reward -0.5667 best -0.4417 median -0.5167 | top acc 0.217 first/last half -0.583/-0.550 fire 0.0922 writes 2312 fail 220 | learn/fwd ep 0.197 cum 0.200 | eps 634 | 15s
+it 8 top_parent reward -0.4750 best -0.4500 median -0.5292 | top acc 0.263 first/last half -0.483/-0.467 fire 0.1098 writes 2719 fail 333 | learn/fwd ep 0.204 cum 0.200 | eps 706 | 13s
+it 9 top_parent reward -0.4167 best -0.4167 median -0.4667 | top acc 0.292 first/last half -0.367/-0.467 fire 0.1055 writes 2612 fail 340 | learn/fwd ep 0.200 cum 0.200 | eps 778 | 15s
+it 10 top_parent reward -0.4583 best -0.4000 median -0.5083 | top acc 0.271 first/last half -0.417/-0.500 fire 0.1114 writes 2865 fail 307 | learn/fwd ep 0.203 cum 0.201 | eps 850 | 15s
+it 11 top_parent reward -0.4167 best -0.3750 median -0.5083 | top acc 0.292 first/last half -0.450/-0.383 fire 0.1009 writes 2394 fail 458 | learn/fwd ep 0.201 cum 0.201 | eps 922 | 14s
+it 12 top_parent reward -0.5250 best -0.3833 median -0.5042 | top acc 0.237 first/last half -0.467/-0.583 fire 0.1152 writes 2668 fail 520 | learn/fwd ep 0.203 cum 0.201 | eps 994 | 13s
+it 13 top_parent reward -0.4417 best -0.3750 median -0.4417 | top acc 0.279 first/last half -0.467/-0.417 fire 0.1086 writes 2668 fail 348 | learn/fwd ep 0.203 cum 0.201 | eps 1066 | 12s
+it 14 top_parent reward -0.4667 best -0.4417 median -0.5000 | top acc 0.267 first/last half -0.500/-0.433 fire 0.1022 writes 2565 fail 335 | learn/fwd ep 0.201 cum 0.201 | eps 1138 | 12s
+TEST top parent (fixed net + stream seed 31337, 30 eps, L 4): reward_test -0.4333 acc_test 0.2833 first/last half -0.4667/-0.4000 | frozen (plasticity off) reward_test -0.5333 acc_test 0.2333 | N 284 E 1705 P 18 N/P 15.8 | learn/fwd 0.197 (gate 0.085 syn 0.030 trace 0.082) fire 0.0897 writes 2381 fail 139 cum learn/fwd incl ES 0.201 | total 294s

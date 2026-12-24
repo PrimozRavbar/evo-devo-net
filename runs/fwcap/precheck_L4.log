@@ -1,0 +1,6 @@
+precheck FW-CAP L 4 n_eps 30 cfg {'L': 4, 'n_eps': 30, 'n_h': 256, 'reps': 4, 'k': 16, 'K_g': 10, 'C': 4.0, 'DW': 0.5, 'WMAX': 2.0, 'BETA': 0.1} | frozen net reward seeds [-0.5833, -0.45, -0.5333, -0.65] mean -0.5542 test -0.5333 acc 0.2333
+hand hebb_dopa: reward seeds [-0.5333, -0.45, -0.4, -0.7] mean -0.5208 (frozen -0.5542) test -0.5000 acc 0.2500 first/last -0.533/-0.467 learn/fwd 0.204 fire 0.1095 writes 3076 fail 0
+hand antihebb_dopa: reward seeds [-0.6333, -0.5667, -0.55, -0.65] mean -0.6000 (frozen -0.5542) test -0.3833 acc 0.3083 first/last -0.500/-0.267 learn/fwd 0.198 fire 0.0927 writes 2604 fail 0
+hand decay_on_error: reward seeds [-0.5833, -0.45, -0.5333, -0.65] mean -0.5542 (frozen -0.5542) test -0.5333 acc 0.2333 first/last -0.500/-0.567 learn/fwd 0.189 fire 0.0671 writes 1884 fail 0
+random policies learn/fwd (first 8, seed 0): [0.196, 0.212, 0.204, 0.22, 0.212, 0.227, 0.248, 0.217]
+random 192 policies (2 seeds): mean -0.5384 median -0.5417 max -0.3833 min -0.6917 | frozen (same 2 seeds) -0.5167 | frac > frozen 0.354 frac >= frozen + 0.1 0.021 | best j 10

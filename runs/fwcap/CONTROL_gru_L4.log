@@ -1,0 +1,6 @@
+CONTROL GRU128 L 4 step 500 acc_test 1.0000 reward +1.0000 | 20s
+CONTROL GRU128 L 4 step 1000 acc_test 1.0000 reward +1.0000 | 41s
+CONTROL GRU128 L 4 step 1500 acc_test 1.0000 reward +1.0000 | 56s
+CONTROL GRU128 L 4 step 2000 acc_test 1.0000 reward +1.0000 | 74s
+CONTROL GRU128 L 4 step 2500 acc_test 1.0000 reward +1.0000 | 90s
+CONTROL GRU128 L 4 step 3000 acc_test 1.0000 reward +1.0000 | 104s

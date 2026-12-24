@@ -1,0 +1,3 @@
+CONTROL esn_pop task popcount N 900 epn 10.0 grid rho [0.7, 0.8, 0.9, 1.0, 1.1, 1.3] in [0.03, 0.1, 0.3, 1.0] leak [1.0, 0.5, 0.3, 'U'] bias [0.0, 0.1, 0.3, 1.0] (384 per seed), tuned on val acc, episodes fit/val/test 60/20/30 seed 4242
+ESNPOP popcount N=900 seed=0 acc_test 0.0588 reward_test -0.8824 (acc_val 0.0784 rho 1.1 in 0.3 leak U bias 0.1 alpha 1e-04) majority_test 0.0451 fwd/step 32400 readout_flops 2.99e+10 | 1429s
+ESNPOP popcount N=900 SUMMARY acc_test mean 0.0588 [0.0588]
