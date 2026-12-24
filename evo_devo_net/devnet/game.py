@@ -7,7 +7,14 @@ K steps (staggered by birth / random seed phase). Ops: NOOP, DIVIDE, WIRE (<= 8 
 random alive HNs within radius R, weight W_WIRE*amount), CUT (own in-slot), EDIT_W (own in-slot or
 own w_u), SET_BIAS, SET_LEAK, DIE. Child: free cell within R chosen at random, fixed random cell
 (leak ~U[.1,1], b 0, no axons; w_u ~U[-1,1]*IN0 iff in the input region); nothing copied.
-Only apply_op writes the net structure/parameters (tests check this). Obs are local stats over the
+--syn-head 1: EDIT_W / CUT and the slot logits leave the HN head; at every call a synapse module
+of the shared policy runs once per filled in-slot of the calling HN (and once for w_u if input-
+wired) on [HN hidden h_i, local synapse features] and chooses keep / edit (w += DW*dz) / cut.
+--w-budget C > 0: per-HN total in-weight budget sum_j |w_ij| + |w_u| <= C (fixed game rule). Edits
+that raise it are clipped to the remaining room (refused + counted as fail if none); decreases are
+free; WIRE's new weights and a newborn's w_u are clipped the same way; nothing is ever rescaled.
+The remaining fraction 1 - sum|w|/C is an extra HN obs and an extra synapse feature.
+Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
 from dataclasses import asdict, dataclass
@@ -41,13 +48,21 @@ class Cfg:
     n_seed_in: int = 8
     n_seed_hid: int = 8
     hidden: int = 16
+    syn_head: int = 0                 # 1: per-synapse decisions by the policy's synapse module
+    syn_hidden: int = 4
+    w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
 
     def dict(self):
         return asdict(self)
 
 
+def obs_dim_for(cfg):
+    return OBS_DIM + int(cfg.w_budget > 0)
+
+
 def spec_for(cfg):
-    return Spec(OBS_DIM, cfg.FI + 1, cfg.hidden)
+    return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
+                syn_hidden=cfg.syn_hidden, syn_feat=7 + int(cfg.w_budget > 0))
 
 
 class Net:
@@ -71,8 +86,10 @@ class Net:
         self.hist = np.zeros((n + 1, c.WIN))
         self.uhist = np.zeros(c.WIN)
         self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0, ops=np.zeros(N_OPS, np.int64),
-                        fail=0)
+                        fail=0, obs_syn=0.0, pol_syn=0.0, n_syn=0,
+                        syn_ops=np.zeros(3, np.int64))
         self.t = 0
+        self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
         y0 = c.H // 2 - c.n_seed_in // 2
         for k in range(c.n_seed_in):
@@ -101,6 +118,8 @@ class Net:
         self.a[i] = 0.1 + 0.9 * r[0]
         self.b[i] = 0.0
         self.wu[i] = (2 * r[1] - 1) * c.IN0 if xx < c.in_cols else 0.0
+        if c.w_budget > 0:                                  # newborn w_u counts against the cap
+            self.wu[i] = np.sign(self.wu[i]) * min(abs(self.wu[i]), c.w_budget)
         self.src[i] = self.cap
         self.w[i] = 0.0
         self.fo[i] = 0
@@ -114,6 +133,22 @@ class Net:
         y0, y1 = max(0, y - c.R), min(c.H, y + c.R + 1)
         x0, x1 = max(0, xx - c.R), min(c.W, xx + c.R + 1)
         return self.occ[y0:y1, x0:x1], y0, x0
+
+    def wsum(self, i):
+        return np.abs(self.w[i]).sum() + abs(self.wu[i])
+
+    def _budget(self, i, old, new):
+        """Budget rule for one weight of HN i going old -> new. Returns (value, ok)."""
+        C = self.cfg.w_budget
+        inc = abs(new) - abs(old)
+        if C <= 0 or inc <= 0:
+            return new, True
+        room = C - self.wsum(i)
+        if room <= 1e-12:
+            return old, False
+        if inc > room:
+            new = np.sign(new) * (abs(old) + room)
+        return new, True
 
     @property
     def N(self):
@@ -139,7 +174,9 @@ class Net:
         """Local obs over the last WIN steps (own trace, own in-slot sources' traces, u only if
         input-wired). Returns (obs (n, OBS_DIM), flops)."""
         c, W = self.cfg, self.cfg.WIN
-        o = np.zeros((len(ids), OBS_DIM))
+        o = np.zeros((len(ids), obs_dim_for(c)))
+        bud = c.w_budget > 0
+        nsf = 7 + int(bud)
         fl = 0
         h = self.hist[ids]                                  # (n, W) ring order irrelevant for
         k = self.t % W                                      # mean/var/corr; lags need order
@@ -153,20 +190,45 @@ class Net:
         L = min(10, W - 1)
         o[:, 3] = (hc[:, L:] * hc[:, :-L]).mean(1)
         fl += len(ids) * 14 * W
+        syn = bool(c.syn_head)
+        S = []                                              # (row, slot, src, feat) per synapse
+        sfl = 0
         for r, i in enumerate(ids):
             fill = self.src[i] < self.cap
             nf = int(fill.sum())
             if nf:
                 hs = self.hist[self.src[i, fill]][:, order]
-                hsc = (hs - hs.mean(1, keepdims=True)) / (hs.std(1, keepdims=True) + 1e-8)
-                cr = np.abs((hsc * hc[r]).mean(1))
+                hm, hsd = hs.mean(1, keepdims=True), hs.std(1, keepdims=True) + 1e-8
+                hsc = (hs - hm) / hsd
+                crs = (hsc * hc[r]).mean(1)
+                cr = np.abs(crs)
                 o[r, 4], o[r, 5] = cr.mean(), cr.max()
                 fl += nf * 10 * W
+                if syn:                                     # reuses hsc / crs / hm / hsd
+                    sl = np.flatnonzero(fill)
+                    sr = self.src[i, sl]
+                    f = np.empty((nf, nsf))
+                    f[:, 0] = self.w[i, sl]
+                    f[:, 1] = crs
+                    f[:, 2] = (hsc[:, :-1] * hc[r, 1:]).mean(1)      # src(t-1) vs x_i(t)
+                    f[:, 3], f[:, 4] = hm[:, 0], hsd[:, 0]
+                    f[:, 5] = np.minimum(self.fo[sr] / c.FI, 2.0)
+                    f[:, 6] = 0.0
+                    if bud:
+                        f[:, 7] = 1 - self.wsum(i) / c.w_budget
+                    S.append((np.full(nf, r), sl, sr, f))
+                    sfl += nf * (2 * W + 8)
             if self.wu[i] != 0.0:
                 uc = (uh - uh.mean()) / (uh.std() + 1e-8)
                 o[r, 6] = (uc * hc[r]).mean()
                 o[r, 7] = 1.0
                 fl += 10 * W
+                if syn:
+                    f = np.array([[self.wu[i], o[r, 6], (uc[:-1] * hc[r, 1:]).mean(), uh.mean(),
+                                   uh.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
+                                                          if bud else [])])
+                    S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
+                    sfl += 2 * W + 8
             box = self._box(i)[0]
             o[r, 11] = (box >= 0).sum() / (2 * c.R + 1) ** 2
             fl += box.size + 30
@@ -178,10 +240,16 @@ class Net:
         o[:, 14] = self.b[ids]
         o[:, 15] = self.wu[ids]
         fl += len(ids) * 10
+        if bud:
+            o[:, 16] = [1 - self.wsum(i) / c.w_budget for i in ids]
+            fl += len(ids) * (c.FI + 4)
+        if syn:
+            self._syn = (tuple(np.concatenate(z) for z in zip(*S)) if S else None, sfl)
         return o, fl
 
     def apply_op(self, i, op, slot, amt, cnt, t):
         """The only writer of structure / parameters (policy decision of HN i)."""
+        assert not self.frozen_flag, "write after freeze"
         c = self.cfg
         ok = True
         if op == DIVIDE:
@@ -203,7 +271,9 @@ class Net:
             else:
                 pick = cand[np.argsort(self._u(t, i, len(cand)))[:n]]
                 self.src[i, free[:n]] = pick
-                self.w[i, free[:n]] = c.W_WIRE * amt
+                for f in free[:n]:                          # budget clip in slot order
+                    self.w[i, f] = self._budget(i, 0.0, c.W_WIRE * amt)[0] \
+                        if c.w_budget > 0 else c.W_WIRE * amt
                 np.add.at(self.fo, pick, 1)
         elif op == CUT:
             if slot < c.FI and self.src[i, slot] < self.cap:
@@ -214,9 +284,14 @@ class Net:
                 ok = False
         elif op == EDIT_W:
             if slot < c.FI and self.src[i, slot] < self.cap:
-                self.w[i, slot] = np.clip(self.w[i, slot] + c.DW * amt, -c.WMAX, c.WMAX)
+                nw, ok = self._budget(i, self.w[i, slot],
+                                      np.clip(self.w[i, slot] + c.DW * amt, -c.WMAX, c.WMAX))
+                self.w[i, slot] = nw
             elif slot == c.FI and self.wu[i] != 0.0:
-                self.wu[i] = np.clip(self.wu[i] + c.DW * amt, -c.WMAX, c.WMAX)
+                nw, ok = self._budget(i, self.wu[i],
+                                      np.clip(self.wu[i] + c.DW * amt, -c.WMAX, c.WMAX))
+                if nw != 0.0:
+                    self.wu[i] = nw
             else:
                 ok = False
         elif op == SET_BIAS:
@@ -244,21 +319,74 @@ class Net:
         self.cnt["fail"] += int(not ok)
         return ok
 
+    def apply_syn(self, i, slots, srcs, dz, act):
+        """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
+        writer of weights; called only inside a policy call of HN i. act 0 keep, 1 edit, 2 cut."""
+        assert not self.frozen_flag, "write after freeze"
+        c = self.cfg
+        for sl, sr, d, a in zip(slots, srcs, dz, act):
+            self.cnt["syn_ops"][a] += 1
+            if a == 0:
+                continue
+            if sl == c.FI:
+                if a == 1 and self.wu[i] != 0.0:
+                    nw, ok = self._budget(i, self.wu[i],
+                                          np.clip(self.wu[i] + c.DW * d, -c.WMAX, c.WMAX))
+                    if nw != 0.0:                           # stays input-wired
+                        self.wu[i] = nw
+                    self.cnt["fail"] += int(not ok)
+                continue
+            if self.src[i, sl] != sr:                       # source died earlier this step
+                continue
+            if a == 1:
+                nw, ok = self._budget(i, self.w[i, sl],
+                                      np.clip(self.w[i, sl] + c.DW * d, -c.WMAX, c.WMAX))
+                self.w[i, sl] = nw
+                self.cnt["fail"] += int(not ok)
+            else:
+                self.fo[sr] -= 1
+                self.src[i, sl] = self.cap
+                self.w[i, sl] = 0.0
+
+    def policy_call(self, ids, theta, spec, t, op_mask=None):
+        """One policy call for each HN in ids (same step t): observe, decide, apply."""
+        obs, fl = self.observe(ids)
+        op, slot, amt, cnt, h = spec.act(theta, obs, self.seed, t, ids, op_mask, return_h=True)
+        self.cnt["obs"] += fl
+        self.cnt["pol"] += spec.flops * len(ids)
+        self.cnt["calls"] += len(ids)
+        bys = None
+        if spec.syn:
+            S, sfl = self._syn
+            self.cnt["obs"] += sfl
+            self.cnt["obs_syn"] += sfl
+            pf = spec.syn_hn_flops * len(ids)
+            if S is not None:
+                rows, slots, srcs, feat = S
+                hp = spec.syn_hproj(theta, h)
+                keys = ids[rows].astype(np.int64) * (self.cfg.FI + 1) + slots
+                dz, act = spec.syn_act(theta, hp[rows], feat, self.seed, t, keys,
+                                       slots < self.cfg.FI)
+                pf += spec.syn_flops * len(rows)
+                self.cnt["n_syn"] += len(rows)
+                bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
+            self.cnt["pol"] += pf
+            self.cnt["pol_syn"] += pf
+        for r, i in enumerate(ids):
+            if not self.alive[i]:
+                continue
+            if bys is not None and r in bys:
+                k = bys[r]
+                self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k])
+            self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t)
+
     def develop(self, theta, spec, u_dev, op_mask=None, hook=None):
         for t in range(len(u_dev)):
             self.step(u_dev[t])
             ids = np.flatnonzero(self.alive & (self.next_call == t))
             if len(ids):
-                obs, fl = self.observe(ids)
-                op, slot, amt, cnt = spec.act(theta, obs, self.seed, t, ids, op_mask)
-                self.cnt["obs"] += fl
-                self.cnt["pol"] += spec.flops * len(ids)
-                self.cnt["calls"] += len(ids)
                 self.next_call[ids] += self.cfg.K
-                for r, i in enumerate(ids):
-                    if self.alive[i]:
-                        self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]),
-                                      float(cnt[r]), t)
+                self.policy_call(ids, theta, spec, t, op_mask)
             if hook is not None:
                 hook(self, t, len(ids))
 
@@ -302,6 +430,7 @@ def episode(theta, spec, cfg, ep_seed, test=False, mc=False, op_mask=None):
         out["step0_test"] = R.evaluate_narma(f0, seed=rseed)["nrmse_test"]
     u_dev, _ = R.narma10(cfg.T_d, seed=dseed)
     net.develop(theta, spec, u_dev, op_mask)
+    net.frozen_flag = True                          # scoring: any write asserts
     f, fwd_step = net.frozen()
     ev = R.evaluate_narma(f, seed=rseed)
     T_ro = R.T_TOTAL
@@ -311,6 +440,8 @@ def episode(theta, spec, cfg, ep_seed, test=False, mc=False, op_mask=None):
                N=net.N, E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], obs=net.cnt["obs"],
                pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],
                calls=net.cnt["calls"], ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"],
+               obs_syn=net.cnt["obs_syn"], pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
+               syn_ops=net.cnt["syn_ops"].tolist(),
                leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()))
     if mc:
         m = R.evaluate_mc(f)

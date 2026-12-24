@@ -58,18 +58,19 @@ def main():
             fh.write(s + "\n")
             fh.flush()
 
-    log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.OBS_DIM,
-                                "game": "G1", "es": "elite_ga"}))
+    log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.obs_dim_for(cfg),
+                                "game": "G1syn" if cfg.syn_head else "G1", "es": "elite_ga"}))
     pool = Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
-    cum = dict(fwd=0.0, learn=0.0, readout=0.0, eps=0)
+    cum = dict(fwd=0.0, learn=0.0, readout=0.0, eps=0, fwd_dev=0.0)
 
     def account(res, es_fl):
         for r in res:
             cum["fwd"] += r["fwd"]
             cum["learn"] += r["learn"]
             cum["readout"] += r["readout"]
+            cum["fwd_dev"] += r["fwd_dev"]
         cum["learn"] += es_fl
         cum["eps"] += len(res)
 
@@ -100,13 +101,16 @@ def main():
         account(res, es.flops())
         fwd_ep = np.mean([r["fwd"] for r in res])
         learn_ep = np.mean([r["learn"] for r in res]) + es.flops() / len(res)
+        fdev_ep = np.mean([r["fwd_dev"] for r in res])
         log(f"it {it} top_parent nrmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
             f"{-np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
             f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
             f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
             f"{top[0]['fail']} | pop N mean {np.mean([r['N'] for r in res]):.0f} max "
             f"{max(r['N'] for r in res)} | learn/fwd ep {learn_ep / fwd_ep:.3f} cum "
-            f"{cum['learn'] / cum['fwd']:.3f} readout/fwd cum {cum['readout'] / cum['fwd']:.2f} "
+            f"{cum['learn'] / cum['fwd']:.3f} learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum "
+            f"{cum['learn'] / cum['fwd_dev']:.3f} readout/fwd cum {cum['readout'] / cum['fwd']:.2f} "
+            f"syn_ops {top[0]['syn_ops']} "
             f"| eps {cum['eps']} | {time.time() - t1:.0f}s")
     th = es.parents[0]
     r = run(pool, [(th, 0, True)])[0]
@@ -114,7 +118,12 @@ def main():
         f"{r['nrmse_test']:.4f} nrmse_val {r['nrmse_val']:.4f} step0_test {r['step0_test']:.4f} "
         f"MC {r['mc_test']:.2f} N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f} | "
         f"episode learn/fwd {r['learn'] / r['fwd']:.3f} (obs {r['obs']:.3g} pol {r['pol']:.3g} "
-        f"fwd {r['fwd']:.3g} fwd_dev {r['fwd_dev']:.3g}) readout/fwd {r['readout'] / r['fwd']:.2f}"
+        f"fwd {r['fwd']:.3g} fwd_dev {r['fwd_dev']:.3g}) learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} "
+        f"(obs_hn {r['obs'] - r['obs_syn']:.3g} pol_hn {r['pol'] - r['pol_syn']:.3g} syn_feat "
+        f"{r['obs_syn']:.3g} syn_mod {r['pol_syn']:.3g} n_syn {r['n_syn']} per-syn feat {r['obs_syn'] / max(r['n_syn'], 1):.0f} mod "
+        f"{(r['pol_syn'] - spec.syn_hn_flops * r['calls']) / max(r['n_syn'], 1):.0f} syn_ops "
+        f"{r['syn_ops']} calls {r['calls']}) "
+        f"readout/fwd {r['readout'] / r['fwd']:.2f}"
         f" | total {time.time() - t0:.0f}s")
     if a.log:
         np.save(a.log.replace(".log", "_theta.npy"), th)
