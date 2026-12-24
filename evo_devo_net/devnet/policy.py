@@ -13,13 +13,17 @@ AMT_NOISE = 0.3                       # fixed exploration noise of the amount he
 
 SYN_FEAT = 7                          # w, corr, lag-1 corr, src mean, src sd, src fo/FI, is_u
 SYN_KEY = 1 << 40                     # hash key offset for per-synapse uniforms
+DLY_KEY = 1 << 41                     # hash key offset for per-synapse delay-head uniforms
 # HN-head ops with the synapse head (EDIT_W / CUT are decided per synapse instead)
 SYN_HN_OPS = np.array([NOOP, DIVIDE, WIRE, SET_BIAS, SET_LEAK, DIE])
 
 
 class Spec:
-    def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT):
+    def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
+                 delay=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
+        self.delay = bool(delay)
+        assert syn or not delay, "--delay needs --syn-head"
         self.n_slots = 0 if syn else n_slots                 # syn head: no slot logits
         self.n_ops = len(SYN_HN_OPS) if syn else N_OPS
         self.n_out = self.n_ops + self.n_slots + 2           # op logits, slot logits, amount, count
@@ -31,10 +35,13 @@ class Spec:
         if self.syn:                     # synapse module: tanh(h@Vh + feat@Vf + c1) -> 3 outputs
             sh = syn_hidden              # (dw z, edit logit, cut logit); keep logit fixed at 0
             self.syn_feat = syn_feat
-            self.shapes += [(hidden, sh), (syn_feat, sh), (sh,), (sh, 3), (3,)]
+            no = 5 if self.delay else 3  # + (d-1 logit, d+1 logit); d keep logit fixed at 0
+            self.shapes += [(hidden, sh), (syn_feat, sh), (sh,), (sh, no), (no,)]
             self.syn_hn_flops = 2 * hidden * sh + sh          # h@Vh + c1, once per calling HN
             # per synapse: feat@Vf, add, tanh, out layer, 4 uniforms, gumbel/logistic, argmax, dw
             self.syn_flops = 2 * syn_feat * sh + sh + 2 * sh + 2 * sh * 3 + 3 + 12 * 4 + 12 + 10
+            if self.delay:               # 2 more outputs, 3 uniforms, gumbel, argmax, d update
+                self.syn_flops += 2 * sh * 2 + 2 + 12 * 3 + 12 + 4
         self.P = sum(int(np.prod(s)) for s in self.shapes)
 
     def init(self, seed):
@@ -92,4 +99,9 @@ class Spec:
         act = np.argmax(v, 1)
         nz = 0.5513 * np.log(u[:, 3] / (1 - u[:, 3]))       # logistic noise, unit sd
         dz = np.tanh(z[:, 0] + AMT_NOISE * nz)
+        if self.delay:               # delay head: d -1 / keep / +1, own CRN stream
+            ud = hash_uniform(ep_seed, t, DLY_KEY + np.asarray(keys), 3)
+            gd = -np.log(-np.log(ud))
+            vd = np.stack([z[:, 3] + gd[:, 0], gd[:, 1], z[:, 4] + gd[:, 2]], 1)
+            return dz, act, np.argmax(vd, 1) - 1
         return dz, act

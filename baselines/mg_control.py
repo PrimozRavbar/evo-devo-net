@@ -23,10 +23,15 @@ def sample(rng):
                 float(np.exp(rng.uniform(np.log(0.01), np.log(1.0)))))
 
 
+METRIC = ["run"]
+
+
 def run(cfg, N, dmax, seed, fanin, do_test):
     mk, fl = EF.make_esn_fb(N, cfg["rho"], cfg["leak"], cfg["in_scale"], cfg["bias"],
                             fanin=fanin, dmax=dmax, seed=seed)
-    r = F.evaluate_freerun(mk, do_test=do_test)
+    r = F.evaluate_freerun(mk, do_test=do_test, metric=METRIC[0])
+    if METRIC[0] == "inst":                       # tune and select on the instantaneous VPT
+        r["vpt_val"] = r["vpt_inst_val"]
     r["fwd_flops_step"] = fl
     return r
 
@@ -40,8 +45,11 @@ def main():
     ap.add_argument("--top", type=int, default=4)
     ap.add_argument("--seeds", type=int, default=5)
     ap.add_argument("--search-seed", type=int, default=0)
+    ap.add_argument("--metric", default="run", choices=["run", "inst"])
     a = ap.parse_args()
-    tag = f"CONTROL esn_fb N={a.N} dmax={a.dmax} fanin={a.fanin}"
+    METRIC[0] = a.metric
+    tag = f"CONTROL esn_fb N={a.N} dmax={a.dmax} fanin={a.fanin}" + \
+        (" metric=inst" if a.metric == "inst" else "")
     rng = np.random.default_rng(1000 + a.search_seed)
     res = []
     for i in range(a.n_search):
@@ -59,18 +67,19 @@ def main():
         if np.mean(vs) > best:
             best, bcfg = np.mean(vs), cfg
     print(f"{tag} chosen {json.dumps(bcfg)} vpt_val_mean3 {best:.1f}", flush=True)
-    tv = []
+    tv, ti = [], []
     for s in range(a.seeds):
         r = run(bcfg, a.N, a.dmax, s, a.fanin, True)
         tv.append(r["vpt_test"])
+        ti.append(r["vpt_inst_test"])
         print(f"{tag} seed {s} vpt_test {r['vpt_test']:.1f} sd_windows {r['vpt_test_sd']:.1f} "
               f"vpt_inst_test {r['vpt_inst_test']:.1f} vpt_val {r['vpt_val']:.1f} "
               f"alpha {r['alpha']:.0e} nrmse1_test {r['nrmse1_test']:.2e} "
               f"ridge_flops {r['ridge_flops']:.3e} fwd_flops_step {r['fwd_flops_step']} "
               f"t_train {r['t_train']:.2f}s t_ridge {r['t_ridge']:.2f}s t_val {r['t_val']:.2f}s "
               f"t_test {r['t_test']:.2f}s t_total {r['t_total']:.2f}s", flush=True)
-    print(f"{tag} RESULT vpt_test mean {np.mean(tv):.1f} sd {np.std(tv):.1f} over {a.seeds} "
-          f"seeds (each = mean of {F.N_TEST} test windows, HORIZON {F.HORIZON})", flush=True)
+    print(f"{tag} RESULT vpt_test mean {np.mean(tv):.1f} sd {np.std(tv):.1f} vpt_inst_test mean "
+          f"{np.mean(ti):.1f} sd {np.std(ti):.1f} over {a.seeds} seeds (each = mean of {F.N_TEST} test windows, HORIZON {F.HORIZON})", flush=True)
 
 
 if __name__ == "__main__":

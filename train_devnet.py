@@ -24,6 +24,8 @@ def _init(cfg):
 
 def _work(job):
     th, s, test = job
+    if _C["cfg"].task == "mg":
+        return G.episode_mg(th, _C["spec"], _C["cfg"], s, test=test)
     return G.episode(th, _C["spec"], _C["cfg"], s, test=test, mc=test)
 
 
@@ -60,7 +62,8 @@ def main():
             fh.flush()
 
     log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.obs_dim_for(cfg),
-                                "game": "G1syn" if cfg.syn_head else "G1", "es": "elite_ga"}))
+                                "game": ("AMG" if cfg.task == "mg" else "G1syn" if cfg.syn_head
+                                         else "G1"), "es": "elite_ga"}))
     pool = Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
@@ -103,6 +106,18 @@ def main():
         fwd_ep = np.mean([r["fwd"] for r in res])
         learn_ep = np.mean([r["learn"] for r in res]) + es.flops() / len(res)
         fdev_ep = np.mean([r["fwd_dev"] for r in res])
+        if cfg.task == "mg":
+            log(f"it {it} top_parent vpt_inst_val {sc[0]:.1f} best {sc.max():.1f} median "
+                f"{np.median(sc):.1f} | top N {np.mean([r['N'] for r in top]):.0f} E "
+                f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
+                f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
+                f"{top[0]['fail']} syn_ops {top[0]['syn_ops']} d_ops {top[0]['d_ops']} d_hist "
+                f"{top[0]['d_hist']} | pop N mean {np.mean([r['N'] for r in res]):.0f} max "
+                f"{max(r['N'] for r in res)} | learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum "
+                f"{cum['learn'] / cum['fwd_dev']:.3f} learn/fwd ep {learn_ep / fwd_ep:.3f} "
+                f"ridge/fwd cum {cum['readout'] / cum['fwd']:.2f} | eps {cum['eps']} | "
+                f"{time.time() - t1:.0f}s")
+            continue
         log(f"it {it} top_parent nrmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
             f"{-np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
             f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
@@ -115,6 +130,24 @@ def main():
             f"| eps {cum['eps']} | {time.time() - t1:.0f}s")
     th = es.parents[0]
     r = run(pool, [(th, 0, True)])[0]
+    if cfg.task == "mg":
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        log(f"TEST top parent (fixed dev segment, 20 test windows, horizon 4000): vpt_inst_test "
+            f"{r['vpt_inst_test']:.1f} sd_windows {r['vpt_inst_test_sd']:.1f} vpt_test(run) "
+            f"{r['vpt_test']:.1f} vpt_inst_val {r['vpt_inst_val']:.1f} alpha {r['alpha']:.0e} | "
+            f"step0 (seed net, readout only) vpt_inst_test {r['step0_vpt_inst_test']:.1f} N0 "
+            f"{r['step0_N']} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f} d_hist "
+            f"{r['d_hist']} | learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} (obs_hn "
+            f"{(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} pol_hn {ph / r['fwd_dev']:.3f} "
+            f"syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod {ps / r['fwd_dev']:.3f}; fwd_dev "
+            f"{r['fwd_dev']:.3g} calls {r['calls']} n_syn {r['n_syn']} syn_ops {r['syn_ops']} d_ops "
+            f"{r['d_ops']}) ridge_flops {r['readout']:.3g} fwd_step {r['fwd_step']} "
+            f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
     log(f"TEST top parent (dev seed {G.DEV_TEST_SEED}, NARMA seed fixed): nrmse_test "
         f"{r['nrmse_test']:.4f} nrmse_val {r['nrmse_val']:.4f} step0_test {r['step0_test']:.4f} "
         f"MC {r['mc_test']:.2f} N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f} | "

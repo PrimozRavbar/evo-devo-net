@@ -14,6 +14,14 @@ wired) on [HN hidden h_i, local synapse features] and chooses keep / edit (w += 
 that raise it are clipped to the remaining room (refused + counted as fail if none); decreases are
 free; WIRE's new weights and a newborn's w_u are clipped the same way; nothing is ever rescaled.
 The remaining fraction 1 - sum|w|/C is an extra HN obs and an extra synapse feature.
+--delay D > 0 (needs --syn-head): every synapse j->i has a delay d_ij in {1..D}; the forward
+reads x_j(t - d_ij) from a per-HN ring buffer of the last D states (O(N) memory; buffer writes
+counted in fwd). A new synapse starts at d = 1 (fixed). Only the synapse head changes d: an extra
+3-way output (d-1 / keep / d+1, clipped to [1, D], own CRN stream) per synapse at each call of
+the owner; the head observes its own d/D. w_u (input) has no delay.
+--task mg: development under teacher-forced Mackey-Glass input from a dev segment disjoint from
+the free-run train/val/test segments (tasks2/freerun.py); then the frozen net runs closed loop
+(input = its own prediction) and is scored by mean vpt_inst on val windows (episode_mg).
 Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
@@ -51,6 +59,10 @@ class Cfg:
     syn_head: int = 0                 # 1: per-synapse decisions by the policy's synapse module
     syn_hidden: int = 4
     w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
+    delay: int = 0                    # >0: per-synapse delays in {1..delay}, edited by syn head
+    task: str = "narma"               # narma | mg
+    mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
+    mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
 
     def dict(self):
         return asdict(self)
@@ -62,7 +74,8 @@ def obs_dim_for(cfg):
 
 def spec_for(cfg):
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
-                syn_hidden=cfg.syn_hidden, syn_feat=7 + int(cfg.w_budget > 0))
+                syn_hidden=cfg.syn_hidden,
+                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0), delay=cfg.delay > 0)
 
 
 class Net:
@@ -88,6 +101,11 @@ class Net:
         self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0, ops=np.zeros(N_OPS, np.int64),
                         fail=0, obs_syn=0.0, pol_syn=0.0, n_syn=0,
                         syn_ops=np.zeros(3, np.int64))
+        if c.delay > 0:
+            assert c.syn_head, "--delay needs --syn-head"
+            self.d = np.ones((n, c.FI), np.int64)
+            self.xbuf = np.zeros((c.delay, n + 1))          # xbuf[t % D] = x(t); col n = 0
+            self.cnt["d_ops"] = np.zeros(3, np.int64)
         self.t = 0
         self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
@@ -115,6 +133,9 @@ class Net:
         self.occ[y, xx] = i
         self.x[i] = 0.0
         self.hist[i] = 0.0
+        if c.delay > 0:
+            self.xbuf[:, i] = 0.0
+            self.d[i] = 1
         self.a[i] = 0.1 + 0.9 * r[0]
         self.b[i] = 0.0
         self.wu[i] = (2 * r[1] - 1) * c.IN0 if xx < c.in_cols else 0.0
@@ -160,8 +181,15 @@ class Net:
     # ---------------------------------------------------------------- dynamics
     def step(self, u):
         A = np.flatnonzero(self.alive)
-        s = (self.w[A] * self.x[self.src[A]]).sum(1)
+        D = self.cfg.delay
+        if D > 0:                                           # x_src(t - d) from the ring buffer
+            s = (self.w[A] * self.xbuf[(self.t - self.d[A]) % D, self.src[A]]).sum(1)
+        else:
+            s = (self.w[A] * self.x[self.src[A]]).sum(1)
         self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + self.wu[A] * u)
+        if D > 0:
+            self.xbuf[self.t % D, A] = self.x[A]
+            self.cnt["fwd"] += len(A)                       # buffer writes
         k = self.t % self.cfg.WIN
         self.hist[A, k] = self.x[A]
         self.uhist[k] = u
@@ -176,7 +204,7 @@ class Net:
         c, W = self.cfg, self.cfg.WIN
         o = np.zeros((len(ids), obs_dim_for(c)))
         bud = c.w_budget > 0
-        nsf = 7 + int(bud)
+        nsf = 7 + int(bud) + int(c.delay > 0)
         fl = 0
         h = self.hist[ids]                                  # (n, W) ring order irrelevant for
         k = self.t % W                                      # mean/var/corr; lags need order
@@ -218,6 +246,9 @@ class Net:
                     f[:, 6] = 0.0
                     if bud:
                         f[:, 7] = 1 - self.wsum(i) / c.w_budget
+                    if c.delay > 0:                         # own delay (synapse state)
+                        f[:, -1] = self.d[i, sl] / c.delay
+                        sfl += nf
                     S.append((np.full(nf, r), sl, sr, f))
                     sfl += nf * (2 * (W - 1) + 3 + int(bud))   # lag-1 corr, fo/FI, budget
             if self.wu[i] != 0.0:
@@ -228,7 +259,8 @@ class Net:
                 if syn:
                     f = np.array([[self.wu[i], o[r, 6], (uc[:-1] * hc[r, 1:]).mean(), uh.mean(),
                                    uh.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
-                                                          if bud else [])])
+                                                          if bud else [])
+                                  + ([0.0] if c.delay > 0 else [])])
                     S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
                     sfl += 2 * (W - 1) + 1 + int(bud)
             box = self._box(i)[0]
@@ -273,6 +305,8 @@ class Net:
             else:
                 pick = cand[np.argsort(self._u(t, i, len(cand)))[:n]]
                 self.src[i, free[:n]] = pick
+                if c.delay > 0:
+                    self.d[i, free[:n]] = 1                 # new synapse: d = 1 (fixed)
                 for f in free[:n]:                          # budget clip in slot order
                     self.w[i, f] = self._budget(i, 0.0, c.W_WIRE * amt)[0] \
                         if c.w_budget > 0 else c.W_WIRE * amt
@@ -309,6 +343,10 @@ class Net:
                 hit = self.src == i
                 self.src[hit] = self.cap
                 self.w[hit] = 0.0
+                if c.delay > 0:
+                    self.d[hit] = 1
+                    self.d[i] = 1
+                    self.xbuf[:, i] = 0.0
                 self.alive[i] = False
                 self.occ[tuple(self.pos[i])] = -1
                 self.pos[i] = -1
@@ -321,16 +359,17 @@ class Net:
         self.cnt["fail"] += int(not ok)
         return ok
 
-    def apply_syn(self, i, slots, srcs, dz, act):
+    def apply_syn(self, i, slots, srcs, dz, act, dd=None):
         """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
         writer of weights; called only inside a policy call of HN i. act 0 keep, 1 edit, 2 cut."""
         assert not self.frozen_flag, "write after freeze"
         c = self.cfg
-        for sl, sr, d, a in zip(slots, srcs, dz, act):
+        D = c.delay
+        if dd is None:
+            dd = np.zeros(len(slots), np.int64)
+        for sl, sr, d, a, e in zip(slots, srcs, dz, act, dd):
             self.cnt["syn_ops"][a] += 1
-            if a == 0:
-                continue
-            if sl == c.FI:
+            if sl == c.FI:                                  # w_u: no delay
                 if a == 1 and self.wu[i] != 0.0:
                     nw, ok = self._budget(i, self.wu[i],
                                           np.clip(self.wu[i] + c.DW * d, -c.WMAX, c.WMAX))
@@ -345,10 +384,16 @@ class Net:
                                       np.clip(self.w[i, sl] + c.DW * d, -c.WMAX, c.WMAX))
                 self.w[i, sl] = nw
                 self.cnt["fail"] += int(not ok)
-            else:
+            elif a == 2:
                 self.fo[sr] -= 1
                 self.src[i, sl] = self.cap
                 self.w[i, sl] = 0.0
+                if D > 0:
+                    self.d[i, sl] = 1
+                continue
+            if D > 0:                                       # delay head (kept synapse)
+                self.cnt["d_ops"][e + 1] += 1
+                self.d[i, sl] = min(max(self.d[i, sl] + e, 1), D)
 
     def policy_call(self, ids, theta, spec, t, op_mask=None):
         """One policy call for each HN in ids (same step t): observe, decide, apply."""
@@ -367,8 +412,10 @@ class Net:
                 rows, slots, srcs, feat = S
                 hp = spec.syn_hproj(theta, h)
                 keys = ids[rows].astype(np.int64) * (self.cfg.FI + 1) + slots
-                dz, act = spec.syn_act(theta, hp[rows], feat, self.seed, t, keys,
-                                       slots < self.cfg.FI)
+                sa = spec.syn_act(theta, hp[rows], feat, self.seed, t, keys,
+                                  slots < self.cfg.FI)
+                dz, act = sa[0], sa[1]
+                dd = sa[2] if spec.delay else None
                 pf += spec.syn_flops * len(rows)
                 self.cnt["n_syn"] += len(rows)
                 bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -379,7 +426,8 @@ class Net:
                 continue
             if bys is not None and r in bys:
                 k = bys[r]
-                self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k])
+                self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k],
+                               None if dd is None else dd[k])
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t)
 
     def develop(self, theta, spec, u_dev, op_mask=None, hook=None):
@@ -415,6 +463,42 @@ class Net:
 
         return states_fn, 2 * M.nnz + 8 * n
 
+    def frozen_stepper(self):
+        """make_states_fn(B) of the frozen net for the free-run harness (B independent copies
+        from x = 0; per-synapse delays via a ring buffer) and fwd flops per copy-step."""
+        import scipy.sparse as sp
+        A = np.flatnonzero(self.alive)
+        n = len(A)
+        idx = np.full(self.cap + 1, -1)
+        idx[A] = np.arange(n)
+        S = self.src[A]
+        rr, cc = np.nonzero(S < self.cap)
+        D = max(self.cfg.delay, 1)
+        dl = self.d[A][rr, cc] if self.cfg.delay > 0 else np.ones(len(rr), np.int64)
+        vals, cols = self.w[A][rr, cc], idx[S[rr, cc]]
+        Mt = [sp.csr_matrix((vals[dl == q], (cols[dl == q], rr[dl == q])), shape=(n, n))
+              for q in range(1, D + 1)]                     # transposed, per delay
+        a, b, wu = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy()
+
+        def make_states_fn(B):
+            hist = np.zeros((D, B, n))
+            st = [0]
+
+            def step(u):
+                t = st[0]
+                pre = np.outer(u, wu) + b
+                for q in range(1, D + 1):
+                    if Mt[q - 1].nnz:
+                        pre += hist[(t - q) % D] @ Mt[q - 1]
+                x = (1 - a) * hist[(t - 1) % D] + a * np.tanh(pre)
+                hist[t % D] = x
+                st[0] = t + 1
+                return x
+
+            return step
+
+        return make_states_fn, 2 * len(rr) + 8 * n + (n if self.cfg.delay > 0 else 0)
+
 
 def data_seeds(ep_seed):
     r = np.random.default_rng([int(ep_seed) & ((1 << 62) - 1), 77]).integers(1 << 31, size=2)
@@ -448,4 +532,65 @@ def episode(theta, spec, cfg, ep_seed, test=False, mc=False, op_mask=None):
     if mc:
         m = R.evaluate_mc(f)
         out["mc_test"] = m["mc_test"]
+    return out
+
+
+# ---------------------------------------------------------------- task: Mackey-Glass free-run
+MG_DEV_GAP = 100                      # dev pool starts this far after the free-run segments
+MG_DEV_POOL = 20000                   # dev pool length (samples), disjoint from train/val/test
+
+
+def mg_dev_segment(T_d, ep_seed=None):
+    """Teacher-forced dev input: T_d samples of the MG17 trajectory from the dev pool
+    [F.T_TOTAL + MG_DEV_GAP, + MG_DEV_POOL). Training: offset from the episode's data seed;
+    test (ep_seed None): fixed offset 0 of the pool."""
+    from evo_devo_net.tasks2 import freerun as F
+    from evo_devo_net.tasks2.mackey_glass import mackey_glass
+    p0 = F.T_TOTAL + MG_DEV_GAP
+    y = mackey_glass(p0 + MG_DEV_POOL)
+    off = 0
+    if ep_seed is not None:
+        off = int(np.random.default_rng(data_seeds(ep_seed)[0]).integers(MG_DEV_POOL - T_d))
+    return y[p0 + off:p0 + off + T_d], p0 + off
+
+
+def episode_mg(theta, spec, cfg, ep_seed, test=False):
+    """Develop on teacher-forced MG input, freeze, ridge on the train segment, closed loop.
+    Training: score = mean vpt_inst over the first cfg.mg_nval val windows at horizon
+    cfg.mg_horizon (alpha picked by the same). test=True: fixed dev segment, alpha by vpt_inst
+    on all val windows at full horizon, then the 20 test windows at full horizon (once)."""
+    from evo_devo_net.tasks2 import freerun as F
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:                                        # training step 0: readout on the seed net
+        mk0, _ = net.frozen_stepper()
+        r0 = F.evaluate_freerun(mk0, metric="inst")
+        out.update(step0_vpt_inst_test=r0["vpt_inst_test"], step0_vpt_test=r0["vpt_test"],
+                   step0_N=r0["N"])
+    u_dev, _ = mg_dev_segment(cfg.T_d, None if test else ep_seed)
+    net.develop(theta, spec, u_dev)
+    net.frozen_flag = True                          # scoring: any write asserts
+    mk, fwd_step = net.frozen_stepper()
+    if test:
+        ev = F.evaluate_freerun(mk, metric="inst")
+    else:
+        ev = F.evaluate_freerun(mk, metric="inst", do_test=False, horizon=cfg.mg_horizon,
+                                n_val=cfg.mg_nval)
+    fwd = net.cnt["fwd"] + fwd_step * ev["fwd_steps"]
+    learn = net.cnt["obs"] + net.cnt["pol"]
+    out.update(score=ev["vpt_inst_val"], vpt_inst_val=ev["vpt_inst_val"], vpt_val=ev["vpt_val"],
+               alpha=ev["alpha"], N=net.N, E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"],
+               fwd_ro=fwd_step * ev["fwd_steps"], fwd_step=fwd_step, obs=net.cnt["obs"],
+               pol=net.cnt["pol"], learn=learn, readout=ev["ridge_flops"],
+               calls=net.cnt["calls"], ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"],
+               obs_syn=net.cnt["obs_syn"], pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
+               syn_ops=net.cnt["syn_ops"].tolist(),
+               d_ops=net.cnt["d_ops"].tolist() if cfg.delay > 0 else [],
+               d_hist=(np.bincount(net.d[net.alive][net.src[net.alive] < net.cap],
+                                   minlength=cfg.delay + 1)[1:].tolist() if cfg.delay > 0 else []),
+               leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()),
+               t_eval=ev["t_total"])
+    if test:
+        out.update(vpt_inst_test=ev["vpt_inst_test"], vpt_inst_test_sd=ev["vpt_inst_test_sd"],
+                   vpt_test=ev["vpt_test"], nrmse1_test=ev["nrmse1_test"])
     return out

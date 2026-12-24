@@ -82,11 +82,12 @@ def ridge_weights(X, Y, alphas):
     return W, b, float(fl)
 
 
-def _closed_loop(make_states_fn, y, st, W, b, sd):
+def _closed_loop(make_states_fn, y, st, W, b, sd, horizon=HORIZON, count=None):
     """Run all (start, readout) pairs in one batch. W: A x N. Returns vpt, vpt_inst (S x A)
     and one-step val NRMSE over the last 100 warm steps (S x A)."""
     S, A = len(st), len(W)
     B = S * A
+    HZ = horizon
     step = make_states_fn(B)
     Wb = np.repeat(W[None], S, 0).reshape(B, -1)
     bb = np.tile(b, S)
@@ -94,17 +95,19 @@ def _closed_loop(make_states_fn, y, st, W, b, sd):
     se1 = np.zeros(B)
     for k in range(WARM):
         X = step(y[s_idx + k])
+        if count is not None:
+            count[0] += B
         if k >= WARM - 100:
             p = (X * Wb).sum(1) + bb
             se1 += (p - y[s_idx + k + 1]) ** 2
     nrmse1 = np.sqrt(se1 / 100) / sd
     yhat = (X * Wb).sum(1) + bb
     cum = np.zeros(B)
-    vpt = np.full(B, HORIZON)
-    vpt_i = np.full(B, HORIZON)
+    vpt = np.full(B, HZ)
+    vpt_i = np.full(B, HZ)
     alive = np.ones(B, bool)
     alive_i = np.ones(B, bool)
-    for k in range(1, HORIZON + 1):
+    for k in range(1, HZ + 1):
         yhat = np.nan_to_num(yhat, nan=1e3, posinf=1e3, neginf=-1e3)
         err2 = (yhat - y[s_idx + WARM + k - 1]) ** 2
         cum += err2
@@ -116,15 +119,23 @@ def _closed_loop(make_states_fn, y, st, W, b, sd):
         alive_i &= ~cross_i
         if not alive.any() and not alive_i.any():
             break
-        if k == HORIZON:
+        if k == HZ:
             break
         X = step(np.clip(yhat, -10, 10))
+        if count is not None:
+            count[0] += B
         yhat = (X * Wb).sum(1) + bb
     return vpt.reshape(S, A), vpt_i.reshape(S, A), nrmse1.reshape(S, A)
 
 
-def evaluate_freerun(make_states_fn, alphas=ALPHAS, do_test=True):
-    """Returns dict with val/test VPT stats, chosen alpha, ridge flops, timings."""
+def evaluate_freerun(make_states_fn, alphas=ALPHAS, do_test=True, metric="run",
+                     horizon=HORIZON, n_val=N_VAL, val_horizon=None):
+    """Returns dict with val/test VPT stats, chosen alpha, ridge flops, timings.
+    metric: 'run' (running RMS, CONTROL default) or 'inst' selects alpha by that val VPT.
+    horizon: closed-loop horizon of val windows (val_horizon overrides) ; test always HORIZON.
+    n_val: use the first n_val val windows. fwd_steps = net copy-steps run (cost)."""
+    cnt = [0]
+    vh = val_horizon or horizon
     t0 = time.time()
     y = series()
     step = make_states_fn(1)
@@ -132,6 +143,7 @@ def evaluate_freerun(make_states_fn, alphas=ALPHAS, do_test=True):
     Xs = []
     for t in range(n):
         X = step(y[t:t + 1])
+        cnt[0] += 1
         if t >= TRAIN_WASH:
             Xs.append(X[0].copy())
     X = np.array(Xs)
@@ -143,20 +155,23 @@ def evaluate_freerun(make_states_fn, alphas=ALPHAS, do_test=True):
     nrmse_train = np.sqrt(((X @ W.T + b - Y[:, None]) ** 2).mean(0)) / sd
     t_ridge = time.time() - t1
     t1 = time.time()
-    v, vi, n1 = _closed_loop(make_states_fn, y, starts("val"), W, b, sd)
+    v, vi, n1 = _closed_loop(make_states_fn, y, starts("val")[:n_val], W, b, sd, vh, cnt)
     t_val = time.time() - t1
-    vm = v.mean(0)
+    vm = (vi if metric == "inst" else v).mean(0)
     ia = int(np.argmax(vm))
-    out = dict(N=X.shape[1], alpha=float(alphas[ia]), vpt_val=float(vm[ia]),
-               vpt_val_sd=float(v[:, ia].std()), vpt_val_by_alpha=vm.tolist(),
+    out = dict(N=X.shape[1], alpha=float(alphas[ia]), vpt_val=float(v[:, ia].mean()),
+               vpt_inst_val=float(vi[:, ia].mean()),
+               vpt_val_sd=float(v[:, ia].std()), vpt_val_by_alpha=vm.tolist(), metric=metric,
                nrmse1_val=float(n1[:, ia].mean()), nrmse_train=float(nrmse_train[ia]),
                ridge_flops=fl, t_train=t_train, t_ridge=t_ridge, t_val=t_val)
     if do_test:
         t1 = time.time()
         vt, vti, n1t = _closed_loop(make_states_fn, y, starts("test"), W[ia:ia + 1],
-                                    b[ia:ia + 1], sd)
+                                    b[ia:ia + 1], sd, HORIZON, cnt)
         out.update(vpt_test=float(vt.mean()), vpt_test_sd=float(vt.std()),
                    vpt_test_all=vt[:, 0].tolist(), vpt_inst_test=float(vti.mean()),
+                   vpt_inst_test_sd=float(vti.std()),
                    nrmse1_test=float(n1t.mean()), t_test=time.time() - t1)
     out["t_total"] = time.time() - t0
+    out["fwd_steps"] = cnt[0]
     return out

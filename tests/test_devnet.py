@@ -237,3 +237,129 @@ def test_no_writes_after_freeze():
         raise RuntimeError("no assert")
     except AssertionError:
         pass
+
+
+# ---- A-MG: --task mg, --delay ----
+import copy  # noqa: E402
+
+from evo_devo_net.tasks2 import freerun as F  # noqa: E402
+
+
+def test_g1_reproduces_golden():
+    # values recorded before the --delay / --task mg change (commit 4d991da)
+    gold = [(dict(), 0.48805818090059033, 47, 99, 751087.0, 2595358.0),
+            (dict(syn_head=1), 0.5701933184181989, 58, 23, 451945.0, 2267148.0),
+            (dict(syn_head=1, w_budget=1.0), 0.5684708640448962, 44, 6, 444577.0, 1649612.0)]
+    for kw, nv, N, E, learn, fwd in gold:
+        cfg = G.Cfg(H=16, W=16, T_d=600, K=50, WIN=10, **kw)
+        spec = G.spec_for(cfg)
+        r = G.episode(3 * spec.init(1), spec, cfg, 11)
+        assert (r["nrmse_val"], r["N"], r["E"], r["learn"], r["fwd"]) == (nv, N, E, learn, fwd)
+
+
+def dly_cfg(**kw):
+    return G.Cfg(H=16, W=16, T_d=600, K=50, WIN=10, syn_head=1, delay=8, task="mg", **kw)
+
+
+def test_delay_edited_only_by_syn_head_of_caller():
+    cfg = dly_cfg()
+    spec = G.spec_for(cfg)
+    net = G.Net(cfg, 11)
+    orig = net.apply_syn
+    log = []
+
+    def spy(i, slots, srcs, dz, act, dd=None):
+        before = net.d.copy()
+        orig(i, slots, srcs, dz, act, dd)
+        ch = np.argwhere(before != net.d)
+        assert (ch[:, 0] == i).all()                                 # only own in-synapses
+        for r_, sl in ch:
+            k = np.flatnonzero(slots == sl)[0]
+            # changed by the head's +-1, or reset to 1 by a head cut
+            assert net.d[i, sl] - before[i, sl] == dd[k] or (act[k] == 2 and net.d[i, sl] == 1)
+        log.append(len(ch))
+
+    net.apply_syn = spy
+    prev = [net.d.copy()]
+
+    def hook(n, t, ncall):
+        if ncall == 0:
+            assert np.array_equal(prev[0], n.d)
+        prev[0] = n.d.copy()
+
+    u, _ = G.mg_dev_segment(cfg.T_d, 5)
+    net.develop(3 * spec.init(3), spec, u, hook=hook)
+    assert sum(log) > 0 and net.cnt["d_ops"][[0, 2]].sum() > 0
+    filled = net.src < net.cap
+    assert net.d[filled].max() > 1 and net.d.min() >= 1 and net.d.max() <= cfg.delay
+
+
+def test_delay_keep_forced_leaves_all_d_one_and_new_synapse_d1():
+    cfg = dly_cfg()
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    V2, c2 = spec.unpack(th)[-2:]
+    V2[:, 3:] = 0.0
+    c2[3:] = -1e9                                                    # delay head: always keep
+    net = G.Net(cfg, 11)
+    u, _ = G.mg_dev_segment(cfg.T_d, 5)
+    net.develop(th, spec, u)
+    assert (net.d == 1).all() and net.cnt["d_ops"][1] > 0 and net.edges() > 0
+    net2 = G.Net(cfg, 7)
+    i = int(np.flatnonzero(net2.alive)[0])
+    net2.d[i] = 5
+    net2.apply_op(i, WIRE, 0, 0.5, 1.0, t=1)
+    assert (net2.d[i][net2.src[i] < net2.cap] == 1).all()
+
+
+def test_frozen_stepper_matches_step_with_delays():
+    cfg = dly_cfg()
+    spec = G.spec_for(cfg)
+    net = G.Net(cfg, 11)
+    u, _ = G.mg_dev_segment(cfg.T_d, 5)
+    net.develop(3 * spec.init(3), spec, u)
+    net.frozen_flag = True
+    assert net.d[net.src < net.cap].max() > 1
+    mk, _ = net.frozen_stepper()
+    ref = copy.deepcopy(net)
+    ref.x[:] = 0
+    ref.xbuf[:] = 0
+    ref.t = 0
+    step = mk(2)
+    A = np.flatnonzero(net.alive)
+    for v in u[:50]:
+        ref.step(v)
+        X = step(np.array([v, v]))
+        assert np.allclose(X[0], ref.x[A]) and np.allclose(X[1], ref.x[A])
+
+
+def test_mg_no_writes_after_freeze_and_episode():
+    cfg = dly_cfg(mg_horizon=200, mg_nval=2)
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    net = G.Net(cfg, 3)
+    net.frozen_flag = True
+    for f in (lambda: net.apply_op(int(np.flatnonzero(net.alive)[0]), DIVIDE, 0, 0.0, 0.0, t=1),
+              lambda: net.apply_syn(0, np.array([0]), np.array([0]), np.array([0.5]),
+                                    np.array([1]), np.array([1]))):
+        try:
+            f()
+            raise RuntimeError("no assert")
+        except AssertionError:
+            pass
+    r1 = G.episode_mg(th, spec, cfg, 99)
+    r2 = G.episode_mg(th, spec, cfg, 99)
+    r1.pop("t_eval"), r2.pop("t_eval")
+    assert r1 == r2 and 0 <= r1["score"] <= 200
+
+
+def test_mg_dev_segment_disjoint_from_freerun_splits():
+    used = set(range(0, F.T_TOTAL))                       # train + val + test windows (+gaps)
+    for s in (None, 1, 2, 3, 12345):
+        seg, p = G.mg_dev_segment(3000, s)
+        assert p >= F.T_TOTAL and len(seg) == 3000 and not (set(range(p, p + 3000)) & used)
+    y = F.series()
+    seg, p = G.mg_dev_segment(100, None)
+    from evo_devo_net.tasks2.mackey_glass import mackey_glass
+    assert np.array_equal(seg, mackey_glass(p + 100)[p:])
+    assert np.array_equal(y, mackey_glass(p + 100)[:F.T_TOTAL])  # same trajectory prefix
