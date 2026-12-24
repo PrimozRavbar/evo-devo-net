@@ -606,3 +606,19 @@ def test_gate_syn_all_driving_equals_plain_net():
     i = A[np.flatnonzero((G1.src[A] < G1.cap).any(1))[0]]
     G1.gt[i, np.flatnonzero(G1.src[i] < G1.cap)[0]] = 1
     assert not np.allclose(net1.frozen()[0](U), G1.frozen()[0](U))
+
+
+# ---- learner options: --n-val, --auto-L ----
+def test_pop_n_val_and_auto_L_streams():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    U, st = P.dev_stream("popauto", 100, 3, with_starts=True, L=8)
+    assert U.shape == (100, 6) and np.flatnonzero(st)[:3].tolist() == [0, 17, 34]
+    assert np.array_equal(P.dev_stream("popauto", 50, 3), P.dev_stream("popauto", 50, 3, L=52))
+    f = lambda X: np.tanh(np.cumsum(X, 0) @ np.random.default_rng(0).normal(size=(6, 40)))
+    r = P.evaluate_pop(f, "popauto", seed=5, test=False, n_val=7, L=8)
+    assert r["T"] == (P.N_FIT + 7) * 17 and 0 <= r["acc_val"] <= 1
+    cfg = G.Cfg(H=16, W=16, T_d=200, K=25, WIN=10, syn_head=1, gate=1, task="popauto", auto_L=4,
+                n_val=5)
+    spec = G.spec_for(cfg)
+    r = G.episode_pop(3 * spec.init(1), spec, cfg, 2)
+    assert 0 <= r["score"] <= 1

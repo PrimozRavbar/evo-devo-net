@@ -81,6 +81,9 @@ class Cfg:
     stf: int = 0                      # 1: per-synapse facilitation u (needs --syn-head)
     stf_tau_max: float = 100.0        # tau_f in [1, stf_tau_max] (< episode length)
     gate_syn: int = 0                 # 1: WIRE type bit (policy): driving or gating synapses
+    n_val: int = 20                   # pop tasks: val episodes of the ES fitness
+    auto_L: int = 52                  # popauto: Autoencode length for development + fitness
+    auto_L_test: int = 0              # 1: TEST also on auto_L (else AutoencodeEasy, L = 52)
 
     def dict(self):
         return asdict(self)
@@ -1014,22 +1017,25 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
     test accuracy / mean episode reward and the step-0 (seed net, readout only) score."""
     from evo_devo_net.tasks2 import popgym_tasks as P
     dseed, rseed = (POP_DEV_TEST_SEED, P.POP_SEED) if test else data_seeds(ep_seed)
+    Ld = cfg.auto_L                                 # development stream length
+    Le = (cfg.auto_L if cfg.auto_L_test else 52) if test else cfg.auto_L
+    nv = P.N_VAL if test else cfg.n_val
     net = Net(cfg, ep_seed)
     out = {}
     if test:
         f0, _ = net.frozen()
-        r0 = P.evaluate_pop(f0, cfg.task, seed=rseed, test=True, starts=bool(cfg.stf))
+        r0 = P.evaluate_pop(f0, cfg.task, seed=rseed, test=True, starts=bool(cfg.stf), L=Le)
         out.update(step0_acc_test=r0["acc_test"], step0_reward_test=r0["reward_test"],
                    step0_N=net.N)
     if cfg.stf:                                     # u resets at each POPGym episode start
-        u_dev, st_dev = P.dev_stream(cfg.task, cfg.T_d, dseed, with_starts=True)
+        u_dev, st_dev = P.dev_stream(cfg.task, cfg.T_d, dseed, with_starts=True, L=Ld)
         net.develop(theta, spec, u_dev, starts=st_dev)
     else:
-        u_dev = P.dev_stream(cfg.task, cfg.T_d, dseed)
+        u_dev = P.dev_stream(cfg.task, cfg.T_d, dseed, L=Ld)
         net.develop(theta, spec, u_dev)
     net.frozen_flag = True                          # scoring: any write asserts
     f, fwd_step = net.frozen()
-    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf))
+    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf), n_val=nv, L=Le)
     fwd = net.cnt["fwd"] + fwd_step * ev["T"]
     learn = net.cnt["obs"] + net.cnt["pol"]
     if cfg.gate_syn:

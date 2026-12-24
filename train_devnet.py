@@ -175,7 +175,7 @@ def main():
         return
     if cfg.task.startswith("pop"):
         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
-        log(f"TEST top parent (dev seed {G.POP_DEV_TEST_SEED}, fixed test episodes): acc_test "
+        log(f"TEST top parent (dev seed {G.POP_DEV_TEST_SEED}, fixed test episodes, L {cfg.auto_L if cfg.auto_L_test else 52}): acc_test "
             f"{r['acc_test']:.4f} reward_test {r['reward_test']:+.4f} acc_val {r['acc_val']:.4f} "
             f"majority_test {r['majority_test']:.4f} alpha {r['alpha']:.0e} | step0 (seed net, "
             f"readout only) acc_test {r['step0_acc_test']:.4f} reward_test "

@@ -129,24 +129,33 @@ def episode_starts(E):
     return np.r_[True, E[1:] != E[:-1]]
 
 
-def evaluate_pop(states_fn, task, seed=POP_SEED, test=True, starts=False):
+def task_stream(task, n_eps, seed, L=52):
+    """popauto with L != 52: Autoencode-L mirror (auto_stream); otherwise the real env."""
+    if task == "popauto" and L != 52:
+        return auto_stream(L, n_eps, seed)
+    return episode_stream(task, n_eps, seed)
+
+
+def evaluate_pop(states_fn, task, seed=POP_SEED, test=True, starts=False, n_val=N_VAL, L=52):
     """states_fn(U (T, d)) -> X (T, N), X[t] from U[0..t] only. Training: seed from the episode,
-    test=False (val acc only, no test episodes generated). Reported TEST: seed POP_SEED."""
+    test=False (val acc only, no test episodes generated). Reported TEST: seed POP_SEED.
+    n_val: val episodes; L: Autoencode length (popauto only)."""
     n_test = N_TEST if test else 0
-    U, Y, M, E, scale = episode_stream(task, N_FIT + N_VAL + n_test, seed)
+    U, Y, M, E, scale = task_stream(task, N_FIT + n_val + n_test, seed, L)
     X = np.asarray(states_fn(U, episode_starts(E)) if starts else states_fn(U), dtype=np.float64)
     assert X.shape[0] == len(U)
-    r = ridge_acc(X, Y, M, E, n_test=n_test, scale=scale)
+    r = ridge_acc(X, Y, M, E, n_val=n_val, n_test=n_test, scale=scale)
     r["T"] = len(U)
     r["readout_flops"] = r.pop("flops")
     return r
 
 
-def dev_stream(task, T, seed, with_starts=False):
+def dev_stream(task, T, seed, with_starts=False, L=52):
     """Development input: T steps of concatenated episodes from its own seed (labels unused).
-    with_starts: also the episode-start flags."""
-    n = T // (104 if task == "popauto" else 52) + 2
-    U, _, _, E, _ = episode_stream(task, n, seed)
+    with_starts: also the episode-start flags. L: Autoencode length (popauto only)."""
+    ep_len = (2 * L + 1 if L != 52 else 104) if task == "popauto" else 52
+    n = T // ep_len + 2
+    U, _, _, E, _ = task_stream(task, n, seed, L)
     if with_starts:
         return U[:T], episode_starts(E)[:T]
     return U[:T]
