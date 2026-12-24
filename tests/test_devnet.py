@@ -622,3 +622,36 @@ def test_pop_n_val_and_auto_L_streams():
     spec = G.spec_for(cfg)
     r = G.episode_pop(3 * spec.init(1), spec, cfg, 2)
     assert 0 <= r["score"] <= 1
+
+
+# ---- --birth-order ----
+def test_birth_order_depth_obs_only_and_no_wiring_at_divide():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    cfg = G.Cfg(H=16, W=16, T_d=500, K=25, WIN=10, syn_head=1, gate=1, birth_order=1,
+                task="popauto", auto_L=8)
+    spec = G.spec_for(cfg)
+    assert spec.obs_dim == G.OBS_DIM + 4
+    th = 3 * spec.init(2)
+    net = G.Net(cfg, 3)
+    prev = [snap(net)]
+    orig = net._new
+
+    def new(y, xx, t):                                   # newborn: no axons, nothing copied
+        i = orig(y, xx, t)
+        assert (net.src[i] == net.cap).all() and not net.w[i].any()
+        return i
+
+    net._new = new
+
+    def hook(n, t, ncall):
+        cur = snap(n)
+        if ncall == 0:
+            assert same(prev[0], cur)
+        prev[0] = cur
+
+    net.develop(th, spec, P.dev_stream("popauto", cfg.T_d, 5, L=8), hook=hook)
+    A = np.flatnonzero(net.alive)
+    kids = A[net.parent[A] >= 0]
+    assert len(kids) and (net.depth[kids] == net.depth[net.parent[kids]] + 1).all()
+    o, _ = net.observe(A[:5], want_syn=False)
+    assert np.allclose(o[:, -4:], G.depth_code(net.depth[A[:5]]))

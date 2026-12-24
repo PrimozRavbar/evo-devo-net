@@ -84,6 +84,7 @@ class Cfg:
     n_val: int = 20                   # pop tasks: val episodes of the ES fitness
     auto_L: int = 52                  # popauto: Autoencode length for development + fitness
     auto_L_test: int = 0              # 1: TEST also on auto_L (else AutoencodeEasy, L = 52)
+    birth_order: int = 0              # 1: lineage depth obs (4-dim) + parent as WIRE candidate
 
     def dict(self):
         return asdict(self)
@@ -98,7 +99,13 @@ def input_dim_for(cfg):
 
 
 def obs_dim_for(cfg):
-    return OBS_DIM + int(cfg.w_budget > 0)
+    return OBS_DIM + int(cfg.w_budget > 0) + 4 * int(cfg.birth_order > 0)
+
+
+def depth_code(d):
+    """4-dim lineage-depth encoding (obs only): sin/cos of depth at scales 4 and 16."""
+    d = np.asarray(d, np.float64)
+    return np.stack([np.sin(d / 4), np.cos(d / 4), np.sin(d / 16), np.cos(d / 16)], -1)
 
 
 def spec_for(cfg):
@@ -132,6 +139,8 @@ class Net:
         self.din = input_dim_for(c)
         self.uhist = np.zeros(c.WIN) if self.din == 1 else np.zeros((c.WIN, self.din))
         self.ch = np.zeros(n, np.int64)                     # input channel (I/O layout: row % din)
+        self.depth = np.zeros(n, np.int64)                  # lineage depth (birth order)
+        self.parent = np.full(n, -1, np.int64)              # parent id (-1: seed HN)
         self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0,
                         ops=np.zeros(N_OPS + int(c.gate > 0), np.int64),
                         fail=0, obs_syn=0.0, pol_syn=0.0, n_syn=0,
@@ -214,6 +223,8 @@ class Net:
         self.fo[i] = 0
         self.birth[i] = t
         self.next_call[i] = t + c.K
+        self.depth[i] = 0
+        self.parent[i] = -1
         return i
 
     def _box(self, i):
@@ -399,6 +410,9 @@ class Net:
         if bud:
             o[:, 16] = [1 - self.wsum(i) / c.w_budget for i in ids]
             fl += len(ids) * (c.FI + 4)
+        if c.birth_order:
+            o[:, -4:] = depth_code(self.depth[ids])
+            fl += len(ids) * 4 * 20                         # 2 divides + 4 trig (~20 each)
         if syn:
             self._syn = (tuple(np.concatenate(z_) for z_ in zip(*S)) if S else None, sfl)
         return o, fl
@@ -494,6 +508,9 @@ class Net:
         if bud:
             o[:, 16] = [1 - self.wsum(i) / c.w_budget for i in ids]
             fl += len(ids) * (c.FI + 4)
+        if c.birth_order:
+            o[:, -4:] = depth_code(self.depth[ids])
+            fl += len(ids) * 4 * 20                         # 2 divides + 4 trig (~20 each)
         if syn:
             self._syn = (tuple(np.concatenate(z) for z in zip(*S)) if S else None, sfl)
         return o, fl
@@ -556,11 +573,18 @@ class Net:
                 ok = False
             else:
                 j = int(self._u(t, i, 1)[0] * len(fy))
-                self._new(y0 + fy[j], x0 + fx[j], t)
+                k = self._new(y0 + fy[j], x0 + fx[j], t)
+                self.depth[k] = self.depth[i] + 1           # lineage counter (obs only)
+                self.parent[k] = i
         elif op == WIRE:
             free = np.flatnonzero(self.src[i] == self.cap)
             box = self._box(i)[0]
             cand = box[box >= 0]
+            if c.birth_order:                               # parent: one extra candidate
+                pa = self.parent[i]
+                if pa >= 0 and self.alive[pa] and not np.isin(pa, cand):
+                    cand = np.append(cand, pa)
+                    self.cnt["parent_extra"] = self.cnt.get("parent_extra", 0) + 1
             cand = cand[(cand != i) & ~np.isin(cand, self.src[i])]
             n = min(1 + int((cnt + 1) / 2 * 7.999), len(free), len(cand))
             if n <= 0:
@@ -626,6 +650,7 @@ class Net:
                     self.gt[hit] = 0
                     self.gt[i] = 0
                 self.alive[i] = False
+                self.parent[self.parent == i] = -1          # id may be reused by a newborn
                 self.occ[tuple(self.pos[i])] = -1
                 self.pos[i] = -1
                 self.x[i] = 0.0
@@ -902,6 +927,27 @@ class Net:
         return make_states_fn, 2 * len(rr) + 8 * n + (n if self.cfg.delay > 0 else 0)
 
 
+def strong_depth(net, thr=0.5):
+    """Max over HNs of the shortest-path hop count from an input-wired HN along driving synapses
+    with |w| >= thr (BFS; 0 = only input HNs reach nothing). Diagnostic only."""
+    A = np.flatnonzero(net.alive)
+    gs = getattr(net, "gt", None)
+    dist = np.full(net.cap + 1, -1)
+    front = A[net.wu[A] != 0]
+    dist[front] = 0
+    k = 0
+    while len(front):
+        k += 1
+        strong = (np.abs(net.w[A]) >= thr) & (net.src[A] < net.cap)
+        if gs is not None:
+            strong &= gs[A] == 0
+        hit = strong & np.isin(net.src[A], front)
+        new = A[hit.any(1) & (dist[A] < 0)]
+        dist[new] = k
+        front = new
+    return int(dist.max())
+
+
 def _gate_out(net, out):
     if net.cfg.gate:
         out.update(gate_evals=net.cnt["gate_evals"], gate_fires=net.cnt["gate_fires"],
@@ -1038,6 +1084,9 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
     ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf), n_val=nv, L=Le)
     fwd = net.cnt["fwd"] + fwd_step * ev["T"]
     learn = net.cnt["obs"] + net.cnt["pol"]
+    out["depth_strong"] = strong_depth(net)
+    out["lineage_max"] = int(net.depth[net.alive].max())
+    out["parent_extra"] = int(net.cnt.get("parent_extra", 0))
     if cfg.gate_syn:
         Af = net.alive[:, None] & (net.src < net.cap)
         out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
