@@ -16,11 +16,11 @@ from evo_devo_net.tasks2 import esn as E
 from evo_devo_net.tasks2 import reservoir as R
 
 RHO = [0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 1.0, 1.05, 1.1, 1.3, 1.5]
-INS = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 0.6, 1.0]
+INS = [0.0001, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 0.6, 1.0]
 LEAK = [1.0, 0.5, 0.3]
 # CONTROL random undeveloped net (G1 neuron model: fan-in 10, random leaks U[0.1,1])
 RN_RHO = [0.5, 0.9, 1.0, 1.1, 1.3]
-RN_INS = [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
+RN_INS = [0.0001, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
 RN_FRAC = [0.1, 0.5]
 
 
