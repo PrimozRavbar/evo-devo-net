@@ -207,9 +207,10 @@ def theta_head(spec):
 
 
 def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | None = None,
-              split: str = "train", hand=None, trace: bool = False):
+              split: str = "train", hand=None, trace: bool = False, hook=None):
     """Run L lives. theta: shared policy params; hand: CONTROL policy fn(obs, t) replacing theta's
-    head (same interface). Returns dict(score, regret per life, N, E, costs, op counts, ...)."""
+    head (same interface). hook (analysis only, no effect on the run): called once per pull with
+    a dict of the pull's action, reward, logits, callers, ops and the state. Returns dict(score, regret per life, N, E, costs, op counts, ...)."""
     L = L or cfg.lives
     spec = spec or Spec(cfg)
     pol = hand if hand is not None else theta_head(spec)(theta)
@@ -251,7 +252,13 @@ def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | Non
         call = live & (st.next_call <= t)
         if trace:
             snap = (st.w.copy(), st.fill.copy(), st.bias.copy(), st.leak.copy(), st.alive.copy())
+        if hook is not None:
+            hk = dict(t=t, a=a, r=r, d=d, logits=logits, st=st, bias=st.bias.copy(),
+                       leak=st.leak.copy(), w=st.w.copy(), fill=st.fill.copy())
         if not call.any():
+            if hook is not None:
+                hook(dict(hk, cl=np.zeros(0, int), cc=np.zeros(0, int), op=np.zeros(0, int),
+                          sleep=np.zeros(0, int)))
             if trace:
                 log.append(dict(t=t, n_calls=0, changed_noncaller=0, wsum_max=float(st.wsum().max())))
             continue
@@ -374,6 +381,8 @@ def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | Non
                   | (st.leak != snap[3]) | (st.alive != snap[4]))
             log.append(dict(t=t, n_calls=n, ops=np.bincount(op, minlength=N_OPS),
                             changed_noncaller=int((ch & ~call).sum()), wsum_max=float(st.wsum().max())))
+        if hook is not None:
+            hook(dict(hk, cl=cl, cc=cc, op=op, sleep=dsl, amt=amt))
     learn = sum(v for kk, v in cost.items() if kk != "fwd")
     sl = np.concatenate(sleeps) if sleeps else np.zeros(1)
     regm = float(reg.mean())

@@ -1,0 +1,24 @@
+== runs/lifenet/screen_g2v2_rev_s0_theta.npy  L=50 test lives: regret 33.53  N 15.9 E 2.50 calls 226 syn edits/life 1.12
+P(best arm) by pull rel. to swap: [-200,-60) 0.64 [-60,-20) 0.75 [-20,0) 0.74 [0,10) 0.27 [10,20) 0.65 [20,40) 0.76 [40,200) 0.83
+regret before swap 18.01 (0.178/pull)  after 15.52 (0.157/pull); random = 0.300/pull
+ops motor  NOOP 2 EDIT_SYN 23 SET_BIAS 2042 SET_LEAK 43 DIVIDE 1 WIRE 2 DIE 0
+ops hidden NOOP 59 EDIT_SYN 525 SET_BIAS 7728 SET_LEAK 787 DIVIDE 13 WIRE 38 DIE 18
+motor SET_BIAS n=2042: corr(new bias, c_i) +0.72  corr(new-old, c_i) +0.41  mean|bias| 1.16
+(bias0-bias1)*sign(best=0): mean +1.182; (logit0-logit1)*sign: before swap +2.357 after+20 +3.676
+E per life at pull 10/100/199: 2.50/2.50/2.50; synapse edits total 56
+life 0 swap 91, best before 0: pulls swap-5..swap+25 a=100011000001000010001111111111 r=001101110001000000101110111111
+  motor bias over same pulls: +0.4 +1.1 +1.1 +1.1 +1.1 -1.0 -1.0 -1.5 -1.4 -1.4
+arm-order swap check (1000 lives): regret orig 33.71+-0.30 swapped 34.22+-0.32
+  orig regret | arm0 best first 33.51  arm1 best first 33.92
+== runs/lifenet/screen_g2v2_rev_s1_theta.npy  L=50 test lives: regret 52.90  N 17.1 E 0.00 calls 243 syn edits/life 0.00
+P(best arm) by pull rel. to swap: [-200,-60) 0.54 [-60,-20) 0.61 [-20,0) 0.62 [0,10) 0.41 [10,20) 0.52 [20,40) 0.52 [40,200) 0.55
+regret before swap 24.95 (0.247/pull)  after 27.95 (0.282/pull); random = 0.300/pull
+ops motor  NOOP 290 EDIT_SYN 11 SET_BIAS 349 SET_LEAK 1129 DIVIDE 12 WIRE 0 DIE 0
+ops hidden NOOP 6182 EDIT_SYN 12 SET_BIAS 4018 SET_LEAK 98 DIVIDE 54 WIRE 0 DIE 2
+motor SET_BIAS n=349: corr(new bias, c_i) +0.54  corr(new-old, c_i) +0.40  mean|bias| 1.62
+(bias0-bias1)*sign(best=0): mean +0.288; (logit0-logit1)*sign: before swap +0.982 after+20 +0.247
+E per life at pull 10/100/199: 0.00/0.00/0.00; synapse edits total 0
+life 0 swap 91, best before 0: pulls swap-5..swap+25 a=000000000000001111001101111111 r=101110110001001101101110111111
+  motor bias over same pulls: +2.5 +2.5 +2.5 +2.5 +2.5 -1.4 -1.4 -1.4 -1.4 -1.4
+arm-order swap check (1000 lives): regret orig 53.41+-0.47 swapped 53.13+-0.47
+  orig regret | arm0 best first 52.50  arm1 best first 54.34
