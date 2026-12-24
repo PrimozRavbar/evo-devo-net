@@ -1,0 +1,6 @@
+CONTROL hand-wired gate chain Autoencode-4: acc_test 1.0000 reward +1.0000 acc_val 1.0000 (o1 -1 o2 2) N 71 fwd/step 788
+CONTROL random net N 71 gating frac 0.0: acc_test 0.9750 reward +0.9500 acc_val 1.0000 (seed 2 g 0.5)
+CONTROL random net N 71 gating frac 0.3: acc_test 0.9750 reward +0.9500 acc_val 1.0000 (seed 0 g 1.0)
+CONTROL hand-wired gate chain Autoencode-8: acc_test 1.0000 reward +1.0000 acc_val 1.0000 (o1 -1 o2 2) N 131 fwd/step 1508
+CONTROL random net N 131 gating frac 0.0: acc_test 0.6750 reward +0.3500 acc_val 0.7250 (seed 3 g 0.5)
+CONTROL random net N 131 gating frac 0.3: acc_test 0.5917 reward +0.1833 acc_val 0.6375 (seed 0 g 1.0)

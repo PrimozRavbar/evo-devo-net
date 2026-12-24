@@ -554,3 +554,55 @@ def test_stf_identity_params_equal_plain_net():
     f1, _ = net1.frozen()
     U = P.dev_stream("popauto", 200, 8)
     assert np.allclose(f0(U), f1(U))
+
+
+# ---- --gate-syn: driving / gating synapse types ----
+def test_gate_syn_types_only_in_policy_calls_and_frozen_matches_step():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    cfg = G.Cfg(H=16, W=16, T_d=400, K=25, WIN=10, syn_head=1, gate=1, gate_syn=1, task="popauto")
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(2)
+    net = G.Net(cfg, 11)
+    keys = STRUCT + ("gt",)
+    prev = [{k: getattr(net, k).copy() for k in keys}]
+
+    def hook(n, t, ncall):
+        cur = {k: getattr(n, k).copy() for k in keys}
+        if ncall == 0:
+            assert all(np.array_equal(prev[0][k], cur[k]) for k in keys)
+        prev[0] = cur
+
+    net.develop(th, spec, P.dev_stream("popauto", cfg.T_d, 5), hook=hook)
+    A = np.flatnonzero(net.alive)
+    assert (net.gt[A][net.src[A] == net.cap] == 0).all()   # empty slots are never gating
+    assert net.cnt["n_gate_syn_wired"] > 0
+    net.frozen_flag = True
+    f, fl = net.frozen()
+    U = P.dev_stream("popauto", 80, 9)
+    X = f(U)
+    n2 = copy.deepcopy(net)
+    n2.x[:] = 0.0
+    for t in range(80):
+        n2.step(U[t])
+    assert np.allclose(X[-1], n2.x[A])
+    Eg = int(((net.gt[A] == 1) & (net.src[A] < net.cap)).sum())
+    assert fl == 2 * net.edges() + 8 * len(A) + 5 * Eg
+
+
+def test_gate_syn_all_driving_equals_plain_net():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    base = dict(H=16, W=16, T_d=300, K=25, WIN=10, syn_head=1, task="popauto")
+    cfg0, cfg1 = G.Cfg(**base), G.Cfg(gate_syn=1, **base)
+    s0 = G.spec_for(cfg0)
+    net0 = G.Net(cfg0, 4)
+    net0.develop(3 * s0.init(1), s0, P.dev_stream("popauto", 300, 5))
+    net1 = G.Net(cfg1, 4)
+    for k in STRUCT + ("ch",):
+        setattr(net1, k, getattr(net0, k).copy())
+    U = P.dev_stream("popauto", 200, 8)
+    assert np.allclose(net0.frozen()[0](U), net1.frozen()[0](U))
+    G1 = copy.deepcopy(net1)                              # a gating synapse changes the states
+    A = np.flatnonzero(G1.alive)
+    i = A[np.flatnonzero((G1.src[A] < G1.cap).any(1))[0]]
+    G1.gt[i, np.flatnonzero(G1.src[i] < G1.cap)[0]] = 1
+    assert not np.allclose(net1.frozen()[0](U), G1.frozen()[0](U))

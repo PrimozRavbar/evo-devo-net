@@ -80,6 +80,7 @@ class Cfg:
     gate_win: int = 8                 # gate features: last gate_win steps (<= WIN)
     stf: int = 0                      # 1: per-synapse facilitation u (needs --syn-head)
     stf_tau_max: float = 100.0        # tau_f in [1, stf_tau_max] (< episode length)
+    gate_syn: int = 0                 # 1: WIRE type bit (policy): driving or gating synapses
 
     def dict(self):
         return asdict(self)
@@ -100,9 +101,10 @@ def obs_dim_for(cfg):
 def spec_for(cfg):
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
-                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0),
+                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0)
+                + int(cfg.gate_syn > 0),
                 delay=cfg.delay > 0, cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate),
-                stf=bool(cfg.stf))
+                stf=bool(cfg.stf), gsyn=bool(cfg.gate_syn))
 
 
 class Net:
@@ -142,6 +144,11 @@ class Net:
             self.tf = np.ones((n, c.FI))                    # facilitation tau_f (policy)
             self.uf = np.ones((n, c.FI))                    # facilitation state u
             self.cnt["fwd_stf"] = 0.0
+        if c.gate_syn:
+            assert c.syn_head and not c.obs_ema and c.delay == 0 and not c.stf, \
+                "--gate-syn: syn head, no ema/delay/stf"
+            self.gt = np.zeros((n, c.FI), np.int64)          # synapse type: 0 drive, 1 gate
+            self.cnt["n_gate_syn_wired"] = 0
         if c.gate:
             assert c.syn_head, "--gate needs --syn-head"
             self.called = np.zeros(n, bool)                 # first scheduled call is ungated
@@ -191,6 +198,8 @@ class Net:
             self.d[i] = 1
         if c.stf:
             self.Uf[i] = self.tf[i] = self.uf[i] = 1.0
+        if c.gate_syn:
+            self.gt[i] = 0
         self.a[i] = 0.1 + 0.9 * r[0]
         self.b[i] = 0.0
         self.wu[i] = (2 * r[1] - 1) * c.IN0 if xx < c.in_cols else 0.0
@@ -243,6 +252,9 @@ class Net:
         elif self.cfg.stf:
             xs = self.x[self.src[A]]
             s = (self.w[A] * self._stf_u(A, xs, reset) * xs).sum(1)
+        elif self.cfg.gate_syn:                             # gated input, see _gated
+            ui = u if self.din == 1 else u[self.ch[A]]
+            s = self._gated(A, self.w[A] * self.x[self.src[A]], ui) - self.wu[A] * ui
         else:
             s = (self.w[A] * self.x[self.src[A]]).sum(1)
         if self.cfg.obs_ema:
@@ -260,6 +272,16 @@ class Net:
         self.cnt["fwd"] += 2 * E + 8 * len(A)
         self.cnt["obs"] += len(A) + self.din                # history writes
         self.t += 1
+
+    def _gated(self, A, wx, ui):
+        """Summed input of each HN with gating synapses: (sum_drive w x + w_u u) *
+        prod_gate sigmoid(w x). Returns it (bias added by the caller)."""
+        g = self.gt[A] == 1
+        drive = np.where(g, 0.0, wx).sum(1) + self.wu[A] * ui
+        gate = np.prod(np.where(g, 1 / (1 + np.exp(-wx)), 1.0), 1)
+        Eg = int(g.sum())
+        self.cnt["fwd"] += 5 * Eg                           # sigmoid 4 + product 1 per gate syn
+        return drive * gate
 
     def _stf_u(self, A, xs, reset):
         """Facilitation (fixed Tsodyks-Markram-style rule, presynaptic only):
@@ -386,7 +408,7 @@ class Net:
         c, W = self.cfg, self.cfg.WIN
         o = np.zeros((len(ids), obs_dim_for(c)))
         bud = c.w_budget > 0
-        nsf = 7 + int(bud) + int(c.delay > 0) + 2 * int(c.stf > 0)
+        nsf = 7 + int(bud) + int(c.delay > 0) + 2 * int(c.stf > 0) + int(c.gate_syn > 0)
         fl = 0
         h = self.hist[ids]                                  # (n, W) ring order irrelevant for
         k = self.t % W                                      # mean/var/corr; lags need order
@@ -435,6 +457,9 @@ class Net:
                         f[:, -2] = self.Uf[i, sl]
                         f[:, -1] = self.tf[i, sl] / c.stf_tau_max
                         sfl += nf
+                    if c.gate_syn:                          # own type (synapse state)
+                        f[:, -1] = self.gt[i, sl]
+                        sfl += nf
                     S.append((np.full(nf, r), sl, sr, f))
                     sfl += nf * (2 * (W - 1) + 3 + int(bud))   # lag-1 corr, fo/FI, budget
             if self.wu[i] != 0.0:
@@ -448,7 +473,8 @@ class Net:
                                    uhi.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
                                                           if bud else [])
                                   + ([0.0] if c.delay > 0 else [])
-                                  + ([1.0, 1.0 / c.stf_tau_max] if c.stf else [])])
+                                  + ([1.0, 1.0 / c.stf_tau_max] if c.stf else [])
+                                  + ([0.0] if c.gate_syn else [])])
                     S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
                     sfl += 2 * (W - 1) + 1 + int(bud)
             box = self._box(i)[0]
@@ -515,7 +541,7 @@ class Net:
         fl += 2 * len(ids)
         return f, fl
 
-    def apply_op(self, i, op, slot, amt, cnt, t):
+    def apply_op(self, i, op, slot, amt, cnt, t, typ=0):
         """The only writer of structure / parameters (policy decision of HN i)."""
         assert not self.frozen_flag, "write after freeze"
         c = self.cfg
@@ -543,6 +569,9 @@ class Net:
                     self.d[i, free[:n]] = 1                 # new synapse: d = 1 (fixed)
                 if c.stf:                                   # new synapse: U = tau_f = u = 1
                     self.Uf[i, free[:n]] = self.tf[i, free[:n]] = self.uf[i, free[:n]] = 1.0
+                if c.gate_syn:                              # type bit chosen by the op head
+                    self.gt[i, free[:n]] = typ
+                    self.cnt["n_gate_syn_wired"] += n * typ
                 for f in free[:n]:                          # budget clip in slot order
                     self.w[i, f] = self._budget(i, 0.0, c.W_WIRE * amt)[0] \
                         if c.w_budget > 0 else c.W_WIRE * amt
@@ -554,6 +583,8 @@ class Net:
                 self.w[i, slot] = 0.0
                 if c.stf:
                     self.Uf[i, slot] = self.tf[i, slot] = self.uf[i, slot] = 1.0
+                if c.gate_syn:
+                    self.gt[i, slot] = 0
             else:
                 ok = False
         elif op == EDIT_W:
@@ -588,6 +619,9 @@ class Net:
                 if c.stf:
                     self.Uf[hit] = self.tf[hit] = self.uf[hit] = 1.0
                     self.Uf[i] = self.tf[i] = self.uf[i] = 1.0
+                if c.gate_syn:
+                    self.gt[hit] = 0
+                    self.gt[i] = 0
                 self.alive[i] = False
                 self.occ[tuple(self.pos[i])] = -1
                 self.pos[i] = -1
@@ -633,6 +667,8 @@ class Net:
                     self.d[i, sl] = 1
                 if c.stf:
                     self.Uf[i, sl] = self.tf[i, sl] = self.uf[i, sl] = 1.0
+                if c.gate_syn:
+                    self.gt[i, sl] = 0
                 continue
             if stf is not None:                             # kept / edited synapse: U, tau_f
                 self.Uf[i, sl] = stf[0][q]
@@ -646,6 +682,7 @@ class Net:
         gate = bool(self.cfg.gate)
         obs, fl = self.observe(ids, want_syn=not gate)
         op, slot, amt, cnt, h = spec.act(theta, obs, self.seed, t, ids, op_mask, return_h=True)
+        typ = spec.last_type if spec.gsyn else np.zeros(len(ids), np.int64)
         self.cnt["obs"] += fl
         self.cnt["pol"] += spec.flops * len(ids)
         self.cnt["calls"] += len(ids)
@@ -704,7 +741,8 @@ class Net:
                 else:
                     self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k], None,
                                    stf=(sf[0][k], sf[1][k]))
-            self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t)
+            self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t,
+                          int(typ[r]))
 
     def _gate(self, ids, theta, spec, t):
         """HNs due at t: first call after birth is full; the rest evaluate the policy gate."""
@@ -756,6 +794,8 @@ class Net:
         chA = self.ch[A].copy()
         if self.cfg.stf:
             return self._frozen_stf(A, idx, a, b, wu, chA)
+        if self.cfg.gate_syn:
+            return self._frozen_gsyn(A, idx, a, b, wu, chA)
 
         def states_fn(u):
             X = np.empty((len(u), n))
@@ -796,6 +836,31 @@ class Net:
             return X
 
         return states_fn, 2 * E + 8 * n + 10 * E
+
+    def _frozen_gsyn(self, A, idx, a, b, wu, chA):
+        """Frozen net with gating synapses. fwd flops/step 2E + 8n + 5 E_gate."""
+        n = len(A)
+        S = idx[self.src[A]]
+        fill = S >= 0
+        Sg = np.where(fill, S, n)
+        W = np.where(fill, self.w[A], 0.0)
+        G = (self.gt[A] == 1) & fill
+        E, Eg = int(fill.sum()), int(G.sum())
+
+        def states_fn(u):
+            X = np.empty((len(u), n))
+            x = np.zeros(n + 1)
+            if np.ndim(u) == 2:
+                u = np.asarray(u)[:, chA]
+            for t in range(len(u)):
+                wx = W * x[Sg]
+                dr = np.where(G, 0.0, wx).sum(1) + wu * u[t]
+                gg = np.prod(np.where(G, 1 / (1 + np.exp(-wx)), 1.0), 1)
+                x[:n] = (1 - a) * x[:n] + a * np.tanh(dr * gg + b)
+                X[t] = x[:n]
+            return X
+
+        return states_fn, 2 * E + 8 * n + 5 * Eg
 
     def frozen_stepper(self):
         """make_states_fn(B) of the frozen net for the free-run harness (B independent copies
@@ -967,6 +1032,9 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
     ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf))
     fwd = net.cnt["fwd"] + fwd_step * ev["T"]
     learn = net.cnt["obs"] + net.cnt["pol"]
+    if cfg.gate_syn:
+        Af = net.alive[:, None] & (net.src < net.cap)
+        out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
     if cfg.stf:
         E_ = net.edges()
         out.update(fwd_stf=net.cnt["fwd_stf"] + 10 * E_ * ev["T"], fwd_dev_stf=net.cnt["fwd_stf"],

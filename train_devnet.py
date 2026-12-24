@@ -65,7 +65,8 @@ def main():
 
     log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.obs_dim_for(cfg),
                                 "game": ("AMG" if cfg.task == "mg" else "G1syn" if cfg.syn_head
-                                         else "G1") + ("+gate" if cfg.gate else ""), "es": "elite_ga"}))
+                                         else "G1") + ("+gate" if cfg.gate else "")
+                                + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else ""), "es": "elite_ga"}))
     pool = Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
@@ -188,6 +189,8 @@ def main():
             + (f"| stf: fwd {r['fwd']:.3g} fwd_without_u {r['fwd'] - r['fwd_stf']:.3g} learn/fwd_dev_without_u "
                f"{r['learn'] / (r['fwd_dev'] - r['fwd_dev_stf']):.3f} fwd_step_without_u "
                f"{r['fwd_step_nostf']} U_mean {r['U_mean']:.3f} tau_mean {r['tau_mean']:.1f} " if cfg.stf else "")
+            + (f"| gate-syn: gating synapses {r['n_gate_syn']} of E {r['E']} (wired as gating "
+               f"{r['n_gate_wired']}) " if cfg.gate_syn else "")
             + f"| total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)

@@ -36,16 +36,18 @@ EDIT_SYN = N_OPS                      # --gate: HN op that runs the synapse head
 GATE_HN_OPS = np.array([NOOP, DIVIDE, WIRE, SET_BIAS, SET_LEAK, DIE, EDIT_SYN])
 GATE_FEAT = 6                         # mean, sd, lag-1, input corr, budget room, age
 GATE_KEY = 1 << 42                    # hash key offset for gate uniforms
+TYPE_KEY = 1 << 44                    # hash key offset for WIRE type-bit uniforms (--gate-syn)
 
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
-                 delay=False, cheap_hash=False, gate=False, stf=False):
+                 delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
         self.gate = bool(gate)
         self.stf = bool(stf)
+        self.gsyn = bool(gsyn)                               # + WIRE type logit (drive / gate)
         assert syn or not stf, "--stf needs --syn-head"
         assert not (stf and delay), "--stf and --delay are exclusive"
         assert syn or not gate, "--gate needs --syn-head"
@@ -54,11 +56,12 @@ class Spec:
         self.n_slots = 0 if syn else n_slots                 # syn head: no slot logits
         self.hn_ops = GATE_HN_OPS if self.gate else SYN_HN_OPS
         self.n_ops = len(self.hn_ops) if syn else N_OPS
-        self.n_out = self.n_ops + self.n_slots + 2           # op logits, slot logits, amount, count
+        self.n_out = self.n_ops + self.n_slots + 2 + int(self.gsyn)  # op, slot, amount, count[, type]
         self.shapes = [(obs_dim, hidden), (hidden,), (hidden, self.n_out), (self.n_out,)]
         self.n_u = self.n_ops + self.n_slots + 2             # uniforms per decision
         self.flops = (2 * (obs_dim * hidden + hidden * self.n_out) + 2 * hidden + self.n_out
-                      + 3 * (self.n_ops + self.n_slots) + 30 + hash_cost(self.n_u, self.cheap))
+                      + 3 * (self.n_ops + self.n_slots) + 30 + hash_cost(self.n_u, self.cheap)
+                      + (hash_cost(1, self.cheap) + 6 if self.gsyn else 0))
         self.syn_hn_flops = self.syn_flops = 0
         if self.syn:                     # synapse module: tanh(h@Vh + feat@Vf + c1) -> 3 outputs
             sh = syn_hidden              # (dw z, edit logit, cut logit); keep logit fixed at 0
@@ -114,8 +117,12 @@ class Spec:
         else:
             slot = np.argmax(z[:, no:no + self.n_slots] + g[:, no:], 1)
         nrm = np.sqrt(-2 * np.log(u[:, -2])) * np.cos(2 * np.pi * u[:, -1])
-        amt = np.tanh(z[:, -2] + AMT_NOISE * nrm)
-        cnt = np.tanh(z[:, -1])
+        ia = no + self.n_slots
+        amt = np.tanh(z[:, ia] + AMT_NOISE * nrm)
+        cnt = np.tanh(z[:, ia + 1])
+        if self.gsyn:                # WIRE type bit: gating with prob sigmoid(type logit)
+            ut = self.hu(ep_seed, t, TYPE_KEY + np.asarray(ids), 1)[:, 0]
+            self.last_type = (ut < 1 / (1 + np.exp(-z[:, ia + 2]))).astype(np.int64)
         if return_h:
             return op, slot, amt, cnt, h
         return op, slot, amt, cnt
