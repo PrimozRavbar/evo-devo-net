@@ -68,6 +68,8 @@ class Cfg:
     ema: float = 0.1
     leak0: float = 0.5
     wire_max: int = 4
+    cues: int = 2              # ctxrev only: cue input HNs (one-hot of the current pull's cue)
+    mask_syn: int = 0          # CONTROL only: mask EDIT_SYN and structural ops (motor-bias-only ceiling)
 
     def dict(self):
         return asdict(self)
@@ -114,12 +116,17 @@ def sleep_of(s01, d_min):
     return np.clip(np.round(2 ** (lo + (hi - lo) * s01)), d_min, D_MAX).astype(np.int64)
 
 
+def n_cues(cfg):
+    return cfg.cues if cfg.task == "ctxrev" else 0
+
+
 class Layout:
     def __init__(self, cfg: Cfg):
         H, W, k = cfg.H, cfg.W, cfg.k
         self.C = H * W
         ci, co = W // 2 - 2, W // 2 + 1
-        rows = H // 2 - (k + 1) // 2 + np.arange(k + 1)
+        n_in = k + 1 + n_cues(cfg)
+        rows = H // 2 - n_in // 2 + np.arange(n_in) if n_cues(cfg) else H // 2 - (k + 1) // 2 + np.arange(k + 1)
         self.inp = rows * W + ci
         orow = H // 2 - k // 2 + np.arange(k)
         self.out = orow * W + co
@@ -214,8 +221,9 @@ def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | Non
     L = L or cfg.lives
     spec = spec or Spec(cfg)
     pol = hand if hand is not None else theta_head(spec)(theta)
-    env = Bandit(L, cfg.task, cfg.k, seed, split)
+    env = Bandit(L, cfg.task, cfg.k, seed, split, cfg.cues)
     st = Life(cfg, L)
+    ncue = n_cues(cfg)
     lay, C, S, k = st.lay, st.lay.C, cfg.S, cfg.k
     cost = dict(fwd=0.0, obs=0.0, head=0.0, syn_feat=0.0, syn_mod=0.0, hist=0.0, struct=0.0)
     ops = np.zeros(N_OPS, np.int64)
@@ -226,6 +234,8 @@ def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | Non
     log = [] if trace else None
     li1 = np.arange(L)
     for t in range(env.T):
+        if ncue:            # cue of this pull, shown from its first tick until after its reward event
+            st.x[:, lay.inp[k + 1:]] = (env.cue[:, t][:, None] == np.arange(ncue)[None]).astype(float)
         for _ in range(cfg.ticks):
             st.tick()
             cost["fwd"] += st.fwd_flops_tick()
@@ -283,6 +293,9 @@ def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | Non
         if not window:
             mask[:, STRUCT] = False
         mask[lay.is_out[cc], DIE] = False
+        if cfg.mask_syn:                                                       # CONTROL only
+            mask[:, STRUCT] = False
+            mask[:, EDIT_SYN] = False
         op = np.argmax(np.where(mask, zh[:, :N_OPS] - np.log(-np.log(uo[:, :N_OPS])), -np.inf), 1)
         nz = np.sqrt(-2 * np.log(uo[:, -3])) * np.cos(2 * np.pi * uo[:, -2])
         amt = np.tanh(zh[:, N_OPS] + AMT_NOISE * nz)

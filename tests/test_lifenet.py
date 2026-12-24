@@ -84,3 +84,43 @@ def test_rl2_runs():
     sp = rl2.GRUSpec(2, 16)
     r = rl2.run_lives(sp.init(0), sp, "stat", 8, 1)
     assert np.isfinite(r["regret_mean"])
+
+
+def test_ctxrev_env():
+    b = E.Bandit(40, "ctxrev", 2, seed=4, C=4)
+    assert b.cue.max() <= 3 and b.cue.min() >= 0
+    for i in range(40):
+        for t in (0, b.swap[i] - 1):
+            bt = b.map[i, b.cue[i, t]]
+            assert b.p[i, t, bt] == 0.8 and b.p[i, t, 1 - bt] == 0.2
+        t = b.swap[i]
+        assert b.p[i, t, 1 - b.map[i, b.cue[i, t]]] == 0.8
+    assert np.allclose(b.best, 0.8)
+
+
+def test_ctxrev_cue_inputs_and_rev_layout_unchanged():
+    cfg = G.Cfg(task="ctxrev", cues=4, lives=6)
+    lay = G.Layout(cfg)
+    assert len(lay.inp) == 2 + 1 + 4 and not (G.Layout(cfg).is_in & G.Layout(cfg).is_out).any()
+    assert len(set(lay.inp) | set(lay.out) | set(lay.seed_hidden)) == 7 + 2 + cfg.n_seed
+    env = E.Bandit(6, "ctxrev", 2, 5, "train", 4)
+    seen = []
+    G.run_lives(G.Spec(cfg).init(0), cfg, 5, hook=lambda e: seen.append(e["st"].x[:, lay.inp[3:]].copy()))
+    for t, xc in enumerate(seen):
+        assert np.array_equal(xc.argmax(1), env.cue[:, t]) and np.allclose(xc.sum(1), 1)
+    rev = G.Layout(G.Cfg())
+    assert list(rev.inp) == [3 * 8 + 2, 4 * 8 + 2, 5 * 8 + 2]
+
+
+def test_mask_syn_control_is_bias_only():
+    cfg = G.Cfg(task="ctxrev", lives=6, mask_syn=1)
+    r = G.run_lives(G.Spec(cfg).init(3) * 3, cfg, 7)
+    assert r["E"] == 0 and r["ops"][[G.EDIT_SYN, G.WIRE, G.DIVIDE, G.DIE]].sum() == 0
+
+
+def test_rl2_ctxrev_and_percue_baselines():
+    sp = rl2.GRUSpec(2, 16, 2)
+    assert np.isfinite(rl2.run_lives(sp.init(0), sp, "ctxrev", 8, 1)["regret_mean"])
+    ra = E.run_agent(E.PerCue(E.RandomM, 2), 400, "ctxrev", C=2).mean()
+    sw = E.run_agent(E.PerCue(lambda: E.SWThompsonM(30), 2), 400, "ctxrev", C=2).mean()
+    assert 55 < ra < 65 and sw < 0.6 * ra

@@ -24,7 +24,8 @@ _C = {}
 
 def _init(a, cfg):
     _C["a"], _C["cfg"] = a, cfg
-    _C["spec"] = rl2.GRUSpec(cfg.k, a.gru_hidden) if a.model == "rl2" else G.Spec(cfg)
+    _C["spec"] = (rl2.GRUSpec(cfg.k, a.gru_hidden, G.n_cues(cfg)) if a.model == "rl2"
+                  else G.Spec(cfg))
 
 
 def _work(job):
@@ -71,10 +72,15 @@ def main():
             fh.flush()
 
     log("config " + json.dumps({**vars(a), "P": spec.P, "es": "elite_ga",
-                                "control": a.model != "g2"}))
-    base = {nm: E.run_agent(ag, N_TEST, cfg.task, cfg.k, TEST_SEED) for nm, ag in
-            [("random", Random()), ("ucb1", UCB1()), ("thompson", Thompson()),
-             ("sw_thompson30", E.SWThompson(30))]}
+                                "control": a.model != "g2" or bool(cfg.mask_syn)}))
+    if cfg.task == "ctxrev":
+        C = cfg.cues
+        agents = [("random", E.PerCue(E.RandomM, C)), ("percue_ucb1", E.PerCue(E.UCB1M, C)),
+                  ("percue_sw_thompson30", E.PerCue(lambda: E.SWThompsonM(30), C))]
+    else:
+        agents = [("random", Random()), ("ucb1", UCB1()), ("thompson", Thompson()),
+                  ("sw_thompson30", E.SWThompson(30))]
+    base = {nm: E.run_agent(ag, N_TEST, cfg.task, cfg.k, TEST_SEED, C=cfg.cues) for nm, ag in agents}
     log("baselines (test lives, CONTROL/reference) " + " ".join(
         f"{nm} {v.mean():.2f}+-{v.std() / np.sqrt(N_TEST):.2f}" for nm, v in base.items()))
     pool = Pool(a.workers, _init, (a, cfg)) if a.workers > 1 else None

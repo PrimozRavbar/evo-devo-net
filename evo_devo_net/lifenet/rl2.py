@@ -1,5 +1,5 @@
 """CONTROL: RL2-style GRU (hidden Hg) trained by the same ES (EliteGA) on the same lives.
-Input each pull: one-hot last action, last reward. Output: arm logits (CRN hash sampling as G2).
+Input each pull: one-hot last action, last reward (+ one-hot current cue on ctxrev). Output: arm logits (CRN hash sampling as G2).
 Not the system (no HNs, no development): reported only as a CONTROL bound."""
 import numpy as np
 
@@ -9,9 +9,9 @@ from evo_devo_net.lifenet.game import HASH, K_ACT
 
 
 class GRUSpec:
-    def __init__(self, k=2, hidden=16):
-        self.k, self.H, self.I = k, hidden, k + 1
-        H, I = hidden, k + 1
+    def __init__(self, k=2, hidden=16, cues=0):
+        self.k, self.H, self.I, self.C = k, hidden, k + 1 + cues, cues
+        H, I = hidden, k + 1 + cues
         self.shapes = [(I, 3 * H), (H, 3 * H), (3 * H,), (H, k), (k,)]
         self.P = sum(int(np.prod(s)) for s in self.shapes)
         self.flops = 2 * 3 * H * (I + H) + 3 * H + 4 * 3 * H + 6 * H + 2 * H * k + k * (HASH + 12)
@@ -36,13 +36,16 @@ def sig(x):
 
 def run_lives(theta, spec: GRUSpec, task, L, seed, split="train"):
     Wx, Wh, b, Wo, bo = spec.unpack(theta)
-    env = Bandit(L, task, spec.k, seed, split)
+    env = Bandit(L, task, spec.k, seed, split, max(spec.C, 1))
+    assert (spec.C > 0) == (task == "ctxrev")
     H = spec.H
     h = np.zeros((L, H))
     inp = np.zeros((L, spec.I))
     reg = np.zeros(L)
     li = np.arange(L)
     for t in range(env.T):
+        if spec.C:
+            inp[:, spec.k + 1:] = (env.cue[:, t][:, None] == np.arange(spec.C)[None])
         gx, gh = inp @ Wx + b, h @ Wh
         zr = sig(gx[:, :2 * H] + gh[:, :2 * H])
         zg, rg = zr[:, :H], zr[:, H:]
