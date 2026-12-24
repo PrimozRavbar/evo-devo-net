@@ -1,0 +1,3 @@
+config {"task": "rev", "k": 2, "H": 8, "W": 8, "S": 12, "R": 3, "n_seed": 8, "ticks": 5, "hist": 8, "hidden": 8, "d_min": 1, "call_cost": 0.0, "w_budget": 0.0, "lives": 32, "struct_pulls": 10, "dw": 0.5, "wmax": 4.0, "ema": 0.1, "leak0": 0.5, "wire_max": 4, "model": "hand3f", "gru_hidden": 16, "iters": 20, "rs_init": 16, "pairs": 8, "ga_mu": 2, "sigma": 0.1, "seed": 0, "workers": 1, "log": "runs/lifenet/hand3f_rev.log", "P": 337, "es": "elite_ga", "control": true}
+baselines (test lives, CONTROL/reference) random 59.82+-0.14 ucb1 15.40+-0.13 thompson 44.70+-0.38 sw_thompson30 15.87+-0.12
+TEST hand3f CONTROL regret 45.27+-0.56 N 13.0 E 120.0 calls 528 sleep 3.82 learn/fwd 3.415 | 15s

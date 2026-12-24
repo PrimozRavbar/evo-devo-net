@@ -1,0 +1,24 @@
+config {"task": "stat", "k": 2, "H": 8, "W": 8, "S": 12, "R": 3, "n_seed": 8, "ticks": 5, "hist": 8, "hidden": 8, "d_min": 1, "call_cost": 0.0, "w_budget": 0.0, "lives": 32, "struct_pulls": 10, "dw": 0.5, "wmax": 4.0, "ema": 0.1, "leak0": 0.5, "wire_max": 4, "model": "rl2", "gru_hidden": 16, "iters": 20, "rs_init": 16, "pairs": 8, "ga_mu": 2, "sigma": 0.1, "seed": 0, "workers": 1, "log": "runs/lifenet/smoke20_rl2_stat_s0.log", "P": 994, "es": "elite_ga", "control": true}
+baselines (test lives, CONTROL/reference) random 16.30+-0.38 ucb1 5.46+-0.08 thompson 2.82+-0.07 sw_thompson30 4.13+-0.08
+rs_init best min -18.10 mean -17.32 (genome 7 of 16) median -18.15 | 1s
+it 0 score top_parent -15.99 best -15.28 median -16.02 | regret top 15.99 | learn/fwd ep 0.001 cum 0.000 | lives 1568 | 0s
+it 1 score top_parent -16.29 best -15.42 median -16.83 | regret top 16.29 | learn/fwd ep 0.000 cum 0.000 | lives 2144 | 0s
+it 2 score top_parent -14.65 best -14.25 median -15.36 | regret top 14.65 | learn/fwd ep 0.000 cum 0.000 | lives 2720 | 0s
+it 3 score top_parent -12.78 best -12.13 median -13.68 | regret top 12.78 | learn/fwd ep 0.000 cum 0.000 | lives 3296 | 1s
+it 4 score top_parent -12.58 best -12.45 median -12.67 | regret top 12.58 | learn/fwd ep 0.000 cum 0.000 | lives 3872 | 1s
+it 5 score top_parent -14.14 best -13.58 median -14.18 | regret top 14.14 | learn/fwd ep 0.000 cum 0.000 | lives 4448 | 1s
+it 6 score top_parent -10.34 best -9.22 median -10.35 | regret top 10.34 | learn/fwd ep 0.000 cum 0.000 | lives 5024 | 1s
+it 7 score top_parent -17.86 best -14.86 median -19.20 | regret top 17.86 | learn/fwd ep 0.000 cum 0.000 | lives 5600 | 1s
+it 8 score top_parent -13.62 best -9.06 median -14.49 | regret top 13.62 | learn/fwd ep 0.000 cum 0.000 | lives 6176 | 0s
+it 9 score top_parent -9.34 best -8.47 median -10.15 | regret top 9.34 | learn/fwd ep 0.000 cum 0.000 | lives 6752 | 1s
+it 10 score top_parent -12.16 best -10.80 median -12.62 | regret top 12.16 | learn/fwd ep 0.000 cum 0.000 | lives 7328 | 1s
+it 11 score top_parent -13.82 best -12.30 median -14.96 | regret top 13.82 | learn/fwd ep 0.000 cum 0.000 | lives 7904 | 1s
+it 12 score top_parent -13.95 best -12.45 median -13.93 | regret top 13.95 | learn/fwd ep 0.000 cum 0.000 | lives 8480 | 1s
+it 13 score top_parent -11.53 best -9.83 median -11.80 | regret top 11.53 | learn/fwd ep 0.000 cum 0.000 | lives 9056 | 1s
+it 14 score top_parent -16.00 best -14.28 median -16.58 | regret top 16.00 | learn/fwd ep 0.000 cum 0.000 | lives 9632 | 1s
+it 15 score top_parent -8.70 best -7.76 median -11.85 | regret top 8.70 | learn/fwd ep 0.000 cum 0.000 | lives 10208 | 1s
+it 16 score top_parent -7.36 best -7.36 median -10.43 | regret top 7.36 | learn/fwd ep 0.000 cum 0.000 | lives 10784 | 1s
+it 17 score top_parent -12.37 best -11.96 median -14.14 | regret top 12.37 | learn/fwd ep 0.000 cum 0.000 | lives 11360 | 1s
+it 18 score top_parent -10.57 best -9.25 median -11.15 | regret top 10.57 | learn/fwd ep 0.000 cum 0.000 | lives 11936 | 1s
+it 19 score top_parent -4.25 best -4.25 median -5.83 | regret top 4.25 | learn/fwd ep 0.000 cum 0.000 | lives 12512 | 1s
+TEST top parent (1000 held-out lives) regret 9.56+-0.40 | P 994 | ES cum learn/fwd 0.000 | total 15s

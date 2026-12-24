@@ -1,0 +1,5 @@
+config {"task": "rev", "k": 2, "H": 8, "W": 8, "S": 12, "R": 3, "n_seed": 8, "ticks": 5, "hist": 8, "hidden": 8, "d_min": 1, "call_cost": 0.0, "w_budget": 0.0, "lives": 32, "struct_pulls": 10, "dw": 0.5, "wmax": 4.0, "ema": 0.1, "leak0": 0.5, "wire_max": 4, "model": "rl2", "gru_hidden": 16, "iters": 1, "rs_init": 4, "pairs": 8, "ga_mu": 2, "sigma": 0.1, "seed": 0, "workers": 1, "log": "runs/lifenet/smoke1_rl2_rev.log", "P": 994, "es": "elite_ga", "control": true}
+baselines (test lives, CONTROL/reference) random 59.82+-0.14 ucb1 15.40+-0.13 thompson 44.70+-0.38 sw_thompson30 15.87+-0.12
+rs_init best min -57.99 mean -57.76 (genome 1 of 4) median -59.69 | 0s
+it 0 score top_parent -58.67 best -57.06 median -58.67 | regret top 58.67 | learn/fwd ep 0.000 cum 0.000 | lives 800 | 0s
+TEST top parent (1000 held-out lives) regret 55.57+-0.21 | P 994 | ES cum learn/fwd 0.000 | total 0s
