@@ -72,3 +72,88 @@ def test_dual_ridge_matches_primal():
     Xc = Xd[:500] - Xd[:500].mean(0)
     w = np.linalg.solve(Xc.T @ Xc + lam0 * np.eye(Xd.shape[1]), Xc.T @ y)
     assert np.allclose(p_dual, (Z - Xd[:500].mean(0)) @ w, atol=1e-6)
+
+
+# ---- Mackey-Glass free-run harness (A-MG) ----
+from evo_devo_net.tasks2 import esn_fb as EF  # noqa: E402
+from evo_devo_net.tasks2 import freerun as F  # noqa: E402
+from evo_devo_net.tasks2 import mackey_glass as MG  # noqa: E402
+
+
+def test_mg_deterministic_and_range():
+    x = MG.mackey_glass(3000, raw=True)
+    assert np.array_equal(x, MG.mackey_glass(3000, raw=True))
+    assert 0.2 < x.min() < 0.6 and 1.2 < x.max() < 1.45        # MG17 attractor range
+    y = MG.mackey_glass(3000)
+    assert np.allclose(y, np.tanh(x - 1))
+    # chaotic, not periodic: autocorrelation at the quasi-period ~50 is well below 1
+    yc = y - y.mean()
+    ac = [np.dot(yc[:-L], yc[L:]) / np.dot(yc, yc) for L in range(40, 60)]
+    assert max(ac) < 0.95
+
+
+def test_mg_rk4_converges():
+    # dt halving changes the first 300 samples by little (fixed integrator is accurate)
+    tau = int(round(MG.TAU / MG.DT))
+    a = MG._integrate(300, tau, MG.SUB, MG.DT, MG.X0, MG.BETA, MG.GAMMA, MG.NEXP, 0)
+    b = MG._integrate(300, 2 * tau, 2 * MG.SUB, MG.DT / 2, MG.X0, MG.BETA, MG.GAMMA,
+                      MG.NEXP, 0)
+    c = MG._integrate(300, 4 * tau, 4 * MG.SUB, MG.DT / 4, MG.X0, MG.BETA, MG.GAMMA,
+                      MG.NEXP, 0)
+    e1, e2 = np.max(np.abs(a - b)), np.max(np.abs(b - c))
+    assert e1 < 3e-4 and 3 < e1 / e2 < 5        # 2nd order (linear delay interpolation)
+
+
+def test_freerun_splits_disjoint():
+    tr = set(range(0, F.TRAIN_WASH + F.TRAIN_LEN + 1))
+    v = [set(range(s, s + F.WIN)) for s in F.starts("val")]
+    te = [set(range(s, s + F.WIN)) for s in F.starts("test")]
+    allw = [tr] + v + te
+    for i in range(len(allw)):
+        for j in range(i + 1, len(allw)):
+            assert not (allw[i] & allw[j])
+    assert max(F.starts("test")) + F.WIN <= F.T_TOTAL
+
+
+def test_freerun_perfect_and_trivial():
+    y = F.series()
+
+    def mk_perfect(B):
+        # perfect model of the series: locate u by nearest value, emit the next sample
+        order = np.argsort(y[:-1])
+        ys = y[order]
+
+        def step(u):
+            k = np.clip(np.searchsorted(ys, u), 1, len(ys) - 1)
+            k = np.where(np.abs(ys[k - 1] - u) < np.abs(ys[k] - u), k - 1, k)
+            return y[order[k] + 1][:, None]
+        return step
+
+    r = F.evaluate_freerun(mk_perfect, alphas=np.array([1e-12]))
+    assert r["vpt_test"] == F.HORIZON and r["vpt_val"] == F.HORIZON
+
+    def mk_const(B):
+        return lambda u: np.ones((len(u), 1))
+    r = F.evaluate_freerun(mk_const, alphas=np.array([1e-6]))
+    assert r["vpt_test"] < 20
+
+
+def test_freerun_esn_fb_reaches_hundreds():
+    mk, _ = EF.make_esn_fb(200, 0.9, 0.5, 0.3, 0.2, seed=0)
+    r = F.evaluate_freerun(mk, do_test=False)
+    assert r["vpt_val"] > 200
+
+
+def test_delay_esn_causal_and_dmax1_equivalent():
+    mk1, _ = EF.make_esn_fb(50, 0.9, 0.5, 0.3, 0.1, seed=3)
+    s1 = mk1(2)
+    u = np.random.default_rng(0).uniform(-0.5, 0.3, 40)
+    X = np.array([s1(np.array([v, v])) for v in u])
+    assert np.allclose(X[:, 0], X[:, 1])
+    mk8, _ = EF.make_esn_fb(50, 0.9, 0.5, 0.3, 0.1, dmax=8, seed=3)
+    s8a, s8b = mk8(1), mk8(1)
+    u2 = u.copy()
+    u2[25:] = 0
+    Xa = np.array([s8a(np.array([v]))[0] for v in u])
+    Xb = np.array([s8b(np.array([v]))[0] for v in u2])
+    assert np.allclose(Xa[:25], Xb[:25]) and not np.allclose(Xa[25:], Xb[25:])
