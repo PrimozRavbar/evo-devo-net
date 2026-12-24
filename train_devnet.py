@@ -165,7 +165,7 @@ def main():
         f"fwd {r['fwd']:.3g} fwd_dev {r['fwd_dev']:.3g}) learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} "
         f"(obs_hn {r['obs'] - r['obs_syn']:.3g} pol_hn {r['pol'] - r['pol_syn']:.3g} syn_feat "
         f"{r['obs_syn']:.3g} syn_mod {r['pol_syn']:.3g} n_syn {r['n_syn']} per-syn feat {r['obs_syn'] / max(r['n_syn'], 1):.0f} mod "
-        f"{(r['pol_syn'] - spec.syn_hn_flops * r['calls']) / max(r['n_syn'], 1):.0f} syn_ops "
+        f"{(r['pol_syn'] - spec.syn_hn_flops * (r['ops'][8] if cfg.gate else r['calls'])) / max(r['n_syn'], 1):.0f} syn_ops "
         f"{r['syn_ops']} calls {r['calls']}) "
         f"readout/fwd {r['readout'] / r['fwd']:.2f}{gstr([r])}"
         f" | total {time.time() - t0:.0f}s")
