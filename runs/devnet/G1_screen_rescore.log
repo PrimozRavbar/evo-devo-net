@@ -1,0 +1,22 @@
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2024 nrmse_test 0.0803 nrmse_val 0.0952 N 899 E 2272 learn/fwd_dev 1.025
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2025 nrmse_test 0.0993 nrmse_val 0.1195 N 856 E 2176 learn/fwd_dev 1.018
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2026 nrmse_test 0.0872 nrmse_val 0.1210 N 907 E 2244 learn/fwd_dev 1.026
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2027 nrmse_test 0.1180 nrmse_val 0.1283 N 902 E 2402 learn/fwd_dev 1.015
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2028 nrmse_test 0.1309 nrmse_val 0.1699 N 873 E 2136 learn/fwd_dev 1.029
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2029 nrmse_test 0.1752 nrmse_val 0.2302 N 883 E 2117 learn/fwd_dev 1.017
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2030 nrmse_test 0.1249 nrmse_val 0.1517 N 916 E 2274 learn/fwd_dev 1.017
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2031 nrmse_test 0.0868 nrmse_val 0.1044 N 869 E 2202 learn/fwd_dev 1.023
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2032 nrmse_test 0.1060 nrmse_val 0.1484 N 890 E 2100 learn/fwd_dev 1.017
+RESCORE runs/devnet/G1_screen_s0.log dev_seed 2033 nrmse_test 0.0902 nrmse_val 0.1252 N 888 E 2138 learn/fwd_dev 1.020
+RESCORE SUMMARY runs/devnet/G1_screen_s0.log dev seeds 2024-2033: nrmse_test mean 0.1099 sd 0.0273 min 0.0803 max 0.1752 | N mean 888 | learn/fwd_dev mean 1.021 | P 731
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2024 nrmse_test 0.2476 nrmse_val 0.2791 N 671 E 1801 learn/fwd_dev 0.965
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2025 nrmse_test 0.3433 nrmse_val 0.3956 N 682 E 1919 learn/fwd_dev 0.976
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2026 nrmse_test 0.3540 nrmse_val 0.3611 N 750 E 2133 learn/fwd_dev 0.976
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2027 nrmse_test 0.2945 nrmse_val 0.3402 N 667 E 1693 learn/fwd_dev 1.007
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2028 nrmse_test 0.3189 nrmse_val 0.3824 N 679 E 1770 learn/fwd_dev 0.987
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2029 nrmse_test 0.2844 nrmse_val 0.3209 N 688 E 1588 learn/fwd_dev 1.010
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2030 nrmse_test 0.2900 nrmse_val 0.3193 N 688 E 1991 learn/fwd_dev 0.984
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2031 nrmse_test 0.2952 nrmse_val 0.3684 N 698 E 1886 learn/fwd_dev 0.997
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2032 nrmse_test 0.2095 nrmse_val 0.2557 N 671 E 1828 learn/fwd_dev 0.976
+RESCORE runs/devnet/G1_screen_s1.log dev_seed 2033 nrmse_test 0.2668 nrmse_val 0.3282 N 720 E 2050 learn/fwd_dev 0.974
+RESCORE SUMMARY runs/devnet/G1_screen_s1.log dev seeds 2024-2033: nrmse_test mean 0.2904 sd 0.0408 min 0.2095 max 0.3540 | N mean 691 | learn/fwd_dev mean 0.985 | P 731

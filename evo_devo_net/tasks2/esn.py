@@ -79,3 +79,33 @@ def make_random_leaky(N, rho, in_scale, frac_in, seed, fanin=10, leak_lo=0.1, le
         return X
 
     return states_fn, 2 * N * fanin + 8 * N
+
+
+def make_esn_bias(N, edges_per_node, rho, in_scale, leak, bias_scale, seed):
+    """CONTROL ESN with bias and optional leak spread: x <- (1-a) x + a tanh(W x + b + w_in u).
+    W: N*edges_per_node nonzeros ~U[-1,1] at random positions (edges_per_node may be fractional),
+    rescaled to spectral radius rho; w_in ~U[-1,1]*in_scale (all neurons); b ~U[-1,1]*bias_scale;
+    leak: a float (all neurons) or 'U' (a_i ~U[0.1, 1])."""
+    rng = np.random.default_rng(seed)
+    edges = min(int(round(N * edges_per_node)), N * N)
+    idx = rng.choice(N * N, size=edges, replace=False)
+    W = sp.csr_matrix((rng.uniform(-1, 1, edges), (idx // N, idx % N)), shape=(N, N))
+    try:
+        r = abs(spla.eigs(W, k=1, which="LM", return_eigenvectors=False, maxiter=5000,
+                          tol=1e-6, v0=np.ones(N))[0])           # deterministic start
+    except Exception:
+        r = np.max(np.abs(np.linalg.eigvals(W.toarray())))
+    W = (W * (rho / max(r, 1e-12))).tocsr()
+    w_in = rng.uniform(-1, 1, N) * in_scale
+    b = rng.uniform(-1, 1, N) * bias_scale
+    a = rng.uniform(0.1, 1.0, N) if leak == "U" else np.full(N, float(leak))
+
+    def states_fn(u):
+        X = np.empty((len(u), N))
+        x = np.zeros(N)
+        for t in range(len(u)):
+            x = (1 - a) * x + a * np.tanh(W @ x + b + w_in * u[t])
+            X[t] = x
+        return X
+
+    return states_fn, 2 * edges + 8 * N
