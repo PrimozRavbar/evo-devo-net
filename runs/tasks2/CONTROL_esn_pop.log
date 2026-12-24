@@ -1,0 +1,4 @@
+count: ESN N=500 best acc 0.256  majority-class 0.044
+repeat: ESN N=500 best acc 1.000  majority-class 0.255
+
+[exited with code 124]
