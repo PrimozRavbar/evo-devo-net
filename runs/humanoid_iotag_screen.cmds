@@ -1,0 +1,1 @@
+--env humanoid --H 13 --W 2048 --R 2 --hidden 11 --T-g 500 --T-s 1000 --det 2 --norm 1 --morph 1 --multi-divide 1 --sched birth2 --t2 100 --bundle 24 --obs-lazy 1 --io-fold 1 --wire-R 8 --es elite_ga --pairs 16 --sigma 0.05 --init-scale 3.0 --eval-seeds 2 --rs-init 64 --workers 1 --iters 20 --sf-wire 1 --sf-init 1 --sensor-once 1 --staged-heads 1 --io-tag 16
