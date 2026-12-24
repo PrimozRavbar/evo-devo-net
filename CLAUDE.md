@@ -26,26 +26,25 @@
   reported only as a control.
 
 ## Nomenclature
-- **Task** = the environment the net is scored on (cheetah, MinAtar SpaceInvaders, ...).
+- **Task** = the environment the net is scored on (e.g. NARMA, POPGym, SHD).
 - **Game** = the rules between HNs (observations, actions, neuron model, signals, costs, birth/death,
   I/O layout, episode structure). Researchers propose games; tasks are chosen by the main session.
 
-## Current task: Humanoid Genome (branch `pixel-genome`)
-- **Task (main session, 2026-12-23):** gymnasium Humanoid-v5 (348 inputs, 17 actions, dense reward):
-  the harder sibling of the cheetah, where the genome worked. ES is known to solve it in ~24M steps
-  (ARS, Salimans ES). Next: dm_control dog-run (223 in, 38 out). MinAtar closed (see brief).
-- **Genome:** same as the cheetah full run (morph, birth2, bundle WIRE + count head, multi-divide,
-  norm, elite_ga + rs-init): one sensor HN per input, one motor HN per action, ~16 hidden.
-- **Yardstick (CONTROL, FROZEN 2026-12-23):** PPO 5M, deterministic held-out 16: 256x256 s0 536.19, s1 600.89 -> Y = 568.5, threshold 446.3. Also report vs PPO h8 (874.37/679.95 -> 777.2, 0.785x = 610.1), since h8 beat 256x256. PPO is unconverged (falls at 63-260 steps): weak yardstick.
-- **Success:** held-out mean >= 0.785 x Y in every seed, N >> P, learning cost < 0.1x forward,
-  within 24M env steps per seed.
-- **Pre-checks never gate a task.** Any check or control must pass on the cheetah first.
-
-## Roadmap (USER, 2026-12-23)
-- Current phase: optimize score, cost and N/P together; work very hard, then settle on the best
-  solution found and compare it to PPO.
-- Next phase (later): evolution -> development -> PPO on the developed net. Goal: evolve, through
-  development, the topology that minimizes PPO's cost (and maximizes its score) on the final net.
+## Direction (USER, 2026-12-24)
+- Cheetah and Humanoid dropped. New tasks: ones that need complex neural dynamics and are hard for
+  standard training (reservoir benchmarks, memory RL, spiking temporal, within-episode adaptation).
+  Literature check in progress; first task not chosen yet.
+- Two regimes on the same tasks:
+  (A) develop -> train: a longer, shared-policy-driven development (several calls per HN) builds a
+  larger net; then any learner may train it (local rules, ridge readout, BPTT, PPO). Claim: the
+  developed net trains much more efficiently than standard nets. Count ES + development + training
+  cost (or show ES amortises by reuse); report score at training step 0 separately.
+  (B) lifelong: the shared policy (ES) is the only learner; HNs keep deciding all life.
+- The framework rules (no backprop, policy decides every change) apply to development and to (B);
+  in (A) the post-development learner is allowed by user direction.
+- Nothing HyperNEAT/NEAT-like: no coordinate->weight queries, no genome-chosen per-connection rules,
+  no direct topology evolution. Frequent policy calls allowed; score first, then cost, then N/P.
+- Pre-checks never gate a task. Calibrate checks on a known-solvable case of the same task.
 
 ## Framework vs rules
 - The framework above is fixed. The rules of the game (HN observations, actions, neuron model,
