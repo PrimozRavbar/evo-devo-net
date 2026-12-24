@@ -9,3 +9,4 @@ genome 6: acc_val 0.3635 0.3433 0.3567 0.3269 0.3308 0.3481 0.3644 0.3500 | mean
 genome 7: acc_val 0.3779 0.3548 0.3490 0.3442 0.3606 0.3567 0.3337 0.3356 | mean 0.3516 sd 0.0144
 genome 8: acc_val 0.3490 0.3462 0.3490 0.3356 0.3577 0.3317 0.3413 0.3327 | mean 0.3429 sd 0.0092
 within-genome sd (mean) 0.0128 between-genome sd (of means) 0.0031 R 4.15 | per-seed mean over genomes 0.3624 0.3490 0.3449 0.3313 0.3505 0.3431 0.3573 0.3387
+[sigma 0.05, recomputed from the lines above] genome x seed interaction sd 0.0089 (residual after genome + seed means) between-genome sd 0.0031 ratio 2.89 | sd of a genome mean over 8 shared seeds 0.0032

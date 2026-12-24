@@ -84,7 +84,7 @@ class Cfg:
     n_val: int = 20                   # pop tasks: val episodes of the ES fitness
     auto_L: int = 52                  # popauto: Autoencode length for development + fitness
     auto_L_test: int = 0              # 1: TEST also on auto_L (else AutoencodeEasy, L = 52)
-    birth_order: int = 0              # 1: lineage depth obs (4-dim) + parent as WIRE candidate
+    birth_order: int = 0              # 1: lineage depth obs (4-dim), observation only
 
     def dict(self):
         return asdict(self)
@@ -580,11 +580,6 @@ class Net:
             free = np.flatnonzero(self.src[i] == self.cap)
             box = self._box(i)[0]
             cand = box[box >= 0]
-            if c.birth_order:                               # parent: one extra candidate
-                pa = self.parent[i]
-                if pa >= 0 and self.alive[pa] and not np.isin(pa, cand):
-                    cand = np.append(cand, pa)
-                    self.cnt["parent_extra"] = self.cnt.get("parent_extra", 0) + 1
             cand = cand[(cand != i) & ~np.isin(cand, self.src[i])]
             n = min(1 + int((cnt + 1) / 2 * 7.999), len(free), len(cand))
             if n <= 0:
@@ -1086,7 +1081,6 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
     learn = net.cnt["obs"] + net.cnt["pol"]
     out["depth_strong"] = strong_depth(net)
     out["lineage_max"] = int(net.depth[net.alive].max())
-    out["parent_extra"] = int(net.cnt.get("parent_extra", 0))
     if cfg.gate_syn:
         Af = net.alive[:, None] & (net.src < net.cap)
         out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])

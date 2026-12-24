@@ -43,6 +43,11 @@ def main():
     lines = [f"es_noise theta {a.theta} sigma {a.sigma} genomes {len(ths)} (0 = theta) seeds {a.m}"]
     lines += [f"genome {g}: acc_val " + " ".join(f"{v:.4f}" for v in sc[g]) +
               f" | mean {sc[g].mean():.4f} sd {sc[g].std(ddof=1):.4f}" for g in range(len(ths))]
+    res = sc - sc.mean(0, keepdims=True) - sc.mean(1, keepdims=True) + sc.mean()
+    inter = np.sqrt((res ** 2).sum() / ((sc.shape[0] - 1) * (sc.shape[1] - 1)))
+    lines.append(f"genome x seed interaction sd {inter:.4f} (residual after genome + seed means) "
+                 f"between-genome sd {between:.4f} ratio {inter / between:.2f} | sd of a genome mean "
+                 f"over {a.m} shared seeds {inter / np.sqrt(a.m):.4f}")
     lines.append(f"within-genome sd (mean) {within:.4f} between-genome sd (of means) {between:.4f} "
                  f"R {within / between:.2f} | per-seed mean over genomes "
                  + " ".join(f"{v:.4f}" for v in sc.mean(0)))
