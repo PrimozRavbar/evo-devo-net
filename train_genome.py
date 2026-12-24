@@ -114,6 +114,15 @@ def pixel_detail(cfg):
                                   if cfg.io_fold else "(fixed sensor/motor cells, so (ey, ex) from a given decider encodes which sensor / motor cell)") +
                                f"; computed only for made axons (<= count-head n), {SF_AXON_FL} ops each (read x_j + offset + field + "
                                f"clip) in learn_fl; head flops in pol_fl; b = c = d = 0 -> identical to sf_wire 0")
+    if cfg.io_tag:
+        from evo_devo_net.genome.iotag import tag_table
+        sp_ = cfg.spec()
+        d["io_tag_detail"] = dict(tag_table(cfg.env, cfg.io_tag)[2], uses=(
+            f"(1) key-ranked WIRE score += kt . tag_j (tag-key head {cfg.io_tag} outputs, init N(0,1)/sqrt(hidden) from rng [seed, 999, 2]); "
+            + ("(2) sf-wire field += e . tag_j (e head tanh, " + ("random N(0,1)/sqrt(hidden) from rng [seed, 999, 3]" if cfg.sf_init else "zero init")
+               + "); " if cfg.sf_wire else "") + f"(3) own tag appended to the policy obs ({cfg.io_tag} dims, 0 for hidden)"),
+            P_with_tag=sp_.P, P_without_tag=GameConfig(**{**cfg.dict(), "io_tag": 0}).spec().P,
+            cost="obs copy D+1 per decider, head flops per WIRE call (as executed), 2D per ranked candidate, 2D per made axon (sf), all in learn_fl")
     if cfg.io_fold:
         from evo_devo_net.genome.humanoid import FOLD_COLS, fold_reach
         d["io_fold_detail"] = (f"compact I/O fold (fixed function of obs/action index only): sensor k at block row k // {FOLD_COLS}, col "

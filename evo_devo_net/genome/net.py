@@ -372,7 +372,8 @@ def wake_events(ev_cell, ev_kind, n_ev, t, H, W, R, role, quiet, asleep, wake_t,
 @njit
 def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_src, in_w, in_cnt,
               out_dst, out_cnt, H, W, R, FI, FO, t, base, done, quiet, birth_role, multi, FI_m,
-              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0, wR=0, sfw=0, sf=None):
+              morph, m, chem, m_out, key, ev_cell, ev_kind, ev_n, wn, wm, recv=0, wR=0, sfw=0, sf=None,
+              tagD=0, tg=None, tk=None, te=None):
     """Apply each decider's sampled op in id order. Invalid ops are no-ops. done[op] counts the
     ops that changed the net. This is the only function that writes the net after the seed.
     Returns its own op count (checks, scans, searches, writes).
@@ -391,7 +392,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
     j -> i, or sender-owned i -> j, sector or key-ranked) gets its own weight w_j = clip(ws * (a + b x_j + c ey / r + d ex / r),
     +-wm), j = the other end (source if recv, target if sender-owned), x_j = j's current activity, (ey, ex) = j's offset
     from the decider i, r = scan radius (wR or R); computed only for made axons
-    (SF_AXON_FL = 16 ops each: read x_j, offset, field, clip). b = c = d = 0 gives the same weight as the bundle weight ws * a."""
+    (SF_AXON_FL = 16 ops each: read x_j, offset, field, clip). b = c = d = 0 gives the same weight as the bundle weight ws * a.
+    tagD > 0 (--io-tag D, morph key-ranked WIRE only): tg (C, D) fixed public I/O tags (0 for hidden), tk (n, D) the policy's
+    tag-key head: candidate score += tk[n] . tg[j] (2 D ops per candidate); with sfw, te (n, D) the policy's e head: field
+    += te[n] . tg[j] (2 D ops per made axon). tagD = 0: identical to before."""
     fl = 0
     es = EDIT_SCALE * (wm / W_MAX)
     ws = WIRE_SCALE * (wm / W_MAX)
@@ -449,6 +453,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                             sc += key[n, k] * m[j, k]
                         sc += key[n, 4] * chem[0, j] + key[n, 5] * chem[1, j]
                         fl += 2 * KEY_DIM
+                        if tg is not None:                                 # --io-tag: tag-key head . target tag
+                            for k in range(tagD):
+                                sc += tk[n, k] * tg[j, k]
+                            fl += 2 * tagD
                     cand[nc] = j
                     score[nc] = sc
                     nc += 1
@@ -464,8 +472,16 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                 wj = w
                 if sf is not None:
                     if sfw:                                                # signed field over (x_j, offset / r)
-                        wj = min(max(ws * (a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rw)
-                                           + sf[n, 2] * ((j % W - x0) / rw)), -wm), wm)
+                        v = a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rw) + sf[n, 2] * ((j % W - x0) / rw)
+                        if tg is not None:                                 # --io-tag: + e . tag_j
+                            if te is not None:
+                                if tagD > 0:
+                                    et = 0.0
+                                    for k in range(tagD):
+                                        et += te[n, k] * tg[j, k]
+                                    v += et
+                                    fl += 2 * tagD
+                        wj = min(max(ws * v, -wm), wm)
                         fl += SF_AXON_FL
                 in_src[i, in_cnt[i]] = j
                 in_w[i, in_cnt[i]] = wj
@@ -527,6 +543,10 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                         sc += key[n, k] * m[j, k]
                     sc += key[n, 4] * chem[0, j] + key[n, 5] * chem[1, j]
                     fl += 2 * KEY_DIM
+                    if tg is not None:                                     # --io-tag: tag-key head . target tag
+                        for k in range(tagD):
+                            sc += tk[n, k] * tg[j, k]
+                        fl += 2 * tagD
                     cand[nc] = j
                     score[nc] = sc
                     nc += 1
@@ -541,8 +561,16 @@ def apply_ops(dec, op, slot, dy, dx, amt, x, ema_m, ema_v, bias, born, role, in_
                 wj = w
                 if sf is not None:
                     if sfw:                                                # signed field over (target x_j, offset / r)
-                        wj = min(max(ws * (a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rs)
-                                           + sf[n, 2] * ((j % W - x0) / rs)), -wm), wm)
+                        v = a + sf[n, 0] * x[j] + sf[n, 1] * ((j // W - y0) / rs) + sf[n, 2] * ((j % W - x0) / rs)
+                        if tg is not None:                                 # --io-tag: + e . tag_j
+                            if te is not None:
+                                if tagD > 0:
+                                    et = 0.0
+                                    for k in range(tagD):
+                                        et += te[n, k] * tg[j, k]
+                                    v += et
+                                    fl += 2 * tagD
+                        wj = min(max(ws * v, -wm), wm)
                         fl += SF_AXON_FL
                 in_src[j, in_cnt[j]] = i
                 in_w[j, in_cnt[j]] = wj

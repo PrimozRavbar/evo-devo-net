@@ -14,6 +14,7 @@ from .net import (SENSOR, SF_HEADS, HNID_DIM, HNID_T, N_OPS_RF, RF_RADII, RF_RMA
 from .net import (BUNDLE, ELIG_OBS, ELIG_RATE, EV_BIRTH, KEY_DIM, M_DIM, MULTI_CAP, N_OPS, N_OPS_ALL, N_OPS_TOT, N_SLOTS, OBS_DIM,
                   OBS_MORPH, SLEEP, Net, apply_ops, birth1e_trigger, build_obs, elig_obs, elig_update, ema_update, wake_events)
 from .policy import PolicySpec, hash_uniform
+from .iotag import check_newborn, check_no_child_tag
 
 
 @dataclass
@@ -130,6 +131,11 @@ class GameConfig:
                                    #    hidden/motor HNs unchanged (schedule rule; the policy still decides every op)
     sf_init: int = 0               # 1 (needs sf_wire): Wsf initialised like the other output heads (N(0,1)/sqrt(hidden), bias 0), from
                                    #    rng [seed, 999, 1] (separate stream: all other params identical to sf_init 0); 0: heads zero
+    io_tag: int = 0                # D > 0 (cheetah/humanoid, morph): fixed public tag (iotag.py) on every seed sensor/motor HN (one-hot
+                                   #    quantity type + seeded code per joint/body; hidden and children 0). Enters (1) key-ranked WIRE:
+                                   #    score += kt . tag_j (policy tag-key head kt, D outputs); (2) with sf_wire: field += e . tag_j
+                                   #    (policy e head, D outputs, tanh; random under sf_init, else 0); (3) own tag appended to the obs.
+                                   #    All extra obs copies, head flops and dot products in learn_fl. 0: off (bitwise identical)
 
     def wc(self) -> int:
         return 1 if (self.wire_count or self.bundle > BUNDLE) else 0
@@ -138,6 +144,13 @@ class GameConfig:
         return self.fan_out if self.fan_out > 0 else self.FO
 
     def net(self) -> Net:
+        n = self._net()
+        if self.io_tag:
+            from .iotag import attach
+            attach(n, self.env, self.io_tag)
+        return n
+
+    def _net(self) -> Net:
         if self.env == "minatar":
             assert not self.io_fold, "io_fold: humanoid only"
             assert self.sensor_code in ("pm1", "01"), self.sensor_code
@@ -168,15 +181,19 @@ class GameConfig:
         e = ELIG_OBS if self.elig_obs else 0                               # trace obs appended last
         assert self.hn_id in (0, HNID_DIM), f"hn_id: 0 or {HNID_DIM}"
         e += self.hn_id + (self.n_op_logits() if self.lat_sig else 0)      # then id, then lateral op histogram
+        assert self.io_tag >= 0 and (not self.io_tag or (self.morph and self.env in ("cheetah", "humanoid"))), \
+            "io_tag: morph, cheetah/humanoid"
+        e += self.io_tag                                                   # own I/O tag last
+        tg = dict(n_tag=self.io_tag, tag_e=1 if (self.io_tag and self.sf_wire) else 0)
         no = self.n_op_logits()
         rf = 1 if self.rf_wire else 0
         assert self.sf_wire in (0, 1) and (not self.sf_wire or not self.rf_wire), "sf_wire: no rf_wire"
         sf = SF_HEADS if self.sf_wire else 0
         assert self.sf_init in (0, 1) and (not self.sf_init or self.sf_wire), "sf_init: needs sf_wire"
         if self.morph:
-            sp = PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf, n_sf=sf)
+            sp = PolicySpec(self.hidden, self.R, OBS_DIM + OBS_MORPH + e, no, M_DIM + KEY_DIM, n_count=c, rf_head=rf, n_sf=sf, **tg)
         else:
-            sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf, n_sf=sf)
+            sp = PolicySpec(self.hidden, self.R, OBS_DIM + e, no, n_count=c, rf_head=rf, n_sf=sf, **tg)
         sp.sf_init = self.sf_init
         assert self.op_set in ("all", "divwire"), self.op_set
         assert self.wire_R >= 0 and (self.wire_R == 0 or not self.motor_mean), "wire_R: no motor_mean"
@@ -190,7 +207,8 @@ class GameConfig:
         if self.staged_heads:
             from .policy import blas_order_ok
             assert not (self.sleep or self.rf_wire), "staged_heads: not with sleep / rf_wire"
-            assert blas_order_ok(sp.hidden, sp.n_out) and (not sf or blas_order_ok(sp.hidden, sf)), \
+            assert blas_order_ok(sp.hidden, sp.n_out) and (not sf or blas_order_ok(sp.hidden, sf)) and \
+                (not self.io_tag or blas_order_ok(sp.hidden, self.io_tag)), \
                 "staged_heads: BLAS order not reproduced at this hidden width"
             sp.staged = 1
             sp.needs = self.arg_needs(no)
@@ -207,6 +225,12 @@ class GameConfig:
         if self.sf_wire:
             nd["sf"] = np.zeros(no, np.bool_)
             nd["sf"][WIRE] = True                                          # field heads read only by WIRE
+        if self.io_tag:                                                    # tag heads read only by (key-ranked) WIRE
+            nd["tkey"] = np.zeros(no, np.bool_)
+            nd["tkey"][WIRE] = True
+            if self.sf_wire:
+                nd["te"] = np.zeros(no, np.bool_)
+                nd["te"][WIRE] = True
         nd["slot"][[EDIT_W, CUT]] = True
         nd["amt"][[EDIT_W, WIRE, SET_BIAS]] = True
         if self.wc():
@@ -482,6 +506,10 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
         radii = np.array(RF_RADII, np.int64)
     off = OBS_DIM + (OBS_MORPH if cfg.morph else 0) + (ELIG_OBS if cfg.elig_obs else 0)
     id_off, lat_off = off, off + cfg.hn_id
+    tag_off = lat_off + (cfg.n_op_logits() if cfg.lat_sig else 0)         # --io-tag: own tag, last obs block
+    TD = cfg.io_tag
+    if TD:
+        assert tag_off + TD == spec.obs_dim and net.iotag.shape == (net.C, TD)
     n_lo = cfg.n_op_logits()
     if cfg.hn_id:                                                          # birth index: seed HNs 0.. in cell order (one-off)
         bidx = np.full(net.C, -1, np.int64)
@@ -645,6 +673,9 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 learn_fl += dec.size * (12 * cfg.hn_id + 4)
             if cfg.lat_sig:
                 learn_fl += lat_obs(dec, obs, lat_off, n_lo, t, net.role, last_op, last_t, cfg.H, cfg.W, cfg.R)
+            if TD:                                                         # own fixed tag (0 for hidden): D copies per decider
+                obs[:, tag_off:tag_off + TD] = net.iotag[dec]
+                learn_fl += dec.size * (TD + 1)
             if trace is not None and (cfg.hn_id or cfg.lat_sig):
                 trace.setdefault("obs", []).append((t, dec.copy(), obs.copy()))
             obs_fl += learn_fl - l_o0
@@ -655,6 +686,13 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                 u = episode_uniforms(cfg, ep_seed, t, dec, spec.n_u)
                 acted = spec.act(theta, obs, u, extra=bool(cfg.morph))
                 fl_call = dec.size * spec.flops
+            tk = te = None
+            if TD:                                                         # tag heads: last outputs (kt, then e with sf_wire)
+                if spec.tag_e:
+                    te = np.ascontiguousarray(acted[-1])
+                    acted = acted[:-1]
+                tk = np.ascontiguousarray(acted[-1])
+                acted = acted[:-1]
             if spec.n_sf:                                                      # sf heads (b, c, d): last output
                 sfh = np.ascontiguousarray(acted[-1])
                 acted = acted[:-1]
@@ -696,12 +734,14 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                       net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                      ev_cell, ev_kind, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R, cfg.sf_wire, sfh) if (cfg.sleep or b2) else \
+                      ev_cell, ev_kind, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R, cfg.sf_wire, sfh,
+                      *((TD, net.iotag, tk, te) if TD else ())) if (cfg.sleep or b2) else \
                       apply_ops(dec, op, slot, dy, dx, amt, net.x, net.ema_m, net.ema_v, net.bias, net.born, net.role,
                       net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
                       cfg.H, cfg.W, cfg.R, cfg.FI, cfg.fo(), t, base, done, net.quiet,
                       net.birth_role, cfg.multi_divide, net.FI_m, cfg.morph, net.m, net.chem, m_out, key,
-                      no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R, cfg.sf_wire, sfh)
+                      no_ev, no_ev, ev_n, wn, cfg.w_max, cfg.wire_recv, cfg.wire_R, cfg.sf_wire, sfh,
+                      *((TD, net.iotag, tk, te) if TD else ()))
             if rf:                                                         # receptive-field WIRE (after the other ops, id order)
                 learn_fl += 2 * dec.size + rf_wire_apply(dec, born0, op, slot, t, hA1, ha1, hA2, ha2, radii, net.role, net.born, net.m,
                                                          net.sens_ch, net.in_src, net.in_w, net.in_cnt, net.out_dst, net.out_cnt,
@@ -737,6 +777,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
                     learn_fl += 2 * nb.size
                     obs_fl += 2 * nb.size
                 n_ever += nb.size
+                if TD and nb.size:                                         # children never carry a tag (assert, not a game op)
+                    check_newborn(net, nb)
                 if cfg.hn_id:                                              # newborns: next birth indices (never the parent's)
                     bidx[nb] = n_born + np.arange(nb.size)
                     n_born += nb.size
@@ -761,6 +803,8 @@ def run_episode(theta: np.ndarray, cfg: GameConfig, ep_seed: int, net: Net | Non
     n_motor = int((net.role == 1).sum())
     n_srow = int((net.role[: net.W] >= 0).sum())
     t1 = time.time()
+    if TD:                                                                 # tags only on the seed I/O cells (assert)
+        check_no_child_tag(net)
     # ---- scoring: frozen net, forward only, fresh body (no policy calls, no net writes)
     snap = net.snapshot()
     n_ax_fail = 0

@@ -10,6 +10,7 @@ from numba.extending import intrinsic
 
 from .net import N_OPS, N_SLOTS, OBS_DIM, RF_H, RF_HEAD_P, RF_IN, SF_HEADS
 
+TAG_K_STREAM, TAG_E_STREAM = 2, 3                                         # --io-tag: rng [seed, 999, 2] tag-key head, [seed, 999, 3] e head (sf_init)
 SF_INIT_STREAM = 1                                                         # --sf-init: rng [seed, 999, 1] for Wsf (main init uses [seed, 999])
 AMT_NOISE = 0.3                                                            # fixed exploration noise of the amount
 _M = (1 << 64) - 1
@@ -17,7 +18,7 @@ _M = (1 << 64) - 1
 
 class PolicySpec:
     def __init__(self, hidden: int = 16, R: int = 2, obs_dim: int = OBS_DIM, n_ops: int = N_OPS, n_extra: int = 0,
-                 n_count: int = 0, rf_head: int = 0, n_sf: int = 0):
+                 n_count: int = 0, rf_head: int = 0, n_sf: int = 0, n_tag: int = 0, tag_e: int = 0):
         self.staged = 0                                                    # --staged-heads: op head first, then only the chosen op's arg heads
         self.icdf = 0                                                      # --icdf-sample: one uniform per categorical (inverse CDF)
         self.needs = None                                                  # staged: {group: bool (n_ops,)} arg heads each op logit consumes
@@ -38,6 +39,13 @@ class PolicySpec:
         if self.n_sf:
             assert self.n_sf == SF_HEADS
             self.shapes = self.shapes + [(hidden, self.n_sf), (self.n_sf,)]
+        self.n_tag, self.tag_e = int(n_tag), int(tag_e)                    # --io-tag D: tag-key head kt (D, linear), e head (D, tanh; sf_wire)
+        assert not self.tag_e or (self.n_tag and self.n_sf), "tag_e: needs io_tag and sf_wire"
+        self.tag_k = len(self.shapes)                                      # index of Wkt in shapes (appended after the sf heads)
+        if self.n_tag:
+            self.shapes = self.shapes + [(hidden, self.n_tag), (self.n_tag,)]
+            if self.tag_e:
+                self.shapes = self.shapes + [(hidden, self.n_tag), (self.n_tag,)]
         self.P = sum(int(np.prod(s)) for s in self.shapes)
         assert not self.rf_head or self.P == sum(int(np.prod(s)) for s in self.shapes[:4]) + RF_HEAD_P
         self.n_u = n_ops + N_SLOTS + 2 * self.nd + 2                       # uniforms per decision
@@ -47,11 +55,24 @@ class PolicySpec:
             + 12 * self.n_u + 20                                           # hash_uniform (~12 int ops each) + Box-Muller
         self.sf_flops = (2 * hidden + 2) * self.n_sf                       # sf heads per decision: MACs, bias, tanh
         self.flops += self.sf_flops
+        self.tk_flops = (2 * hidden + 1) * self.n_tag                      # tag-key head per decision: MACs, bias
+        self.te_flops = (2 * hidden + 2) * self.n_tag if self.tag_e else 0  # e head: MACs, bias, tanh
+        self.flops += self.tk_flops + self.te_flops
 
     def init(self, seed: int) -> np.ndarray:
         rng = np.random.default_rng([seed, 999])
         parts = []
         for q, s in enumerate(self.shapes):
+            if self.n_tag and q >= self.tag_k:                             # tag heads: separate streams (other params unchanged)
+                if len(s) == 1:
+                    parts.append(np.zeros(s))
+                elif q == self.tag_k:                                      # tag-key head: like the other output heads
+                    parts.append(np.random.default_rng([seed, 999, TAG_K_STREAM]).standard_normal(s).ravel() / np.sqrt(s[0]))
+                elif self.sf_init:                                         # e head: random under sf_init, else zero
+                    parts.append(np.random.default_rng([seed, 999, TAG_E_STREAM]).standard_normal(s).ravel() / np.sqrt(s[0]))
+                else:
+                    parts.append(np.zeros(s).ravel())
+                continue
             if self.n_sf and q >= self.sf_k:                               # sf heads: zero, or (sf_init) like the other output heads
                 if self.sf_init and len(s) == 2:                           # from a separate stream: other params unchanged
                     parts.append(np.random.default_rng([seed, 999, SF_INIT_STREAM]).standard_normal(s).ravel() / np.sqrt(s[0]))
@@ -65,6 +86,13 @@ class PolicySpec:
         """--sf-wire heads (b, c, d) = tanh(h Wsf + bsf) for hidden activations h (n, hidden)."""
         Ws, bs = self.unpack(theta)[self.sf_k:self.sf_k + 2]
         return np.tanh(h @ Ws + bs)
+
+    def tag_heads(self, theta, h):
+        """--io-tag heads: kt = h Wkt + bkt (n, D); e = tanh(h We + be) (n, D) if tag_e else None."""
+        ps = self.unpack(theta)
+        kt = h @ ps[self.tag_k] + ps[self.tag_k + 1]
+        e = np.tanh(h @ ps[self.tag_k + 2] + ps[self.tag_k + 3]) if self.tag_e else None
+        return kt, e
 
     def unpack(self, theta):
         out, k = [], 0
@@ -105,10 +133,13 @@ class PolicySpec:
             out = out + (np.tanh(z[:, -1]),)
         if self.n_sf:                                                      # sf heads (n, 3), after the count head
             out = out + (self.sf_heads(theta, h),)
+        if self.n_tag:                                                     # tag-key head (n, D), then e head (n, D), last
+            kt, e = self.tag_heads(theta, h)
+            out = out + (kt,) + ((e,) if self.tag_e else ())
         return out
 
     # ------------------------------------------------------------------ staged heads / inverse-CDF sampling
-    GROUPS = ("slot", "dy", "dx", "amt", "m", "key", "cnt", "sf")
+    GROUPS = ("slot", "dy", "dx", "amt", "m", "key", "cnt", "sf", "tkey", "te")
 
     def _cols(self):
         """Output columns of z and uniform columns of each group (fixed layout, same as act)."""
@@ -216,6 +247,20 @@ class PolicySpec:
                     sfo[r] = np.tanh(_heads(h, Ws, bs, r.astype(np.int64), np.arange(self.n_sf, dtype=np.int64)))
                 cnt[0] += r.size * self.sf_flops
             out = out + (sfo,)
+        if self.n_tag:                                                     # tag heads only for rows whose op consumes them (WIRE)
+            ps = self.unpack(theta)
+            blocks = [("tkey", self.tag_k, False, self.tk_flops)] + ([("te", self.tag_k + 2, True, self.te_flops)] if self.tag_e else [])
+            for g, q, th, fq in blocks:
+                o_ = np.zeros((n, self.n_tag))
+                r = need(g)
+                if r.size:
+                    if full:                                               # same product as act (gemv for n == 1)
+                        v = (h @ ps[q] + ps[q + 1])[r]
+                    else:
+                        v = _heads(h, ps[q], ps[q + 1], r.astype(np.int64), np.arange(self.n_tag, dtype=np.int64))
+                    o_[r] = np.tanh(v) if th else v
+                    cnt[0] += r.size * fq
+                out = out + (o_,)
         return out, int(cnt[0])
 
 
