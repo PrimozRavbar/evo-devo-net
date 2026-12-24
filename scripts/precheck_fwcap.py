@@ -23,7 +23,8 @@ def hand(name):
     elif name == "decay_on_error":   # fire on |D|, shrink weights toward 0 when D < 0
         g[2], g[3], th[F.N_GF] = -3.0, 3.0, -5.0
         v[3] = -0.2
-    th[-1] = 1.0                      # trace lam = sigmoid(1) ~ 0.73
+    th[-2] = 1.0                      # trace lam = sigmoid(1) ~ 0.73
+    th[-1] = 0.0                      # leak a = 0.5
     return th
 
 
@@ -57,10 +58,13 @@ def main():
         log(f"hand {nm}: reward seeds {np.round([r['score'] for r in rs], 4).tolist()} mean "
             f"{np.mean([r['score'] for r in rs]):+.4f} (frozen {np.mean(fz):+.4f}) test "
             f"{rt['score']:+.4f} acc {rt['acc']:.4f} first/last {rt['rew_first']:+.3f}/"
-            f"{rt['rew_last']:+.3f} fire {rt['fire']:.4f} writes {rt['writes']} fail {rt['fail']}")
+            f"{rt['rew_last']:+.3f} learn/fwd {rt['learn'] / rt['fwd']:.3f} fire {rt['fire']:.4f} writes {rt['writes']} fail {rt['fail']}")
     sc = np.array([[F.episode(sp.init(j), sp, cfg, s)["score"] for s in seeds[:2]]
                    for j in range(a.R)])
     m = sc.mean(1)
+    lf = [F.episode(sp.init(j), sp, cfg, seeds[0]) for j in range(8)]
+    log(f"random policies learn/fwd (first 8, seed 0): "
+        f"{np.round([r['learn'] / r['fwd'] for r in lf], 3).tolist()}")
     f2 = np.mean(fz[:2])
     log(f"random {a.R} policies (2 seeds): mean {m.mean():+.4f} median {np.median(m):+.4f} max "
         f"{m.max():+.4f} min {m.min():+.4f} | frozen (same 2 seeds) {f2:+.4f} | frac > frozen "

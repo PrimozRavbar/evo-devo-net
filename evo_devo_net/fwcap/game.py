@@ -3,13 +3,14 @@ during life is a decision of the policy, executed locally by the HN that owns th
 
 Net (game rules, fixed per episode seed): n_s sensor HNs (x = one-hot obs channel s % d, no
 weights), n_h hidden HNs (k in-slots, sources drawn by a fixed hash among sensors + hidden), 4
-output HNs (k in-slots from hidden). Initial weights ~U[-1,1]*G0/sqrt(k), bias 0, leak a ~U[.1,1]
-(fixed random cell; nothing copied). Neuron: x <- (1-a) x + a tanh(sum_s w_s x_src(s) + b).
+output HNs (k in-slots from hidden). All initial weights 0 (every nonzero weight is a policy
+write), bias 0, leak a = sigmoid(theta_a) for every HN (policy). Neuron: x <- (1-a) x + a tanh(sum_s w_s x_src(s) + b).
 Action = argmax of the 4 output HNs' x (the readout is inside the net; no ridge, no PPO).
 Dopamine (global, observed by all): at an answer step r = +1/-1 (correct/wrong), D = r - ema,
 ema += BETA (r - ema); D = 0 at other steps. Order per step: forward on obs t -> action ->
 reward -> D -> plasticity decisions -> next step.
-Plasticity (policy, every HN-step, every non-sensor HN): gate p = sigmoid(f_g @ g + g0) on 6 local
+Plasticity (policy; each non-sensor HN evaluates its gate every K_g steps, phase = HN id % K_g,
+fixed game rule): gate p = sigmoid(f_g @ g + g0) on 6 local
 features [x_i, z_i, D, |D|, budget room 1 - S_i/C, fan-in_i/k]; fires Bernoulli(p) with CRN
 uniforms. A fired HN picks m = 4 of its k in-slots by a fixed CRN hash (with replacement, never
 steered by |w|) and for each runs the LINEAR syn head dw = clip(v @ f_s + v0, -DW, DW) on
@@ -41,7 +42,7 @@ class Cfg:
     n_h: int = 256             # hidden HNs
     reps: int = 4              # sensor HNs per obs channel
     k: int = 16                # in-slots per non-sensor HN
-    G0: float = 1.0            # initial weight scale (x 1/sqrt(k))
+    K_g: int = 10              # gate evaluated every K_g steps per HN (fixed, staggered by id)
     C: float = 4.0             # per-HN in-weight budget (fixed, declared)
     DW: float = 0.5
     WMAX: float = 2.0
@@ -52,8 +53,8 @@ class Cfg:
 
 
 class Spec:
-    """theta = [g (6), g0 (1), v (8), v0 (1), theta_lam (1)]."""
-    shapes = [(N_GF,), (1,), (N_SF,), (1,), (1,)]
+    """theta = [g (6), g0 (1), v (8), v0 (1), theta_lam (1), theta_a (1)]."""
+    shapes = [(N_GF,), (1,), (N_SF,), (1,), (1,), (1,)]
 
     def __init__(self):
         self.P = sum(int(np.prod(s)) for s in self.shapes)
@@ -67,7 +68,10 @@ class Spec:
         return th
 
     def unpack(self, th):
-        return th[:N_GF], th[N_GF], th[N_GF + 1:N_GF + 1 + N_SF], th[N_GF + 1 + N_SF], th[-1]
+        return th[:N_GF], th[N_GF], th[N_GF + 1:N_GF + 1 + N_SF], th[N_GF + 1 + N_SF], th[-2]
+
+    def leak(self, th):
+        return 1.0 / (1.0 + np.exp(-th[-1]))
 
 
 class Net:
@@ -82,10 +86,8 @@ class Net:
         self.src = np.empty((nn, c.k), np.int64)
         self.src[:c.n_h] = rng.integers(0, self.ns + c.n_h, size=(c.n_h, c.k))
         self.src[c.n_h:] = rng.integers(self.ns, self.ns + c.n_h, size=(4, c.k))
-        self.w = rng.uniform(-1, 1, (nn, c.k)) * c.G0 / np.sqrt(c.k)
-        S = np.abs(self.w).sum(1)
-        self.w *= np.minimum(1.0, c.C / S)[:, None]          # initial cell within the budget
-        self.a = rng.uniform(0.1, 1.0, nn)
+        self.w = np.zeros((nn, c.k))                          # every nonzero w = a policy write
+        self.a = np.ones(nn)                                  # set from theta in run()
         self.b = np.zeros(nn)
         self.S = np.abs(self.w).sum(1)
         self.fan = (self.w != 0).sum(1).astype(np.float64)
@@ -115,14 +117,14 @@ class Net:
         self.cnt["trace"] += 3 * self.N
         nn = c.n_h + 4
         xi, zi = self.x[ns:], self.z[ns:]
-        f = np.stack([xi, zi, np.full(nn, D), np.full(nn, abs(D)), 1 - self.S / c.C,
-                      self.fan / c.k], 1)
+        ids = np.arange(self.t % c.K_g, nn, c.K_g)            # HNs whose gate is due this step
+        f = np.stack([xi[ids], zi[ids], np.full(len(ids), D), np.full(len(ids), abs(D)),
+                      1 - self.S[ids] / c.C, self.fan[ids] / c.k], 1)
         p = 1.0 / (1.0 + np.exp(-(f @ g + g0)))
-        ids = np.arange(nn)
         u = hash_uniform(self.seed, self.t, GATE_KEY + ids, 1)[:, 0]
-        fire = np.flatnonzero(u < p)
-        self.cnt["gate"] += nn * (spec.gate_flops + 4)        # + 4 feature ops (room, fan/k)
-        self.cnt["hn_steps"] += nn
+        fire = ids[u < p]
+        self.cnt["gate"] += len(ids) * (spec.gate_flops + 4)  # + 4 feature ops (room, fan/k)
+        self.cnt["hn_steps"] += len(ids)
         self.cnt["fires"] += len(fire)
         if len(fire):
             us = hash_uniform(self.seed, self.t, SLOT_KEY + fire, M_SYN)
@@ -150,6 +152,7 @@ class Net:
     def run(self, th, spec, U, Y, M, E, scale, plastic=True):
         """Lifelong stream. Returns per-episode rewards and accuracy."""
         T = len(U)
+        self.a[:] = spec.leak(th)
         rew = np.zeros(E.max() + 1)
         ok = []
         for t in range(T):

@@ -46,7 +46,7 @@ def test_slot_choice_independent_of_weights():
     cfg = F.Cfg(n_eps=2, n_h=32)
     spec = F.Spec()
     th = spec.init(3)
-    th[F.N_GF] = 5.0                                    # gate always open
+    th[F.N_GF] = 5.0                                    # gate always open when due
     a, b = F.Net(cfg, 9), F.Net(cfg, 9)
     b.w = -a.w                                          # different weights, same budget use
     U = _stream(cfg)[0]
@@ -54,3 +54,20 @@ def test_slot_choice_independent_of_weights():
     wa, wb = a.w.copy(), b.w.copy()
     a.plasticity(th, spec, 0.0, 10), b.plasticity(th, spec, 0.0, 10)
     assert np.array_equal((a.w != wa), (b.w != wb)) or a.cnt["fail"] or b.cnt["fail"]
+
+
+def test_initial_weights_zero_and_leak_from_policy():
+    cfg = F.Cfg(n_eps=1, n_h=32)
+    spec = F.Spec()
+    th = spec.init(4)
+    net = F.Net(cfg, 1)
+    assert not net.w.any()
+    net.run(th, spec, *_stream(cfg), plastic=False)
+    assert not net.w.any() and np.allclose(net.a, 1 / (1 + np.exp(-th[-1])))
+    a = F.Net(cfg, 1)
+    a.forward(_stream(cfg)[0][0])
+    th2 = th.copy()
+    th2[F.N_GF] = 9.0
+    a.plasticity(th2, spec, 0.0, 10)                     # only HNs with id % K_g == t % K_g
+    rows = np.flatnonzero(a.w.any(1))
+    assert len(rows) and (rows % cfg.K_g == 0).all()
