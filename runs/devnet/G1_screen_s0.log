@@ -27,6 +27,26 @@ it 23 top_parent nrmse_val 0.3691 best 0.3502 median 0.3876 | top N 766 E 1387 n
 it 24 top_parent nrmse_val 0.3975 best 0.3728 median 0.4067 | top N 645 E 1403 n_in 273 leak 0.57 ops [83, 768, 216, 107, 78, 33, 152, 20] fail 372 | pop N mean 573 max 778 | learn/fwd ep 0.130 cum 0.152 readout/fwd cum 163.76 | eps 1858 | 16s
 it 25 top_parent nrmse_val 0.4046 best 0.3262 median 0.3790 | top N 542 E 1342 n_in 238 leak 0.56 ops [56, 649, 232, 103, 87, 41, 114, 32] fail 297 | pop N mean 556 max 888 | learn/fwd ep 0.129 cum 0.150 readout/fwd cum 169.37 | eps 1930 | 15s
 it 26 top_parent nrmse_val 0.3942 best 0.3588 median 0.4279 | top N 449 E 1005 n_in 223 leak 0.57 ops [57, 529, 190, 130, 96, 25, 142, 25] fail 268 | pop N mean 541 max 820 | learn/fwd ep 0.133 cum 0.148 readout/fwd cum 174.16 | eps 2002 | 13s
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:27: RuntimeWarning: overflow encountered in scalar multiply
+  y[t + 1] = 0.3 * y[t] + 0.05 * y[t] * s + 1.5 * um9 * u[t] + 0.1
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:101: RuntimeWarning: invalid value encountered in subtract
+  C = coef(Y[a:b] - ym)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:71: RuntimeWarning: invalid value encountered in matmul
+  return Q.T @ (Xc.T @ Yc)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:117: RuntimeWarning: invalid value encountered in subtract
+  C = coef(Y[a:c] - ym)
+/usr/local/lib/python3.13/site-packages/numpy/_core/_methods.py:188: RuntimeWarning: invalid value encountered in subtract
+  x = um.subtract(arr, arrmean, out=...)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:27: RuntimeWarning: overflow encountered in scalar multiply
+  y[t + 1] = 0.3 * y[t] + 0.05 * y[t] * s + 1.5 * um9 * u[t] + 0.1
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:101: RuntimeWarning: invalid value encountered in subtract
+  C = coef(Y[a:b] - ym)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:71: RuntimeWarning: invalid value encountered in matmul
+  return Q.T @ (Xc.T @ Yc)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:117: RuntimeWarning: invalid value encountered in subtract
+  C = coef(Y[a:c] - ym)
+/usr/local/lib/python3.13/site-packages/numpy/_core/_methods.py:188: RuntimeWarning: invalid value encountered in subtract
+  x = um.subtract(arr, arrmean, out=...)
 it 27 top_parent nrmse_val nan best nan median nan | top N 576 E 1131 n_in 257 leak 0.56 ops [49, 785, 219, 124, 128, 24, 134, 17] fail 434 | pop N mean 590 max 833 | learn/fwd ep 0.127 cum 0.147 readout/fwd cum 178.19 | eps 2074 | 16s
 it 28 top_parent nrmse_val 0.4212 best 0.3932 median 0.4405 | top N 598 E 1220 n_in 262 leak 0.56 ops [58, 890, 247, 157, 121, 22, 193, 24] fail 514 | pop N mean 626 max 820 | learn/fwd ep 0.128 cum 0.145 readout/fwd cum 183.89 | eps 2146 | 13s
 it 29 top_parent nrmse_val 0.4360 best 0.3978 median 0.4539 | top N 650 E 1698 n_in 278 leak 0.58 ops [97, 775, 272, 136, 70, 33, 101, 28] fail 371 | pop N mean 650 max 870 | learn/fwd ep 0.130 cum 0.144 readout/fwd cum 190.09 | eps 2218 | 16s
@@ -43,6 +63,14 @@ it 39 top_parent nrmse_val 0.3964 best 0.3486 median 0.4048 | top N 684 E 1714 n
 it 40 top_parent nrmse_val 0.4037 best 0.3211 median 0.4020 | top N 775 E 1940 n_in 288 leak 0.58 ops [39, 1130, 255, 139, 140, 33, 154, 15] fail 620 | pop N mean 785 max 1013 | learn/fwd ep 0.131 cum 0.135 readout/fwd cum 223.78 | eps 3010 | 20s
 it 41 top_parent nrmse_val 0.4337 best 0.3904 median 0.4514 | top N 623 E 1448 n_in 248 leak 0.58 ops [46, 1003, 235, 100, 128, 21, 215, 16] fail 490 | pop N mean 685 max 921 | learn/fwd ep 0.127 cum 0.135 readout/fwd cum 227.84 | eps 3082 | 18s
 it 42 top_parent nrmse_val 0.3789 best 0.3255 median 0.3789 | top N 848 E 1518 n_in 302 leak 0.59 ops [64, 1405, 242, 122, 93, 46, 183, 16] fail 716 | pop N mean 682 max 1019 | learn/fwd ep 0.126 cum 0.134 readout/fwd cum 231.58 | eps 3154 | 23s
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:110: RuntimeWarning: overflow encountered in square
+  err = ((P - Y[b:c]) ** 2).mean(0)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:129: RuntimeWarning: overflow encountered in square
+  return float(np.sqrt(np.mean((p - y) ** 2) / np.var(y)))
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:110: RuntimeWarning: overflow encountered in square
+  err = ((P - Y[b:c]) ** 2).mean(0)
+/home/user/evo-devo-net/evo_devo_net/tasks2/reservoir.py:129: RuntimeWarning: overflow encountered in square
+  return float(np.sqrt(np.mean((p - y) ** 2) / np.var(y)))
 it 43 top_parent nrmse_val nan best nan median nan | top N 718 E 1490 n_in 272 leak 0.58 ops [41, 1082, 205, 78, 109, 26, 205, 27] fail 516 | pop N mean 649 max 937 | learn/fwd ep 0.125 cum 0.134 readout/fwd cum 233.30 | eps 3226 | 30s
 it 44 top_parent nrmse_val 0.4729 best 0.3506 median 0.4329 | top N 729 E 1428 n_in 282 leak 0.58 ops [36, 1224, 236, 98, 142, 39, 219, 20] fail 641 | pop N mean 645 max 891 | learn/fwd ep 0.123 cum 0.134 readout/fwd cum 234.74 | eps 3298 | 27s
 it 45 top_parent nrmse_val 0.4245 best 0.3149 median 0.3726 | top N 736 E 1846 n_in 278 leak 0.62 ops [42, 1008, 292, 83, 87, 26, 281, 28] fail 424 | pop N mean 732 max 944 | learn/fwd ep 0.125 cum 0.133 readout/fwd cum 237.74 | eps 3370 | 35s
@@ -132,3 +160,22 @@ it 128 top_parent nrmse_val 0.1298 best 0.0852 median 0.1227 | top N 922 E 2521 
 it 129 top_parent nrmse_val 0.1142 best 0.0768 median 0.1122 | top N 1087 E 3053 n_in 371 leak 0.69 ops [72, 1481, 586, 37, 36, 67, 789, 6] fail 511 | pop N mean 993 max 1219 | learn/fwd ep 0.131 cum 0.136 readout/fwd cum 299.50 | eps 9418 | 137s
 it 130 top_parent nrmse_val 0.1100 best 0.1051 median 0.1373 | top N 881 E 2654 n_in 356 leak 0.69 ops [60, 1148, 443, 19, 42, 62, 610, 3] fail 353 | pop N mean 988 max 1312 | learn/fwd ep 0.125 cum 0.136 readout/fwd cum 301.62 | eps 9490 | 130s
 it 131 top_parent nrmse_val 0.1198 best 0.1097 median 0.1505 | top N 902 E 3143 n_in 345 leak 0.69 ops [64, 1182, 472, 24, 52, 92, 654, 0] fail 398 | pop N mean 958 max 1306 | learn/fwd ep 0.126 cum 0.136 readout/fwd cum 303.35 | eps 9562 | 115s
+it 132 top_parent nrmse_val 0.1179 best 0.0986 median 0.1358 | top N 987 E 2306 n_in 362 leak 0.67 ops [79, 1479, 478, 24, 55, 85, 618, 5] fail 564 | pop N mean 919 max 1170 | learn/fwd ep 0.126 cum 0.136 readout/fwd cum 304.70 | eps 9634 | 121s
+it 133 top_parent nrmse_val 0.1082 best 0.0997 median 0.1402 | top N 791 E 2680 n_in 328 leak 0.68 ops [53, 1018, 431, 19, 45, 90, 632, 1] fail 289 | pop N mean 817 max 1227 | learn/fwd ep 0.121 cum 0.136 readout/fwd cum 305.13 | eps 9706 | 131s
+it 134 top_parent nrmse_val 0.2905 best 0.2343 median 0.2868 | top N 1005 E 2666 n_in 370 leak 0.65 ops [63, 1578, 439, 22, 98, 95, 551, 3] fail 698 | pop N mean 936 max 1315 | learn/fwd ep 0.127 cum 0.136 readout/fwd cum 306.91 | eps 9778 | 187s
+it 135 top_parent nrmse_val 0.1168 best 0.0855 median 0.1545 | top N 1158 E 3126 n_in 409 leak 0.65 ops [67, 1901, 499, 21, 131, 82, 639, 1] fail 890 | pop N mean 936 max 1199 | learn/fwd ep 0.123 cum 0.135 readout/fwd cum 308.43 | eps 9850 | 224s
+it 136 top_parent nrmse_val 0.1305 best 0.1158 median 0.1520 | top N 936 E 2614 n_in 360 leak 0.67 ops [58, 1331, 456, 15, 26, 75, 665, 3] fail 442 | pop N mean 968 max 1160 | learn/fwd ep 0.127 cum 0.135 readout/fwd cum 310.19 | eps 9922 | 226s
+it 137 top_parent nrmse_val 0.1057 best 0.0916 median 0.1320 | top N 1048 E 3522 n_in 360 leak 0.68 ops [40, 1373, 544, 15, 48, 38, 775, 2] fail 421 | pop N mean 1019 max 1318 | learn/fwd ep 0.125 cum 0.135 readout/fwd cum 312.43 | eps 9994 | 262s
+it 138 top_parent nrmse_val 0.1048 best 0.0931 median 0.1354 | top N 1085 E 3105 n_in 356 leak 0.68 ops [36, 1561, 581, 23, 36, 42, 922, 3] fail 489 | pop N mean 1008 max 1263 | learn/fwd ep 0.125 cum 0.135 readout/fwd cum 314.33 | eps 10066 | 228s
+it 139 top_parent nrmse_val 0.1608 best 0.1220 median 0.1722 | top N 1010 E 3436 n_in 360 leak 0.68 ops [40, 1596, 586, 26, 47, 84, 693, 0] fail 592 | pop N mean 1035 max 1227 | learn/fwd ep 0.123 cum 0.135 readout/fwd cum 316.52 | eps 10138 | 247s
+it 140 top_parent nrmse_val 0.1448 best 0.0817 median 0.1311 | top N 744 E 3202 n_in 304 leak 0.70 ops [23, 963, 507, 43, 22, 76, 589, 2] fail 270 | pop N mean 982 max 1328 | learn/fwd ep 0.120 cum 0.135 readout/fwd cum 318.21 | eps 10210 | 274s
+it 141 top_parent nrmse_val 0.1786 best 0.1256 median 0.1603 | top N 1180 E 3238 n_in 372 leak 0.65 ops [45, 1734, 553, 29, 39, 80, 648, 2] fail 625 | pop N mean 1102 max 1356 | learn/fwd ep 0.123 cum 0.135 readout/fwd cum 321.35 | eps 10282 | 335s
+it 142 top_parent nrmse_val 0.0974 best 0.0885 median 0.1160 | top N 1070 E 3500 n_in 358 leak 0.70 ops [22, 1589, 587, 12, 38, 72, 748, 0] fail 574 | pop N mean 1125 max 1342 | learn/fwd ep 0.124 cum 0.134 readout/fwd cum 324.64 | eps 10354 | 339s
+it 143 top_parent nrmse_val 0.1286 best 0.0943 median 0.1276 | top N 991 E 2517 n_in 336 leak 0.67 ops [25, 1601, 558, 37, 24, 70, 610, 0] fail 572 | pop N mean 1042 max 1207 | learn/fwd ep 0.124 cum 0.134 readout/fwd cum 327.06 | eps 10426 | 218s
+it 144 top_parent nrmse_val 0.1838 best 0.1284 median 0.1596 | top N 1154 E 3030 n_in 361 leak 0.65 ops [35, 1707, 593, 43, 31, 161, 554, 1] fail 638 | pop N mean 1145 max 1377 | learn/fwd ep 0.128 cum 0.134 readout/fwd cum 330.70 | eps 10498 | 185s
+it 145 top_parent nrmse_val 0.1043 best 0.0810 median 0.1117 | top N 1140 E 3204 n_in 386 leak 0.68 ops [10, 1734, 578, 13, 53, 84, 703, 1] fail 662 | pop N mean 1137 max 1367 | learn/fwd ep 0.127 cum 0.134 readout/fwd cum 334.08 | eps 10570 | 211s
+it 146 top_parent nrmse_val 0.1311 best 0.0802 median 0.1312 | top N 1216 E 3140 n_in 394 leak 0.67 ops [12, 1864, 613, 29, 21, 86, 729, 2] fail 703 | pop N mean 1142 max 1407 | learn/fwd ep 0.128 cum 0.134 readout/fwd cum 337.57 | eps 10642 | 294s
+it 147 top_parent nrmse_val 0.1876 best 0.1137 median 0.1413 | top N 1030 E 2271 n_in 362 leak 0.67 ops [25, 1381, 569, 18, 28, 60, 545, 2] fail 450 | pop N mean 1016 max 1253 | learn/fwd ep 0.127 cum 0.134 readout/fwd cum 339.47 | eps 10714 | 209s
+it 148 top_parent nrmse_val 0.2854 best 0.1551 median 0.1909 | top N 1084 E 3376 n_in 346 leak 0.67 ops [14, 1394, 484, 12, 23, 45, 625, 1] fail 424 | pop N mean 1086 max 1354 | learn/fwd ep 0.122 cum 0.134 readout/fwd cum 341.94 | eps 10786 | 234s
+it 149 top_parent nrmse_val 0.1062 best 0.0941 median 0.1177 | top N 1238 E 3266 n_in 397 leak 0.66 ops [32, 2027, 708, 11, 32, 61, 534, 0] fail 847 | pop N mean 1193 max 1413 | learn/fwd ep 0.126 cum 0.134 readout/fwd cum 345.93 | eps 10858 | 272s
+TEST top parent (dev seed 2024, NARMA seed fixed): nrmse_test 0.0803 nrmse_val 0.0952 step0_test 0.6181 MC 18.31 N 899 E 2272 P 731 N/P 1.23 | episode learn/fwd 0.129 (obs 2.61e+06 pol 4.62e+06 fwd 5.6e+07 fwd_dev 6.73e+06) readout/fwd 406.96 | total 10175s
