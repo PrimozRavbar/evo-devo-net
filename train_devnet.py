@@ -1,0 +1,126 @@
+"""ES on the shared policy of game G1 (evo_devo_net/devnet). elite_ga as in the genome runs:
+rs-init (best min over 2 seeds of R random genomes), then (mu+lambda) antithetic children,
+parents re-scored each generation on that generation's shared data seeds.
+Example: python train_devnet.py --iters 15 --rs-init 32 --pairs 16 --ga-mu 4 --sigma 0.05 \
+  --eval-seeds 2 --seed 0 --log runs/devnet/g1_s0.log"""
+import argparse
+import json
+import os
+import time
+from multiprocessing import Pool
+
+import numpy as np
+
+from evo_devo_net.devnet import game as G
+from evo_devo_net.genome.es import EliteGA, ep_seed, rs_pick
+
+_C = {}
+
+
+def _init(cfg):
+    _C["cfg"] = cfg
+    _C["spec"] = G.spec_for(cfg)
+
+
+def _work(job):
+    th, s, test = job
+    return G.episode(th, _C["spec"], _C["cfg"], s, test=test, mc=test)
+
+
+def run(pool, jobs):
+    return pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
+
+
+def main():
+    p = argparse.ArgumentParser()
+    for k, v in G.Cfg().dict().items():
+        p.add_argument("--" + k.replace("_", "-"), dest=k, type=type(v), default=v)
+    p.add_argument("--iters", type=int, default=15)
+    p.add_argument("--rs-init", type=int, default=32)
+    p.add_argument("--init-scale", type=float, default=1.0)
+    p.add_argument("--pairs", type=int, default=16)
+    p.add_argument("--ga-mu", type=int, default=4)
+    p.add_argument("--sigma", type=float, default=0.05)
+    p.add_argument("--eval-seeds", type=int, default=2)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--log", default="")
+    a = p.parse_args()
+    cfg = G.Cfg(**{k: getattr(a, k) for k in G.Cfg().dict()})
+    spec = G.spec_for(cfg)
+    if a.log:
+        os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
+    fh = open(a.log, "a") if a.log else None
+
+    def log(s):
+        print(s, flush=True)
+        if fh:
+            fh.write(s + "\n")
+            fh.flush()
+
+    log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.OBS_DIM,
+                                "game": "G1", "es": "elite_ga"}))
+    pool = Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
+    if pool is None:
+        _init(cfg)
+    cum = dict(fwd=0.0, learn=0.0, readout=0.0, eps=0)
+
+    def account(res, es_fl):
+        for r in res:
+            cum["fwd"] += r["fwd"]
+            cum["learn"] += r["learn"]
+            cum["readout"] += r["readout"]
+        cum["learn"] += es_fl
+        cum["eps"] += len(res)
+
+    t0 = time.time()
+    if a.rs_init:
+        ths = [a.init_scale * spec.init(a.seed * 1000 + j) for j in range(a.rs_init)]
+        sh = [ep_seed(a.seed, 10 ** 6, 1000 + k) for k in range(2)]
+        res = run(pool, [(th, s, False) for th in ths for s in sh])
+        sc = np.array([r["score"] for r in res]).reshape(a.rs_init, 2)
+        b = rs_pick(sc)
+        theta = ths[b]
+        account(res, 0)
+        log(f"rs_init best min {sc[b].min():.4f} mean {sc[b].mean():.4f} (genome {b} of "
+            f"{a.rs_init}) all-best {sc.max():.4f} median {np.median(sc):.4f} "
+            f"| {time.time() - t0:.0f}s")
+    else:
+        theta = a.init_scale * spec.init(a.seed * 1000)
+    es = EliteGA(theta, a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
+    K = a.eval_seeds
+    for it in range(a.iters):
+        t1 = time.time()
+        sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
+        cands = es.ask(it)
+        res = run(pool, [(th, s, False) for th in cands for s in sh])
+        sc = np.array([r["score"] for r in res]).reshape(len(cands), K).mean(1)
+        top = res[:K]                                         # last generation's top parent
+        es.tell(sc)
+        account(res, es.flops())
+        fwd_ep = np.mean([r["fwd"] for r in res])
+        learn_ep = np.mean([r["learn"] for r in res]) + es.flops() / len(res)
+        log(f"it {it} top_parent nrmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
+            f"{-np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
+            f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
+            f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
+            f"{top[0]['fail']} | pop N mean {np.mean([r['N'] for r in res]):.0f} max "
+            f"{max(r['N'] for r in res)} | learn/fwd ep {learn_ep / fwd_ep:.3f} cum "
+            f"{cum['learn'] / cum['fwd']:.3f} readout/fwd cum {cum['readout'] / cum['fwd']:.2f} "
+            f"| eps {cum['eps']} | {time.time() - t1:.0f}s")
+    th = es.parents[0]
+    r = run(pool, [(th, 0, True)])[0]
+    log(f"TEST top parent (dev seed {G.DEV_TEST_SEED}, NARMA seed fixed): nrmse_test "
+        f"{r['nrmse_test']:.4f} nrmse_val {r['nrmse_val']:.4f} step0_test {r['step0_test']:.4f} "
+        f"MC {r['mc_test']:.2f} N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f} | "
+        f"episode learn/fwd {r['learn'] / r['fwd']:.3f} (obs {r['obs']:.3g} pol {r['pol']:.3g} "
+        f"fwd {r['fwd']:.3g} fwd_dev {r['fwd_dev']:.3g}) readout/fwd {r['readout'] / r['fwd']:.2f}"
+        f" | total {time.time() - t0:.0f}s")
+    if a.log:
+        np.save(a.log.replace(".log", "_theta.npy"), th)
+    if pool:
+        pool.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,318 @@
+"""Game G1: activity-driven development of a leaky reservoir (regime A).
+
+Neuron (every HN): x <- (1-a) x + a tanh(sum_s w_s x_src(s) + b + w_u u); only input-wired HNs
+(cells in the input region x < in_cols, an I/O layout rule) have w_u != 0.
+Development: T_d steps of a NARMA input stream (own seed); every HN calls the shared policy every
+K steps (staggered by birth / random seed phase). Ops: NOOP, DIVIDE, WIRE (<= 8 in-axons from
+random alive HNs within radius R, weight W_WIRE*amount), CUT (own in-slot), EDIT_W (own in-slot or
+own w_u), SET_BIAS, SET_LEAK, DIE. Child: free cell within R chosen at random, fixed random cell
+(leak ~U[.1,1], b 0, no axons; w_u ~U[-1,1]*IN0 iff in the input region); nothing copied.
+Only apply_op writes the net structure/parameters (tests check this). Obs are local stats over the
+last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
+"""
+from dataclasses import asdict, dataclass
+
+import numpy as np
+
+from evo_devo_net.genome.policy import hash_uniform
+from evo_devo_net.tasks2 import reservoir as R
+
+from .policy import CUT, DIE, DIVIDE, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
+
+OBS_DIM = 16
+GAME_STREAM = 0x5EED                  # rng stream offset for game randomness (placement, picks)
+DEV_TEST_SEED = 2024                  # fixed development stream for the reported test
+
+
+@dataclass
+class Cfg:
+    H: int = 64
+    W: int = 64                       # cap N = H*W
+    R: int = 4                        # radius (Chebyshev) for DIVIDE / WIRE / density
+    FI: int = 16                      # in-slots per HN
+    K: int = 200                      # steps between calls of one HN
+    T_d: int = 2000                   # development steps
+    WIN: int = 20                     # obs window (steps before each call)
+    in_cols: int = 8                  # input region: cells with x < in_cols are input-wired
+    IN0: float = 0.5                  # w_u ~ U[-1,1]*IN0 for a new input-wired HN
+    W_WIRE: float = 1.0               # new axon weight = W_WIRE * amount
+    DW: float = 0.5                   # EDIT_W step = DW * amount
+    WMAX: float = 2.0
+    n_seed_in: int = 8
+    n_seed_hid: int = 8
+    hidden: int = 16
+
+    def dict(self):
+        return asdict(self)
+
+
+def spec_for(cfg):
+    return Spec(OBS_DIM, cfg.FI + 1, cfg.hidden)
+
+
+class Net:
+    def __init__(self, cfg, ep_seed):
+        c = self.cfg = cfg
+        self.cap = c.H * c.W
+        self.seed = int(ep_seed)
+        n = self.cap
+        self.alive = np.zeros(n, bool)
+        self.pos = np.full((n, 2), -1, np.int64)
+        self.occ = np.full((c.H, c.W), -1, np.int64)
+        self.x = np.zeros(n + 1)                            # x[cap] = 0 (empty slot source)
+        self.a = np.ones(n)
+        self.b = np.zeros(n)
+        self.wu = np.zeros(n)
+        self.src = np.full((n, c.FI), n, np.int64)          # n = empty
+        self.w = np.zeros((n, c.FI))
+        self.fo = np.zeros(n, np.int64)
+        self.birth = np.zeros(n, np.int64)
+        self.next_call = np.full(n, 1 << 60, np.int64)
+        self.hist = np.zeros((n + 1, c.WIN))
+        self.uhist = np.zeros(c.WIN)
+        self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0, ops=np.zeros(N_OPS, np.int64),
+                        fail=0)
+        self.t = 0
+        # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
+        y0 = c.H // 2 - c.n_seed_in // 2
+        for k in range(c.n_seed_in):
+            self._new(y0 + k, 0, t=0)
+        y0 = c.H // 2 - c.n_seed_hid // 2
+        for k in range(c.n_seed_hid):
+            self._new(y0 + k, min(c.in_cols, c.W - 1), t=0)
+        ids = np.flatnonzero(self.alive)
+        ph = (hash_uniform(self.seed + GAME_STREAM, -1, ids, 1)[:, 0] * c.K).astype(np.int64)
+        self.next_call[ids] = c.WIN + ph
+
+    # ---------------------------------------------------------------- game-rule helpers
+    def _u(self, t, i, n):
+        return hash_uniform(self.seed + GAME_STREAM, t, np.array([i]), n)[0]
+
+    def _new(self, y, xx, t):
+        """Fixed random cell at (y, xx). Only called by the seed layout and by DIVIDE."""
+        c = self.cfg
+        i = int(np.flatnonzero(~self.alive)[0])
+        r = self._u(t, 10_000_000 + i, 2)
+        self.alive[i] = True
+        self.pos[i] = (y, xx)
+        self.occ[y, xx] = i
+        self.x[i] = 0.0
+        self.hist[i] = 0.0
+        self.a[i] = 0.1 + 0.9 * r[0]
+        self.b[i] = 0.0
+        self.wu[i] = (2 * r[1] - 1) * c.IN0 if xx < c.in_cols else 0.0
+        self.src[i] = self.cap
+        self.w[i] = 0.0
+        self.fo[i] = 0
+        self.birth[i] = t
+        self.next_call[i] = t + c.K
+        return i
+
+    def _box(self, i):
+        c = self.cfg
+        y, xx = self.pos[i]
+        y0, y1 = max(0, y - c.R), min(c.H, y + c.R + 1)
+        x0, x1 = max(0, xx - c.R), min(c.W, xx + c.R + 1)
+        return self.occ[y0:y1, x0:x1], y0, x0
+
+    @property
+    def N(self):
+        return int(self.alive.sum())
+
+    def edges(self):
+        return int((self.src[self.alive] < self.cap).sum())
+
+    # ---------------------------------------------------------------- dynamics
+    def step(self, u):
+        A = np.flatnonzero(self.alive)
+        s = (self.w[A] * self.x[self.src[A]]).sum(1)
+        self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + self.wu[A] * u)
+        k = self.t % self.cfg.WIN
+        self.hist[A, k] = self.x[A]
+        self.uhist[k] = u
+        E = int((self.src[A] < self.cap).sum())
+        self.cnt["fwd"] += 2 * E + 8 * len(A)
+        self.cnt["obs"] += len(A) + 1                       # history writes
+        self.t += 1
+
+    def observe(self, ids):
+        """Local obs over the last WIN steps (own trace, own in-slot sources' traces, u only if
+        input-wired). Returns (obs (n, OBS_DIM), flops)."""
+        c, W = self.cfg, self.cfg.WIN
+        o = np.zeros((len(ids), OBS_DIM))
+        fl = 0
+        h = self.hist[ids]                                  # (n, W) ring order irrelevant for
+        k = self.t % W                                      # mean/var/corr; lags need order
+        order = (np.arange(W) + k) % W
+        h = h[:, order]
+        uh = self.uhist[order]
+        m, sd = h.mean(1), h.std(1) + 1e-8
+        hc = (h - m[:, None]) / sd[:, None]
+        o[:, 0], o[:, 1] = m, sd
+        o[:, 2] = (hc[:, 1:] * hc[:, :-1]).mean(1)
+        L = min(10, W - 1)
+        o[:, 3] = (hc[:, L:] * hc[:, :-L]).mean(1)
+        fl += len(ids) * 14 * W
+        for r, i in enumerate(ids):
+            fill = self.src[i] < self.cap
+            nf = int(fill.sum())
+            if nf:
+                hs = self.hist[self.src[i, fill]][:, order]
+                hsc = (hs - hs.mean(1, keepdims=True)) / (hs.std(1, keepdims=True) + 1e-8)
+                cr = np.abs((hsc * hc[r]).mean(1))
+                o[r, 4], o[r, 5] = cr.mean(), cr.max()
+                fl += nf * 10 * W
+            if self.wu[i] != 0.0:
+                uc = (uh - uh.mean()) / (uh.std() + 1e-8)
+                o[r, 6] = (uc * hc[r]).mean()
+                o[r, 7] = 1.0
+                fl += 10 * W
+            box = self._box(i)[0]
+            o[r, 11] = (box >= 0).sum() / (2 * c.R + 1) ** 2
+            fl += box.size + 30
+            o[r, 8] = nf / c.FI
+            o[r, 10] = np.abs(self.w[i]).sum() / c.FI
+        o[:, 9] = np.minimum(self.fo[ids] / c.FI, 2.0)
+        o[:, 12] = self.a[ids]
+        o[:, 13] = (self.t - self.birth[ids]) / c.T_d
+        o[:, 14] = self.b[ids]
+        o[:, 15] = self.wu[ids]
+        fl += len(ids) * 10
+        return o, fl
+
+    def apply_op(self, i, op, slot, amt, cnt, t):
+        """The only writer of structure / parameters (policy decision of HN i)."""
+        c = self.cfg
+        ok = True
+        if op == DIVIDE:
+            box, y0, x0 = self._box(i)
+            fy, fx = np.nonzero(box < 0)
+            if len(fy) == 0 or self.N >= self.cap:
+                ok = False
+            else:
+                j = int(self._u(t, i, 1)[0] * len(fy))
+                self._new(y0 + fy[j], x0 + fx[j], t)
+        elif op == WIRE:
+            free = np.flatnonzero(self.src[i] == self.cap)
+            box = self._box(i)[0]
+            cand = box[box >= 0]
+            cand = cand[(cand != i) & ~np.isin(cand, self.src[i])]
+            n = min(1 + int((cnt + 1) / 2 * 7.999), len(free), len(cand))
+            if n <= 0:
+                ok = False
+            else:
+                pick = cand[np.argsort(self._u(t, i, len(cand)))[:n]]
+                self.src[i, free[:n]] = pick
+                self.w[i, free[:n]] = c.W_WIRE * amt
+                np.add.at(self.fo, pick, 1)
+        elif op == CUT:
+            if slot < c.FI and self.src[i, slot] < self.cap:
+                self.fo[self.src[i, slot]] -= 1
+                self.src[i, slot] = self.cap
+                self.w[i, slot] = 0.0
+            else:
+                ok = False
+        elif op == EDIT_W:
+            if slot < c.FI and self.src[i, slot] < self.cap:
+                self.w[i, slot] = np.clip(self.w[i, slot] + c.DW * amt, -c.WMAX, c.WMAX)
+            elif slot == c.FI and self.wu[i] != 0.0:
+                self.wu[i] = np.clip(self.wu[i] + c.DW * amt, -c.WMAX, c.WMAX)
+            else:
+                ok = False
+        elif op == SET_BIAS:
+            self.b[i] = amt
+        elif op == SET_LEAK:
+            self.a[i] = 0.05 + 0.475 * (amt + 1)
+        elif op == DIE:
+            if self.N <= 1:
+                ok = False
+            else:
+                fill = self.src[i] < self.cap
+                np.add.at(self.fo, self.src[i, fill], -1)
+                hit = self.src == i
+                self.src[hit] = self.cap
+                self.w[hit] = 0.0
+                self.alive[i] = False
+                self.occ[tuple(self.pos[i])] = -1
+                self.pos[i] = -1
+                self.x[i] = 0.0
+                self.next_call[i] = 1 << 60
+                self.src[i] = self.cap
+                self.w[i] = 0.0
+                self.wu[i] = 0.0
+        self.cnt["ops"][op] += 1
+        self.cnt["fail"] += int(not ok)
+        return ok
+
+    def develop(self, theta, spec, u_dev, op_mask=None, hook=None):
+        for t in range(len(u_dev)):
+            self.step(u_dev[t])
+            ids = np.flatnonzero(self.alive & (self.next_call == t))
+            if len(ids):
+                obs, fl = self.observe(ids)
+                op, slot, amt, cnt = spec.act(theta, obs, self.seed, t, ids, op_mask)
+                self.cnt["obs"] += fl
+                self.cnt["pol"] += spec.flops * len(ids)
+                self.cnt["calls"] += len(ids)
+                self.next_call[ids] += self.cfg.K
+                for r, i in enumerate(ids):
+                    if self.alive[i]:
+                        self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]),
+                                      float(cnt[r]), t)
+            if hook is not None:
+                hook(self, t, len(ids))
+
+    # ---------------------------------------------------------------- frozen readout net
+    def frozen(self):
+        """states_fn(u) of the frozen net (all alive HNs, from x = 0) and fwd flops/step."""
+        import scipy.sparse as sp
+        A = np.flatnonzero(self.alive)
+        idx = np.full(self.cap + 1, -1)
+        idx[A] = np.arange(len(A))
+        S = self.src[A]
+        rr, cc = np.nonzero(S < self.cap)
+        M = sp.csr_matrix((self.w[A][rr, cc], (rr, idx[S[rr, cc]])), shape=(len(A), len(A)))
+        a, b, wu = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy()
+        n = len(A)
+
+        def states_fn(u):
+            X = np.empty((len(u), n))
+            x = np.zeros(n)
+            for t in range(len(u)):
+                x = (1 - a) * x + a * np.tanh(M @ x + b + wu * u[t])
+                X[t] = x
+            return X
+
+        return states_fn, 2 * M.nnz + 8 * n
+
+
+def data_seeds(ep_seed):
+    r = np.random.default_rng([int(ep_seed) & ((1 << 62) - 1), 77]).integers(1 << 31, size=2)
+    return int(r[0]), int(r[1])                     # (development stream, readout data)
+
+
+def episode(theta, spec, cfg, ep_seed, test=False, mc=False, op_mask=None):
+    """Develop, then score. Training: data from ep_seed; score = -NRMSE on the val split.
+    test=True: fixed dev stream DEV_TEST_SEED and the fixed NARMA test data (R.NARMA_SEED)."""
+    dseed, rseed = (DEV_TEST_SEED, R.NARMA_SEED) if test else data_seeds(ep_seed)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:                                        # training step 0 = readout on the seed net
+        f0, _ = net.frozen()
+        out["step0_test"] = R.evaluate_narma(f0, seed=rseed)["nrmse_test"]
+    u_dev, _ = R.narma10(cfg.T_d, seed=dseed)
+    net.develop(theta, spec, u_dev, op_mask)
+    f, fwd_step = net.frozen()
+    ev = R.evaluate_narma(f, seed=rseed)
+    T_ro = R.T_TOTAL
+    fwd = net.cnt["fwd"] + fwd_step * T_ro
+    learn = net.cnt["obs"] + net.cnt["pol"]
+    out.update(score=-ev["nrmse_val"], nrmse_val=ev["nrmse_val"], nrmse_test=ev["nrmse_test"],
+               N=net.N, E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], obs=net.cnt["obs"],
+               pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],
+               calls=net.cnt["calls"], ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"],
+               leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()))
+    if mc:
+        m = R.evaluate_mc(f)
+        out["mc_test"] = m["mc_test"]
+    return out

@@ -48,3 +48,34 @@ def make_lags(L):
             X[k:, k] = u[:T - k]
         return X
     return states_fn
+
+
+def make_random_leaky(N, rho, in_scale, frac_in, seed, fanin=10, leak_lo=0.1, leak_hi=1.0,
+                      bias_scale=0.0):
+    """CONTROL 'random undeveloped net' in the G1 neuron model:
+    x_i <- (1-a_i) x_i + a_i tanh(sum_j W_ij x_j + b_i + w_u,i u), random fan-in `fanin` per
+    neuron (no self-dup), W ~U[-1,1] rescaled to spectral radius rho, leaks a_i ~U[lo,hi],
+    only a random fraction `frac_in` of neurons is input-wired (w_u ~U[-1,1]*in_scale, else 0)."""
+    rng = np.random.default_rng(seed)
+    rows = np.repeat(np.arange(N), fanin)
+    cols = np.concatenate([rng.choice(N, size=min(fanin, N), replace=False) for _ in range(N)])
+    W = sp.csr_matrix((rng.uniform(-1, 1, len(rows)), (rows, cols)), shape=(N, N))
+    try:
+        r = abs(spla.eigs(W, k=1, which="LM", return_eigenvectors=False, maxiter=5000,
+                          tol=1e-6)[0])
+    except Exception:
+        r = np.max(np.abs(np.linalg.eigvals(W.toarray())))
+    W = (W * (rho / max(r, 1e-12))).tocsr()
+    a = rng.uniform(leak_lo, leak_hi, N)
+    b = rng.uniform(-1, 1, N) * bias_scale
+    w_u = rng.uniform(-1, 1, N) * in_scale * (rng.random(N) < frac_in)
+
+    def states_fn(u):
+        X = np.empty((len(u), N))
+        x = np.zeros(N)
+        for t in range(len(u)):
+            x = (1 - a) * x + a * np.tanh(W @ x + b + w_u * u[t])
+            X[t] = x
+        return X
+
+    return states_fn, 2 * N * fanin + 8 * N

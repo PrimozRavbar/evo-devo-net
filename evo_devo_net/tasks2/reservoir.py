@@ -49,56 +49,79 @@ class Flops:
         self.n += float(x)
 
 
-def _gram_eig(X, fl):
+def _basis(X, fl):
+    """Eigenbasis of the centered ridge problem on rows X (T x N). Returns (mu, e, proj, coef):
+    prediction for rows Z with alpha: proj(Z) @ (coef(Y) / (e + alpha*lam0)) + mean(Y),
+    lam0 = trace(gram)/N. Primal (N <= T): eig of Xc'Xc. Dual (N > T): eig of XcXc'
+    (same predictions, O(T^2 N + T^3))."""
+    T, N = X.shape
     mu = X.mean(0)
     Xc = X - mu
-    G = Xc.T @ Xc
-    fl.add(2 * X.shape[0] * X.shape[1] ** 2)
-    e, Q = np.linalg.eigh(G)
-    fl.add(9 * X.shape[1] ** 3)                   # eigh estimate
-    return mu, Xc, np.maximum(e, 0), Q
+    if N <= T:
+        G = Xc.T @ Xc
+        fl.add(2 * T * N * N + 9 * N ** 3)
+        e, Q = np.linalg.eigh(G)
+
+        def proj(Z):
+            fl.add(2 * Z.shape[0] * N * N)
+            return (Z - mu) @ Q
+
+        def coef(Yc):
+            fl.add(2 * T * N * Yc.shape[1] + 2 * N * N * Yc.shape[1])
+            return Q.T @ (Xc.T @ Yc)
+    else:
+        K = Xc @ Xc.T
+        fl.add(2 * T * T * N + 9 * T ** 3)
+        e, U = np.linalg.eigh(K)
+        XU = Xc.T @ U
+        fl.add(2 * T * T * N)
+
+        def proj(Z):
+            fl.add(2 * Z.shape[0] * N * T)
+            return (Z - mu) @ XU
+
+        def coef(Yc):
+            fl.add(2 * T * T * Yc.shape[1])
+            return U.T @ Yc
+    e = np.maximum(e, 0)
+    return e, proj, coef, e.sum() / N + 1e-300
 
 
 def ridge_select_fit(X, Y, fl=None):
-    """X: (W+TRAIN+TEST) x N states, Y: same rows x m targets. Returns (pred_test, pred_val (out-of-sample, fit-only model),
-    alpha_idx per output, flops). Uses rows [W, W+TRAIN-VAL) fit, [W+TRAIN-VAL, W+TRAIN) val,
-    [W+TRAIN, end) test."""
+    """X: (W+TRAIN+TEST) x N states, Y: same rows x m targets. Returns (pred_test, pred_val
+    (out-of-sample, fit-only model), alpha_idx per output, flops). Uses rows [W, W+TRAIN-VAL)
+    fit, [W+TRAIN-VAL, W+TRAIN) val, [W+TRAIN, end) test."""
     fl = fl or Flops()
     Y = Y.reshape(len(Y), -1)
     a, b, c = WASHOUT, WASHOUT + TRAIN - VAL, WASHOUT + TRAIN
-    N, m = X.shape[1], Y.shape[1]
+    m = Y.shape[1]
     # 1) selection on fit/val
-    mu, Xc, e, Q = _gram_eig(X[a:b], fl)
+    e, proj, coef, lam0 = _basis(X[a:b], fl)
     ym = Y[a:b].mean(0)
-    C = Q.T @ (Xc.T @ (Y[a:b] - ym))
-    fl.add(2 * (b - a) * N * m + 2 * N * N * m)
-    Z = (X[b:c] - mu) @ Q
-    fl.add(2 * (c - b) * N * N)
-    lam0 = e.mean() + 1e-300
+    C = coef(Y[a:b] - ym)
+    Z = proj(X[b:c])
+    k = len(e)
     best_err = np.full(m, np.inf)
     best_i = np.zeros(m, dtype=int)
-    Pv = np.zeros((c - b, m))                    # out-of-sample val predictions (fit-only model)
+    Pv = np.zeros((c - b, m))
     for i, al in enumerate(ALPHAS):
         P = Z @ (C / (e + al * lam0)[:, None]) + ym
-        fl.add(2 * (c - b) * N * m)
+        fl.add(2 * (c - b) * k * m)
         err = ((P - Y[b:c]) ** 2).mean(0)
         upd = err < best_err
         best_err[upd], best_i[upd] = err[upd], i
         Pv[:, upd] = P[:, upd]
     # 2) refit on all train with chosen alpha per output
-    mu, Xc, e, Q = _gram_eig(X[a:c], fl)
+    e, proj, coef, lam0 = _basis(X[a:c], fl)
     ym = Y[a:c].mean(0)
-    C = Q.T @ (Xc.T @ (Y[a:c] - ym))
-    fl.add(2 * (c - a) * N * m + 2 * N * N * m)
-    lam0 = e.mean() + 1e-300
-    Zt = (X[c:] - mu) @ Q
-    fl.add(2 * (len(X) - c) * N * N)
+    C = coef(Y[a:c] - ym)
+    Zt = proj(X[c:])
+    k = len(e)
     Pt = np.zeros((len(X) - c, m))
     for i in np.unique(best_i):
         cols = best_i == i
-        Ci = C[:, cols] / (e + ALPHAS[i] * lam0)[:, None]
-        Pt[:, cols] = Zt @ Ci + ym[cols]
-        fl.add(2 * (len(X) - c) * N * cols.sum())
+        Pt[:, cols] = Zt @ (C[:, cols] / (e + ALPHAS[i] * lam0)[:, None]) + ym[cols]
+        fl.add(2 * (len(X) - c) * k * cols.sum())
     return Pt, Pv, best_i, fl.n
 
 
@@ -106,9 +129,10 @@ def nrmse(p, y):
     return float(np.sqrt(np.mean((p - y) ** 2) / np.var(y)))
 
 
-def evaluate_narma(states_fn):
-    """states_fn(u) -> X (T x N), X[t] may depend only on u[0..t]."""
-    u, d = narma10(T_TOTAL)
+def evaluate_narma(states_fn, seed=NARMA_SEED):
+    """states_fn(u) -> X (T x N), X[t] may depend only on u[0..t]. seed: data seed (the fixed
+    NARMA_SEED is the reported test; training must use other seeds)."""
+    u, d = narma10(T_TOTAL, seed=seed)
     X = np.asarray(states_fn(u), dtype=np.float64)
     assert X.shape[0] == T_TOTAL
     Pt, Pv, ai, fl = ridge_select_fit(X, d[:, None])

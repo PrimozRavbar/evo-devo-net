@@ -51,3 +51,24 @@ def test_bandit_baselines_order():
     rt = B.run(B.Thompson(), n=2000)["regret_mean"]
     assert abs(rr - 100 / 6) < 1.0          # E|p1-p2|/2 = 1/6 per pull
     assert rt < ru < rr
+
+
+def test_dual_ridge_matches_primal():
+    rng = np.random.default_rng(3)
+    X = rng.standard_normal((R.T_TOTAL, 300))
+    Y = X[:, :3] @ rng.standard_normal((3, 2)) + 0.1 * rng.standard_normal((R.T_TOTAL, 2))
+    Pt, Pv, ai, _ = R.ridge_select_fit(X, Y)
+    # duplicate features to force the dual path (N > T_fit); predictions equal for duplicated
+    # columns scaled by 1/sqrt(k) only up to lam0 -> compare against primal on the same matrix
+    Xd = np.concatenate([X] * 7, 1) / np.sqrt(7)             # N=2100 > 1600 fit rows
+    Pt2, Pv2, ai2, _ = R.ridge_select_fit(Xd, Y)
+    # same Gram up to lam0 (trace/N changes by 1/7) -> alpha index shifts; just check quality
+    assert np.mean((Pt2 - Y[-R.TEST:]) ** 2) < 2 * np.mean((Pt - Y[-R.TEST:]) ** 2) + 1e-3
+    e, proj, coef, lam0 = R._basis(Xd[:500, :], R.Flops())
+    e2, proj2, coef2, lam02 = R._basis(Xd[:3000, :], R.Flops())
+    Z = Xd[3000:3100]
+    y = Y[:500, :1] - Y[:500, :1].mean()
+    p_dual = proj(Z) @ (coef(y) / (e + lam0)[:, None])
+    Xc = Xd[:500] - Xd[:500].mean(0)
+    w = np.linalg.solve(Xc.T @ Xc + lam0 * np.eye(Xd.shape[1]), Xc.T @ y)
+    assert np.allclose(p_dual, (Z - Xd[:500].mean(0)) @ w, atol=1e-6)

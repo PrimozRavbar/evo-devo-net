@@ -15,9 +15,23 @@ from evo_devo_net.tasks2 import bandit as B
 from evo_devo_net.tasks2 import esn as E
 from evo_devo_net.tasks2 import reservoir as R
 
-RHO = [0.5, 0.7, 0.9, 1.0, 1.1, 1.3]
-INS = [0.1, 0.3, 0.6, 1.0]
+RHO = [0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 1.0, 1.05, 1.1, 1.3, 1.5]
+INS = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 0.6, 1.0]
 LEAK = [1.0, 0.5, 0.3]
+# CONTROL random undeveloped net (G1 neuron model: fan-in 10, random leaks U[0.1,1])
+RN_RHO = [0.5, 0.9, 1.0, 1.1, 1.3]
+RN_INS = [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
+RN_FRAC = [0.1, 0.5]
+
+
+def job_rn(args):
+    N, seed, rho, ins, frac = args
+    f, fl_step = E.make_random_leaky(N, rho, ins, frac, seed)
+    a = R.evaluate_narma(f)
+    m = R.evaluate_mc(f)
+    return dict(N=N, seed=seed, rho=rho, ins=ins, frac=frac, fwd_flops_step=fl_step,
+                narma_val=a["nrmse_val"], narma_test=a["nrmse_test"],
+                mc_val=m["mc_val"], mc_test=m["mc_test"])
 
 
 def job(args):
@@ -80,6 +94,26 @@ def main():
         print(f"LAGS L={N} NARMA test {ln['nrmse_test']:.4f} | MC test {lm['mc_test']:.2f} "
               f"(max_delay {lm['max_delay']}) | {time.time() - t0:.2f}s", flush=True)
         out["lags"][N] = dict(narma=ln["nrmse_test"], mc=lm["mc_test"])
+
+        jobs = [(N, s_, r, i, f) for s_, r, i, f in
+                itertools.product(range(a.seeds), RN_RHO, RN_INS, RN_FRAC)]
+        with Pool(a.procs) as pool:
+            res = pool.map(job_rn, jobs)
+        nt, mt = [], []
+        for s_ in range(a.seeds):
+            rs = [r for r in res if r["seed"] == s_]
+            bn = min(rs, key=lambda r: r["narma_val"])
+            bm = max(rs, key=lambda r: r["mc_val"])
+            nt.append(bn["narma_test"])
+            mt.append(bm["mc_test"])
+            print(f"RANDNET N={N} seed={s_} NARMA test {bn['narma_test']:.4f} (val "
+                  f"{bn['narma_val']:.4f} rho {bn['rho']} in {bn['ins']} frac {bn['frac']}) | MC "
+                  f"test {bm['mc_test']:.2f} (val {bm['mc_val']:.2f} rho {bm['rho']} in "
+                  f"{bm['ins']} frac {bm['frac']})", flush=True)
+        print(f"RANDNET N={N} SUMMARY NARMA test mean {np.mean(nt):.4f} sd {np.std(nt):.4f} | "
+              f"MC test mean {np.mean(mt):.2f} sd {np.std(mt):.2f}", flush=True)
+        out["randnet"] = out.get("randnet", {})
+        out["randnet"][N] = dict(narma=nt, mc=mt)
     for L in [10, 20]:
         ln = R.evaluate_narma(E.make_lags(L))
         print(f"LAGS L={L} NARMA test {ln['nrmse_test']:.4f}", flush=True)
