@@ -142,3 +142,30 @@ def dev_stream(task, T, seed):
     """Development input: T steps of concatenated episodes from its own seed (labels unused)."""
     n = T // (104 if task == "popauto" else 52) + 2
     return episode_stream(task, n, seed)[0][:T]
+
+
+def auto_stream(L, n_eps, seed):
+    """Autoencode with L cards. L == 52: the real AutoencodeEasy env (episode_stream). Otherwise
+    a mirror of its structure: suits iid U{0..3}; obs 0 = (watch, card 1), watch obs for cards
+    2..L-1, the last card comes with mode = play, then L scored play steps whose obs is
+    (play, suit 0), then one terminal obs (unscored). Labels = watched suits reversed."""
+    if L == 52:
+        return episode_stream("popauto", n_eps, seed)
+    rng = np.random.default_rng([int(seed) & ((1 << 62) - 1), 992, L])
+    U, Y, M, E = [], [], [], []
+    for e in range(n_eps):
+        s = rng.integers(4, size=L)
+        for t in range(2 * L + 1):
+            v = np.zeros(6)
+            if t < L:
+                v[1 if t < L - 1 else 0] = 1.0
+                v[2 + s[t]] = 1.0
+            else:
+                v[0] = 1.0
+                v[2] = 1.0
+            U.append(v)
+            E.append(e)
+            play = L - 1 <= t < 2 * L - 1
+            M.append(play)
+            Y.append(int(s[2 * L - 2 - t]) if play else 0)
+    return np.array(U), np.array(Y), np.array(M), np.array(E), 1.0 / L
