@@ -1,0 +1,24 @@
+CONTROL esn_bias grid rho [0.7, 0.8, 0.9, 1.0, 1.1, 1.3] in [0.03, 0.1, 0.3, 1.0] leak [1.0, 0.5, 0.3, 'U'] bias [0.0, 0.1, 0.3, 1.0] (384 per seed), tuned on val
+CONTROL esn_bias grid rho [0.7, 0.8, 0.9, 1.0, 1.1, 1.3] in [0.03, 0.1, 0.3, 1.0] leak [1.0, 0.5, 0.3, 'U'] bias [0.0, 0.1, 0.3, 1.0] (384 per seed), tuned on val
+ESNB N=900 epn=10.0 seed=0 NARMA test 0.0788 (val 0.0820 rho 1.3 in 0.03 leak 1.0 bias 1.0) fwd/step 25200 | 828s
+ESNB N=1000 epn=10.0 seed=0 NARMA test 0.0709 (val 0.0762 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 28000 | 1003s
+ESNB N=900 epn=10.0 seed=1 NARMA test 0.0685 (val 0.0696 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 25200 | 844s
+ESNB N=1000 epn=10.0 seed=1 NARMA test 0.0720 (val 0.0773 rho 1.3 in 0.03 leak 1.0 bias 1.0) fwd/step 28000 | 1057s
+ESNB N=900 epn=10.0 seed=2 NARMA test 0.0707 (val 0.0719 rho 1.3 in 0.03 leak 1.0 bias 1.0) fwd/step 25200 | 718s
+ESNB N=1000 epn=10.0 seed=2 NARMA test 0.0727 (val 0.0714 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 28000 | 1112s
+ESNB N=900 epn=10.0 seed=3 NARMA test 0.0683 (val 0.0705 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 25200 | 857s
+ESNB N=900 epn=10.0 seed=4 NARMA test 0.0618 (val 0.0727 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 25200 | 854s
+ESNB N=900 epn=10.0 SUMMARY NARMA test mean 0.0696 sd 0.0055 [0.0788, 0.0685, 0.0707, 0.0683, 0.0618]
+ESNB N=1000 epn=10.0 seed=3 NARMA test 0.0681 (val 0.0709 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 28000 | 1062s
+ESNB N=900 epn=2.5 seed=0 NARMA test 0.1193 (val 0.0960 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 11700 | 821s
+ESNB N=1000 epn=10.0 seed=4 NARMA test 0.0643 (val 0.0724 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 28000 | 1039s
+ESNB N=1000 epn=10.0 SUMMARY NARMA test mean 0.0696 sd 0.0031 [0.0709, 0.072, 0.0727, 0.0681, 0.0643]
+ESNB N=900 epn=2.5 seed=1 NARMA test 0.0763 (val 0.0827 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 11700 | 846s
+ESNB N=1000 epn=2.5 seed=0 NARMA test 0.0626 (val 0.0657 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 13000 | 1032s
+ESNB N=900 epn=2.5 seed=2 NARMA test 0.0709 (val 0.0704 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 11700 | 795s
+ESNB N=1000 epn=2.5 seed=1 NARMA test 0.0787 (val 0.0819 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 13000 | 983s
+ESNB N=900 epn=2.5 seed=3 NARMA test 0.0678 (val 0.0748 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 11700 | 821s
+ESNB N=900 epn=2.5 seed=4 NARMA test 0.0679 (val 0.0707 rho 1.0 in 0.03 leak 1.0 bias 0.3) fwd/step 11700 | 852s
+ESNB N=900 epn=2.5 SUMMARY NARMA test mean 0.0804 sd 0.0197 [0.1193, 0.0763, 0.0709, 0.0678, 0.0679]
+ESNB N=1000 epn=2.5 seed=2 NARMA test 0.0820 (val 0.0875 rho 1.1 in 0.03 leak 1.0 bias 0.3) fwd/step 13000 | 998s
+ESNB N=1000 epn=2.5 seed=3 NARMA test 0.0706 (val 0.0845 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 13000 | 456s
