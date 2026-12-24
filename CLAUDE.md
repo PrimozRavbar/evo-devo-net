@@ -44,6 +44,8 @@
   in (A) the post-development learner is allowed by user direction.
 - Nothing HyperNEAT/NEAT-like: no coordinate->weight queries, no genome-chosen per-connection rules,
   no direct topology evolution. Frequent policy calls allowed; score first, then cost, then N/P.
+- (USER) Games must let HNs edit individual synapses: the shared policy decides per synapse, from
+  that synapse's local information (not a blind slot index).
 - Pre-checks never gate a task. Calibrate checks on a known-solvable case of the same task.
 
 ## Framework vs rules
