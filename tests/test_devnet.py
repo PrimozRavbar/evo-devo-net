@@ -363,3 +363,96 @@ def test_mg_dev_segment_disjoint_from_freerun_splits():
     from evo_devo_net.tasks2.mackey_glass import mackey_glass
     assert np.array_equal(seg, mackey_glass(p + 100)[p:])
     assert np.array_equal(y, mackey_glass(p + 100)[:F.T_TOTAL])  # same trajectory prefix
+
+
+# ------------------------------------------------------------------ --obs-ema / --cheap-hash
+def test_obs_ema_no_writes_outside_policy_and_deterministic():
+    for kw in (dict(obs_ema=1), dict(obs_ema=1, syn_head=1), dict(obs_ema=1, syn_head=1,
+               w_budget=1.0, cheap_hash=1), dict(obs_ema=1, ema_stride=1, syn_head=1)):
+        cfg = G.Cfg(H=16, W=16, T_d=600, K=50, WIN=10, **kw)
+        spec = G.spec_for(cfg)
+        th = 3 * spec.init(1)
+        net = G.Net(cfg, 11)
+        prev = [snap(net)]
+
+        def hook(n, t, ncall):
+            cur = snap(n)
+            if ncall == 0:
+                assert same(prev[0], cur)
+            prev[0] = cur
+
+        u, _ = R.narma10(cfg.T_d, seed=5)
+        net.develop(th, spec, u, hook=hook)
+        assert net.cnt["calls"] > 0 and np.all(np.isfinite(net.x))
+        r1 = G.episode(th, spec, cfg, 9)
+        assert r1 == G.episode(th, spec, cfg, 9)
+
+
+def test_obs_ema_obs_bounded_and_counted():
+    cfg = G.Cfg(H=16, W=16, T_d=400, K=50, WIN=10, obs_ema=1, syn_head=1, ema_stride=4)
+    net = G.Net(cfg, 3)
+    ids = np.flatnonzero(net.alive)
+    for i in ids:
+        net.apply_op(int(i), WIRE, 0, 0.5, 1.0, t=1)
+    u, _ = R.narma10(200, seed=1)
+    o0 = net.cnt["obs"]
+    for t in range(200):
+        net.step(u[t])
+    assert net.cnt["obs"] - o0 == 50 * (12 * len(ids) + 8 * int((net.wu[ids] != 0).sum()) + 7)
+    o, fl = net.observe(ids)
+    assert fl > 0 and np.all(np.isfinite(o)) and np.all(np.abs(o[:, 2]) <= 1)
+    S, sfl = net._syn
+    assert S is not None and np.all(np.abs(S[3][:, 1]) <= 1) and sfl > 0
+
+
+def test_cheap_hash_crn_and_cost():
+    from evo_devo_net.devnet.policy import hash_cost, hash_uniform16
+    ids = np.arange(1000)
+    a = hash_uniform16(7, 3, ids, 8)
+    assert np.array_equal(a, hash_uniform16(7, 3, ids, 8))              # pure function
+    assert np.array_equal(a[5:9], hash_uniform16(7, 3, ids[5:9], 8))     # per-id, batch-free
+    assert not np.array_equal(a, hash_uniform16(7, 4, ids, 8))
+    assert a.min() > 0 and a.max() < 1
+    assert hash_cost(8, True) < hash_cost(8, False)
+
+
+# ------------------------------------------------------------------ --gate
+def test_gate_no_writes_outside_policy_and_counts():
+    from evo_devo_net.devnet.policy import EDIT_SYN
+    for kw in (dict(), dict(obs_ema=1), dict(w_budget=1.0), dict(delay=8, task="mg")):
+        cfg = G.Cfg(H=16, W=16, T_d=600, K=25, WIN=10, syn_head=1, gate=1, **kw)
+        spec = G.spec_for(cfg)
+        th = 3 * spec.init(2)
+        th[-1] = -1.0                                   # gate bias: fire ~27%
+        net = G.Net(cfg, 11)
+        prev = [snap(net)]
+
+        def hook(n, t, ncall):
+            cur = snap(n)
+            if ncall == 0:
+                assert same(prev[0], cur)
+            prev[0] = cur
+
+        u, _ = R.narma10(cfg.T_d, seed=5)
+        net.develop(th, spec, u, hook=hook)
+        c = net.cnt
+        assert c["gate_evals"] > 0 and 0 < c["gate_fires"] < c["gate_evals"]
+        assert c["calls"] < c["gate_evals"] + (cfg.n_seed_in + cfg.n_seed_hid) + c["ops"][1] + 1
+        assert c["gate_fl"] > 0 and c["obs"] > 0
+        # synapse head ran only for EDIT_SYN calls: n_syn > 0 iff EDIT_SYN was chosen
+        assert (c["n_syn"] > 0) == (c["ops"][EDIT_SYN] > 0)
+
+
+def test_gate_closed_means_no_full_calls_after_first():
+    cfg = G.Cfg(H=16, W=16, T_d=600, K=25, WIN=10, syn_head=1, gate=1)
+    spec = G.spec_for(cfg)
+    th = spec.init(0)
+    th[-1] = -60.0                                      # gate never fires
+    net = G.Net(cfg, 4)
+    u, _ = R.narma10(cfg.T_d, seed=5)
+    net.develop(th, spec, u)
+    births = int(net.cnt["ops"][1])                      # DIVIDE attempts bound newborn calls
+    assert net.cnt["gate_fires"] == 0
+    assert net.cnt["calls"] <= cfg.n_seed_in + cfg.n_seed_hid + births
+    r1 = G.episode(th, spec, cfg, 3)
+    assert r1 == G.episode(th, spec, cfg, 3) and r1["gate_evals"] > 0

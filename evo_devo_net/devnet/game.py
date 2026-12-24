@@ -22,6 +22,16 @@ the owner; the head observes its own d/D. w_u (input) has no delay.
 --task mg: development under teacher-forced Mackey-Glass input from a dev segment disjoint from
 the free-run train/val/test segments (tasks2/freerun.py); then the frozen net runs closed loop
 (input = its own prediction) and is scored by mean vpt_inst on val windows (episode_mg).
+--obs-ema 1: HN obs from O(1) running stats instead of the WIN window: per HN EMA of x, x^2 and
+x(t)x(t-1) (rate 2/(WIN+1)), for input-wired HNs EMA of x u and x(t) u(t-1); global EMA of u, u^2.
+Updated every ema_stride steps (counted in obs). Per-synapse corr = product of the two HNs'
+current standardized deviations (single call-time sample, no per-synapse trace); synapse lag-1
+corr and the HN lag-L autocorr are dropped (0). --cheap-hash 1: 16-bit CRN uniforms, 3 per hash.
+--gate 1 (needs --syn-head): every K steps each HN evaluates a tiny linear gate of the shared policy
+on 6 lazy local features (mean, sd, lag-1 over the last gate_win steps, input corr if input-wired,
+budget room, age); it fires Bernoulli(sigmoid) with CRN uniforms. Only a fired HN (or an HN's
+first scheduled call after birth) runs the full call: HN op head; the synapse head runs only if
+the op is EDIT_SYN. All gate evals, features and uniforms are counted.
 Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
@@ -32,7 +42,7 @@ import numpy as np
 from evo_devo_net.genome.policy import hash_uniform
 from evo_devo_net.tasks2 import reservoir as R
 
-from .policy import CUT, DIE, DIVIDE, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
+from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
 
 OBS_DIM = 16
 GAME_STREAM = 0x5EED                  # rng stream offset for game randomness (placement, picks)
@@ -63,6 +73,11 @@ class Cfg:
     task: str = "narma"               # narma | mg
     mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
     mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
+    obs_ema: int = 0                  # 1: O(1) running-EMA obs instead of the WIN window
+    ema_stride: int = 4               # EMA update every this many steps (obs_ema; fixed)
+    cheap_hash: int = 0               # 1: 16-bit CRN uniforms, 3 per hash (policy sampling)
+    gate: int = 0                     # 1: policy gate decides whether an HN makes a full call
+    gate_win: int = 8                 # gate features: last gate_win steps (<= WIN)
 
     def dict(self):
         return asdict(self)
@@ -75,7 +90,8 @@ def obs_dim_for(cfg):
 def spec_for(cfg):
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
-                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0), delay=cfg.delay > 0)
+                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0), delay=cfg.delay > 0,
+                cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate))
 
 
 class Net:
@@ -98,7 +114,8 @@ class Net:
         self.next_call = np.full(n, 1 << 60, np.int64)
         self.hist = np.zeros((n + 1, c.WIN))
         self.uhist = np.zeros(c.WIN)
-        self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0, ops=np.zeros(N_OPS, np.int64),
+        self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0,
+                        ops=np.zeros(N_OPS + int(c.gate > 0), np.int64),
                         fail=0, obs_syn=0.0, pol_syn=0.0, n_syn=0,
                         syn_ops=np.zeros(3, np.int64))
         if c.delay > 0:
@@ -106,6 +123,18 @@ class Net:
             self.d = np.ones((n, c.FI), np.int64)
             self.xbuf = np.zeros((c.delay, n + 1))          # xbuf[t % D] = x(t); col n = 0
             self.cnt["d_ops"] = np.zeros(3, np.int64)
+        if c.gate:
+            assert c.syn_head, "--gate needs --syn-head"
+            self.called = np.zeros(n, bool)                 # first scheduled call is ungated
+            self.cnt.update(gate_evals=0, gate_fires=0, gate_fl=0.0, hn_steps=0)
+        if c.obs_ema:
+            self.beta = 2.0 / (c.WIN + 1)
+            self.em = np.zeros(n + 1)                       # EMA x
+            self.eq = np.zeros(n + 1)                       # EMA x^2
+            self.ec1 = np.zeros(n)                          # EMA x(t) x(t-1)
+            self.exu = np.zeros(n)                          # EMA x(t) u(t)    (input-wired)
+            self.exu1 = np.zeros(n)                         # EMA x(t) u(t-1)  (input-wired)
+            self.emu = self.equ = self.u_prev = 0.0
         self.t = 0
         self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
@@ -133,6 +162,10 @@ class Net:
         self.occ[y, xx] = i
         self.x[i] = 0.0
         self.hist[i] = 0.0
+        if c.gate:
+            self.called[i] = False
+        if c.obs_ema:
+            self.em[i] = self.eq[i] = self.ec1[i] = self.exu[i] = self.exu1[i] = 0.0
         if c.delay > 0:
             self.xbuf[:, i] = 0.0
             self.d[i] = 1
@@ -186,6 +219,9 @@ class Net:
             s = (self.w[A] * self.xbuf[(self.t - self.d[A]) % D, self.src[A]]).sum(1)
         else:
             s = (self.w[A] * self.x[self.src[A]]).sum(1)
+        if self.cfg.obs_ema:
+            self._step_ema(A, s, u)
+            return
         self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + self.wu[A] * u)
         if D > 0:
             self.xbuf[self.t % D, A] = self.x[A]
@@ -198,9 +234,115 @@ class Net:
         self.cnt["obs"] += len(A) + 1                       # history writes
         self.t += 1
 
-    def observe(self, ids):
+    def _step_ema(self, A, s, u):
+        """step() tail for --obs-ema: same neuron update, then O(1) EMA stats (counted)."""
+        c = self.cfg
+        D = c.delay
+        xo = self.x[A]
+        xn = (1 - self.a[A]) * xo + self.a[A] * np.tanh(s + self.b[A] + self.wu[A] * u)
+        self.x[A] = xn
+        if D > 0:
+            self.xbuf[self.t % D, A] = xn
+            self.cnt["fwd"] += len(A)
+        E = int((self.src[A] < self.cap).sum())
+        self.cnt["fwd"] += 2 * E + 8 * len(A)
+        if self.t % c.ema_stride == 0:
+            bt = self.beta
+            self.em[A] += bt * (xn - self.em[A])                     # 3
+            self.eq[A] += bt * (xn * xn - self.eq[A])                # 4
+            self.ec1[A] += bt * (xn * xo - self.ec1[A])              # 4
+            inp = self.wu[A] != 0.0                                  # 1
+            Ai, xi = A[inp], xn[inp]
+            self.exu[Ai] += bt * (xi * u - self.exu[Ai])             # 4
+            self.exu1[Ai] += bt * (xi * self.u_prev - self.exu1[Ai])  # 4
+            self.emu += bt * (u - self.emu)
+            self.equ += bt * (u * u - self.equ)
+            self.cnt["obs"] += 12 * len(A) + 8 * len(Ai) + 7
+        self.u_prev = u
+        self.t += 1
+
+    def _observe_ema(self, ids, want_syn=True):
+        """observe() for --obs-ema: same obs layout, stats from the running EMAs."""
+        c = self.cfg
+        o = np.zeros((len(ids), obs_dim_for(c)))
+        bud = c.w_budget > 0
+        nsf = 7 + int(bud) + int(c.delay > 0)
+        fl = 0
+        m = self.em[ids]
+        var = np.maximum(self.eq[ids] - m * m, 0.0)
+        sd = np.sqrt(var) + 1e-8
+        z = np.clip((self.x[ids] - m) / sd, -3, 3)                  # current std. deviation
+        o[:, 0], o[:, 1] = m, sd
+        o[:, 2] = np.clip((self.ec1[ids] - m * m) / (sd * sd), -1, 1)  # lag-1 autocorr (approx.)
+        fl += len(ids) * 18                                          # o[:, 3] (lag-L) = 0
+        mu = self.emu
+        sdu = np.sqrt(max(self.equ - mu * mu, 0.0)) + 1e-8
+        fl += 5
+        syn = bool(c.syn_head) and want_syn
+        S = []
+        sfl = 0
+        for r, i in enumerate(ids):
+            fill = self.src[i] < self.cap
+            nf = int(fill.sum())
+            if nf:
+                sr_all = self.src[i, fill]
+                ms = self.em[sr_all]
+                sds = np.sqrt(np.maximum(self.eq[sr_all] - ms * ms, 0.0)) + 1e-8
+                crs = z[r] * np.clip((self.x[sr_all] - ms) / sds, -3, 3) / 9   # 1-sample proxy
+                cr = np.abs(crs)
+                o[r, 4], o[r, 5] = cr.mean(), cr.max()
+                fl += nf * 14 + 2
+                if syn:
+                    sl = np.flatnonzero(fill)
+                    sr = sr_all
+                    f = np.empty((nf, nsf))
+                    f[:, 0] = self.w[i, sl]
+                    f[:, 1] = crs
+                    f[:, 2] = 0.0                                    # lag-1 syn corr dropped
+                    f[:, 3], f[:, 4] = ms, sds
+                    f[:, 5] = np.minimum(self.fo[sr] / c.FI, 2.0)
+                    f[:, 6] = 0.0
+                    if bud:
+                        f[:, 7] = 1 - self.wsum(i) / c.w_budget
+                    if c.delay > 0:
+                        f[:, -1] = self.d[i, sl] / c.delay
+                        sfl += nf
+                    S.append((np.full(nf, r), sl, sr, f))
+                    sfl += nf * (2 + int(bud))
+            if self.wu[i] != 0.0:
+                o[r, 6] = np.clip((self.exu[i] - m[r] * mu) / (sd[r] * sdu), -1, 1)
+                o[r, 7] = 1.0
+                fl += 7
+                if syn:
+                    lag = np.clip((self.exu1[i] - m[r] * mu) / (sd[r] * sdu), -1, 1)
+                    f = np.array([[self.wu[i], o[r, 6], lag, mu, sdu, 0.0, 1.0]
+                                  + ([1 - self.wsum(i) / c.w_budget] if bud else [])
+                                  + ([0.0] if c.delay > 0 else [])])
+                    S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
+                    sfl += 5 + int(bud)
+            box = self._box(i)[0]
+            o[r, 11] = (box >= 0).sum() / (2 * c.R + 1) ** 2
+            fl += box.size + 30
+            o[r, 8] = nf / c.FI
+            o[r, 10] = np.abs(self.w[i]).sum() / c.FI
+        o[:, 9] = np.minimum(self.fo[ids] / c.FI, 2.0)
+        o[:, 12] = self.a[ids]
+        o[:, 13] = (self.t - self.birth[ids]) / c.T_d
+        o[:, 14] = self.b[ids]
+        o[:, 15] = self.wu[ids]
+        fl += len(ids) * 10
+        if bud:
+            o[:, 16] = [1 - self.wsum(i) / c.w_budget for i in ids]
+            fl += len(ids) * (c.FI + 4)
+        if syn:
+            self._syn = (tuple(np.concatenate(z_) for z_ in zip(*S)) if S else None, sfl)
+        return o, fl
+
+    def observe(self, ids, want_syn=True):
         """Local obs over the last WIN steps (own trace, own in-slot sources' traces, u only if
         input-wired). Returns (obs (n, OBS_DIM), flops)."""
+        if self.cfg.obs_ema:
+            return self._observe_ema(ids, want_syn)
         c, W = self.cfg, self.cfg.WIN
         o = np.zeros((len(ids), obs_dim_for(c)))
         bud = c.w_budget > 0
@@ -219,7 +361,7 @@ class Net:
         o[:, 3] = (hc[:, L:] * hc[:, :-L]).mean(1)
         # own trace: mean W, sd 3W+1, standardize 2W, lag-1 2(W-1), lag-L 2(W-L), 4 stores
         fl += len(ids) * (8 * W + 1 + 2 * (W - 1) + 2 * (W - L) + 4)
-        syn = bool(c.syn_head)
+        syn = bool(c.syn_head) and want_syn
         S = []                                              # (row, slot, src, feat) per synapse
         sfl = 0
         for r, i in enumerate(ids):
@@ -280,6 +422,46 @@ class Net:
         if syn:
             self._syn = (tuple(np.concatenate(z) for z in zip(*S)) if S else None, sfl)
         return o, fl
+
+    def gate_features(self, ids):
+        """Lazy local gate features (n, 6) and their flops: mean, sd, lag-1 autocorr of the own
+        trace over the last gate_win steps (EMA stats with --obs-ema), input corr (input-wired
+        only), budget room (0 without budget), age."""
+        c = self.cfg
+        f = np.zeros((len(ids), 6))
+        inp = self.wu[ids] != 0.0
+        ni = int(inp.sum())
+        if c.obs_ema:
+            m = self.em[ids]
+            sd = np.sqrt(np.maximum(self.eq[ids] - m * m, 0.0)) + 1e-8
+            f[:, 0], f[:, 1] = m, sd
+            f[:, 2] = np.clip((self.ec1[ids] - m * m) / (sd * sd), -1, 1)
+            fl = 13 * len(ids)
+            if ni:
+                mu = self.emu
+                sdu = np.sqrt(max(self.equ - mu * mu, 0.0)) + 1e-8
+                f[inp, 3] = np.clip((self.exu[ids[inp]] - m[inp] * mu) / (sd[inp] * sdu), -1, 1)
+                fl += 5 + 7 * ni
+        else:
+            W, Wg = c.WIN, min(c.gate_win, c.WIN)
+            order = (np.arange(W) + self.t % W) % W
+            h = self.hist[ids][:, order[-Wg:]]
+            m, sd = h.mean(1), h.std(1) + 1e-8
+            hc = (h - m[:, None]) / sd[:, None]
+            f[:, 0], f[:, 1] = m, sd
+            f[:, 2] = (hc[:, 1:] * hc[:, :-1]).mean(1)
+            fl = len(ids) * (8 * Wg + 2 * (Wg - 1) + 2)
+            if ni:
+                uh = self.uhist[order[-Wg:]]
+                uc = (uh - uh.mean()) / (uh.std() + 1e-8)
+                f[inp, 3] = (hc[inp] * uc).mean(1)
+                fl += 6 * Wg + 1 + ni * (2 * Wg)
+        if c.w_budget > 0:
+            f[:, 4] = [1 - self.wsum(i) / c.w_budget for i in ids]
+            fl += len(ids) * (c.FI + 4)
+        f[:, 5] = (self.t - self.birth[ids]) / c.T_d
+        fl += 2 * len(ids)
+        return f, fl
 
     def apply_op(self, i, op, slot, amt, cnt, t):
         """The only writer of structure / parameters (policy decision of HN i)."""
@@ -397,13 +579,36 @@ class Net:
 
     def policy_call(self, ids, theta, spec, t, op_mask=None):
         """One policy call for each HN in ids (same step t): observe, decide, apply."""
-        obs, fl = self.observe(ids)
+        gate = bool(self.cfg.gate)
+        obs, fl = self.observe(ids, want_syn=not gate)
         op, slot, amt, cnt, h = spec.act(theta, obs, self.seed, t, ids, op_mask, return_h=True)
         self.cnt["obs"] += fl
         self.cnt["pol"] += spec.flops * len(ids)
         self.cnt["calls"] += len(ids)
         bys = None
-        if spec.syn:
+        if gate:                                            # syn head only for EDIT_SYN callers
+            pos = np.flatnonzero(op == EDIT_SYN)
+            if len(pos):
+                self.observe(ids[pos], want_syn=True)       # syn feats (window stats reused)
+                S, sfl = self._syn
+                self.cnt["obs"] += sfl
+                self.cnt["obs_syn"] += sfl
+                pf = spec.syn_hn_flops * len(pos)
+                if S is not None:
+                    rows, slots, srcs, feat = S
+                    rows = pos[rows]                        # -> index into ids
+                    hp = spec.syn_hproj(theta, h)
+                    keys = ids[rows].astype(np.int64) * (self.cfg.FI + 1) + slots
+                    sa = spec.syn_act(theta, hp[rows], feat, self.seed, t, keys,
+                                      slots < self.cfg.FI)
+                    dz, act = sa[0], sa[1]
+                    dd = sa[2] if spec.delay else None
+                    pf += spec.syn_flops * len(rows)
+                    self.cnt["n_syn"] += len(rows)
+                    bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
+                self.cnt["pol"] += pf
+                self.cnt["pol_syn"] += pf
+        elif spec.syn:
             S, sfl = self._syn
             self.cnt["obs"] += sfl
             self.cnt["obs_syn"] += sfl
@@ -430,13 +635,35 @@ class Net:
                                None if dd is None else dd[k])
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t)
 
+    def _gate(self, ids, theta, spec, t):
+        """HNs due at t: first call after birth is full; the rest evaluate the policy gate."""
+        first = ~self.called[ids]
+        self.called[ids] = True
+        ev = ids[~first]
+        fire = np.zeros(0, bool)
+        if len(ev):
+            f, ffl = self.gate_features(ev)
+            fire = spec.gate_fire(theta, f, self.seed, t, ev)
+            gfl = ffl + spec.gate_flops * len(ev)
+            self.cnt["obs"] += ffl
+            self.cnt["pol"] += spec.gate_flops * len(ev)
+            self.cnt["gate_fl"] += gfl
+            self.cnt["gate_evals"] += len(ev)
+            self.cnt["gate_fires"] += int(fire.sum())
+        return np.sort(np.concatenate([ids[first], ev[fire]]))
+
     def develop(self, theta, spec, u_dev, op_mask=None, hook=None):
         for t in range(len(u_dev)):
             self.step(u_dev[t])
             ids = np.flatnonzero(self.alive & (self.next_call == t))
+            if self.cfg.gate:
+                self.cnt["hn_steps"] += self.N
             if len(ids):
                 self.next_call[ids] += self.cfg.K
-                self.policy_call(ids, theta, spec, t, op_mask)
+                if self.cfg.gate:
+                    ids = self._gate(ids, theta, spec, t)
+                if len(ids):
+                    self.policy_call(ids, theta, spec, t, op_mask)
             if hook is not None:
                 hook(self, t, len(ids))
 
@@ -500,6 +727,12 @@ class Net:
         return make_states_fn, 2 * len(rr) + 8 * n + (n if self.cfg.delay > 0 else 0)
 
 
+def _gate_out(net, out):
+    if net.cfg.gate:
+        out.update(gate_evals=net.cnt["gate_evals"], gate_fires=net.cnt["gate_fires"],
+                   gate_fl=net.cnt["gate_fl"], hn_steps=net.cnt["hn_steps"])
+
+
 def data_seeds(ep_seed):
     r = np.random.default_rng([int(ep_seed) & ((1 << 62) - 1), 77]).integers(1 << 31, size=2)
     return int(r[0]), int(r[1])                     # (development stream, readout data)
@@ -529,6 +762,7 @@ def episode(theta, spec, cfg, ep_seed, test=False, mc=False, op_mask=None):
                obs_syn=net.cnt["obs_syn"], pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
                syn_ops=net.cnt["syn_ops"].tolist(),
                leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()))
+    _gate_out(net, out)
     if mc:
         m = R.evaluate_mc(f)
         out["mc_test"] = m["mc_test"]
@@ -590,6 +824,7 @@ def episode_mg(theta, spec, cfg, ep_seed, test=False):
                                    minlength=cfg.delay + 1)[1:].tolist() if cfg.delay > 0 else []),
                leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()),
                t_eval=ev["t_total"])
+    _gate_out(net, out)
     if test:
         out.update(vpt_inst_test=ev["vpt_inst_test"], vpt_inst_test_sd=ev["vpt_inst_test_sd"],
                    vpt_test=ev["vpt_test"], nrmse1_test=ev["nrmse1_test"])

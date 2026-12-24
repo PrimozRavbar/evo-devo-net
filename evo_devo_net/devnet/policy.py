@@ -11,26 +11,51 @@ NOOP, DIVIDE, WIRE, CUT, EDIT_W, SET_BIAS, SET_LEAK, DIE = range(N_OPS)
 AMT_NOISE = 0.3                       # fixed exploration noise of the amount head
 
 
+def hash_uniform16(seed, t, ids, n):
+    """Cheap CRN uniforms: one hash_uniform mix (53 bits) per 3 draws, each draw a disjoint
+    16-bit chunk -> (k + 0.5) / 65536 in (0, 1). Pure function of (seed, t, id, draw) like
+    hash_uniform. Cost: 12 flops per hash + 3 per draw (shift, mask, scale)."""
+    nh = (n + 2) // 3
+    u = hash_uniform(seed, t, ids, nh)
+    k = ((u * (1 << 53)) - 0.5).astype(np.uint64)            # the 53 hash bits
+    parts = [((k >> np.uint64(16 * j)) & np.uint64(0xFFFF)).astype(np.float64) for j in range(3)]
+    out = np.stack(parts, 2).reshape(len(ids), 3 * nh)[:, :n]
+    return (out + 0.5) / 65536.0
+
+
+def hash_cost(n, cheap):
+    return 12 * ((n + 2) // 3) + 3 * n if cheap else 12 * n
+
+
 SYN_FEAT = 7                          # w, corr, lag-1 corr, src mean, src sd, src fo/FI, is_u
 SYN_KEY = 1 << 40                     # hash key offset for per-synapse uniforms
 DLY_KEY = 1 << 41                     # hash key offset for per-synapse delay-head uniforms
 # HN-head ops with the synapse head (EDIT_W / CUT are decided per synapse instead)
 SYN_HN_OPS = np.array([NOOP, DIVIDE, WIRE, SET_BIAS, SET_LEAK, DIE])
+EDIT_SYN = N_OPS                      # --gate: HN op that runs the synapse head (id 8)
+GATE_HN_OPS = np.array([NOOP, DIVIDE, WIRE, SET_BIAS, SET_LEAK, DIE, EDIT_SYN])
+GATE_FEAT = 6                         # mean, sd, lag-1, input corr, budget room, age
+GATE_KEY = 1 << 42                    # hash key offset for gate uniforms
 
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
-                 delay=False):
+                 delay=False, cheap_hash=False, gate=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
+        self.cheap = bool(cheap_hash)
+        self.gate = bool(gate)
+        assert syn or not gate, "--gate needs --syn-head"
+        self.hu = hash_uniform16 if self.cheap else hash_uniform
         assert syn or not delay, "--delay needs --syn-head"
         self.n_slots = 0 if syn else n_slots                 # syn head: no slot logits
-        self.n_ops = len(SYN_HN_OPS) if syn else N_OPS
+        self.hn_ops = GATE_HN_OPS if self.gate else SYN_HN_OPS
+        self.n_ops = len(self.hn_ops) if syn else N_OPS
         self.n_out = self.n_ops + self.n_slots + 2           # op logits, slot logits, amount, count
         self.shapes = [(obs_dim, hidden), (hidden,), (hidden, self.n_out), (self.n_out,)]
         self.n_u = self.n_ops + self.n_slots + 2             # uniforms per decision
         self.flops = (2 * (obs_dim * hidden + hidden * self.n_out) + 2 * hidden + self.n_out
-                      + 3 * (self.n_ops + self.n_slots) + 30 + 12 * self.n_u)
+                      + 3 * (self.n_ops + self.n_slots) + 30 + hash_cost(self.n_u, self.cheap))
         self.syn_hn_flops = self.syn_flops = 0
         if self.syn:                     # synapse module: tanh(h@Vh + feat@Vf + c1) -> 3 outputs
             sh = syn_hidden              # (dw z, edit logit, cut logit); keep logit fixed at 0
@@ -39,9 +64,13 @@ class Spec:
             self.shapes += [(hidden, sh), (syn_feat, sh), (sh,), (sh, no), (no,)]
             self.syn_hn_flops = 2 * hidden * sh + sh          # h@Vh + c1, once per calling HN
             # per synapse: feat@Vf, add, tanh, out layer, 4 uniforms, gumbel/logistic, argmax, dw
-            self.syn_flops = 2 * syn_feat * sh + sh + 2 * sh + 2 * sh * 3 + 3 + 12 * 4 + 12 + 10
+            self.syn_flops = 2 * syn_feat * sh + sh + 2 * sh + 2 * sh * 3 + 3 + hash_cost(4, self.cheap) + 12 + 10
             if self.delay:               # 2 more outputs, 3 uniforms, gumbel, argmax, d update
-                self.syn_flops += 2 * sh * 2 + 2 + 12 * 3 + 12 + 4
+                self.syn_flops += 2 * sh * 2 + 2 + hash_cost(3, self.cheap) + 12 + 4
+        self.gate_flops = 0
+        if self.gate:                    # gate: sigmoid(f @ g + g0) vs one CRN uniform
+            self.shapes += [(GATE_FEAT,), (1,)]
+            self.gate_flops = 2 * GATE_FEAT + 1 + 4 + hash_cost(1, self.cheap) + 1
         self.P = sum(int(np.prod(s)) for s in self.shapes)
 
     def init(self, seed):
@@ -64,14 +93,18 @@ class Spec:
         h = np.tanh(obs @ W1 + b1)
         z = h @ W2 + b2
         no = self.n_ops
-        u = hash_uniform(ep_seed, t, ids, self.n_u)
+        u = self.hu(ep_seed, t, ids, self.n_u)
         g = -np.log(-np.log(u[:, :no + self.n_slots]))
         v = z[:, :no] + g[:, :no]
         if op_mask is not None:
-            v = np.where(op_mask[SYN_HN_OPS] if self.syn else op_mask, v, -np.inf)
+            if self.syn:             # EDIT_SYN allowed iff EDIT_W is allowed by the mask
+                m = np.append(op_mask, op_mask[EDIT_W])[self.hn_ops]
+            else:
+                m = op_mask
+            v = np.where(m, v, -np.inf)
         op = np.argmax(v, 1)
         if self.syn:
-            op = SYN_HN_OPS[op]
+            op = self.hn_ops[op]
             slot = np.zeros(len(ids), np.int64)
         else:
             slot = np.argmax(z[:, no:no + self.n_slots] + g[:, no:], 1)
@@ -82,6 +115,13 @@ class Spec:
             return op, slot, amt, cnt, h
         return op, slot, amt, cnt
 
+    def gate_fire(self, theta, f, ep_seed, t, ids):
+        """f (n, GATE_FEAT) lazy local features -> bool (n,): Bernoulli(sigmoid(f @ g + g0))."""
+        g, g0 = self.unpack(theta)[-2:]
+        p = 1.0 / (1.0 + np.exp(-(f @ g + g0[0])))
+        u = self.hu(ep_seed, t, GATE_KEY + np.asarray(ids), 1)[:, 0]
+        return u < p
+
     def syn_hproj(self, theta, h):
         """Shared per-HN part of the synapse module's first layer: h @ Vh + c1."""
         Vh, _, c1 = self.unpack(theta)[4:7]
@@ -91,16 +131,16 @@ class Spec:
         """hp (m, syn_hidden): owning HN's syn_hproj row per synapse; feat (m, SYN_FEAT) local
         synapse features; keys (m,) unique per (HN id, slot). Returns dz (m,) in (-1,1) and
         action (m,): 0 keep (no change), 1 edit (w += DW*dz), 2 cut (only where cut_ok)."""
-        _, Vf, _, V2, c2 = self.unpack(theta)[4:]
+        _, Vf, _, V2, c2 = self.unpack(theta)[4:9]
         z = np.tanh(hp + feat @ Vf) @ V2 + c2
-        u = hash_uniform(ep_seed, t, SYN_KEY + np.asarray(keys), 4)
+        u = self.hu(ep_seed, t, SYN_KEY + np.asarray(keys), 4)
         g = -np.log(-np.log(u[:, :3]))
         v = np.stack([g[:, 0], z[:, 1] + g[:, 1], np.where(cut_ok, z[:, 2] + g[:, 2], -np.inf)], 1)
         act = np.argmax(v, 1)
         nz = 0.5513 * np.log(u[:, 3] / (1 - u[:, 3]))       # logistic noise, unit sd
         dz = np.tanh(z[:, 0] + AMT_NOISE * nz)
         if self.delay:               # delay head: d -1 / keep / +1, own CRN stream
-            ud = hash_uniform(ep_seed, t, DLY_KEY + np.asarray(keys), 3)
+            ud = self.hu(ep_seed, t, DLY_KEY + np.asarray(keys), 3)
             gd = -np.log(-np.log(ud))
             vd = np.stack([z[:, 3] + gd[:, 0], gd[:, 1], z[:, 4] + gd[:, 2]], 1)
             return dz, act, np.argmax(vd, 1) - 1
