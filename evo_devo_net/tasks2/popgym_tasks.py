@@ -125,12 +125,16 @@ def ridge_acc(X, Y, M, E, fl=None, n_fit=N_FIT, n_val=N_VAL, n_test=N_TEST, scal
     return out
 
 
-def evaluate_pop(states_fn, task, seed=POP_SEED, test=True):
+def episode_starts(E):
+    return np.r_[True, E[1:] != E[:-1]]
+
+
+def evaluate_pop(states_fn, task, seed=POP_SEED, test=True, starts=False):
     """states_fn(U (T, d)) -> X (T, N), X[t] from U[0..t] only. Training: seed from the episode,
     test=False (val acc only, no test episodes generated). Reported TEST: seed POP_SEED."""
     n_test = N_TEST if test else 0
     U, Y, M, E, scale = episode_stream(task, N_FIT + N_VAL + n_test, seed)
-    X = np.asarray(states_fn(U), dtype=np.float64)
+    X = np.asarray(states_fn(U, episode_starts(E)) if starts else states_fn(U), dtype=np.float64)
     assert X.shape[0] == len(U)
     r = ridge_acc(X, Y, M, E, n_test=n_test, scale=scale)
     r["T"] = len(U)
@@ -138,10 +142,14 @@ def evaluate_pop(states_fn, task, seed=POP_SEED, test=True):
     return r
 
 
-def dev_stream(task, T, seed):
-    """Development input: T steps of concatenated episodes from its own seed (labels unused)."""
+def dev_stream(task, T, seed, with_starts=False):
+    """Development input: T steps of concatenated episodes from its own seed (labels unused).
+    with_starts: also the episode-start flags."""
     n = T // (104 if task == "popauto" else 52) + 2
-    return episode_stream(task, n, seed)[0][:T]
+    U, _, _, E, _ = episode_stream(task, n, seed)
+    if with_starts:
+        return U[:T], episode_starts(E)[:T]
+    return U[:T]
 
 
 def auto_stream(L, n_eps, seed):

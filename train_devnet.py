@@ -185,7 +185,10 @@ def main():
             f"{r['fwd_dev']:.3g} calls {r['calls']} n_syn {r['n_syn']} syn_ops {r['syn_ops']}) "
             f"learn/fwd(dev+readout) {r['learn'] / r['fwd']:.3f} readout_flops {r['readout']:.3g} "
             f"readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step {r['fwd_step']}{gstr([r])} "
-            f"| total {time.time() - t0:.0f}s")
+            + (f"| stf: fwd {r['fwd']:.3g} fwd_without_u {r['fwd'] - r['fwd_stf']:.3g} learn/fwd_dev_without_u "
+               f"{r['learn'] / (r['fwd_dev'] - r['fwd_dev_stf']):.3f} fwd_step_without_u "
+               f"{r['fwd_step_nostf']} U_mean {r['U_mean']:.3f} tau_mean {r['tau_mean']:.1f} " if cfg.stf else "")
+            + f"| total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:

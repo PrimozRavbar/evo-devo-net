@@ -78,6 +78,8 @@ class Cfg:
     cheap_hash: int = 0               # 1: 16-bit CRN uniforms, 3 per hash (policy sampling)
     gate: int = 0                     # 1: policy gate decides whether an HN makes a full call
     gate_win: int = 8                 # gate features: last gate_win steps (<= WIN)
+    stf: int = 0                      # 1: per-synapse facilitation u (needs --syn-head)
+    stf_tau_max: float = 100.0        # tau_f in [1, stf_tau_max] (< episode length)
 
     def dict(self):
         return asdict(self)
@@ -98,8 +100,9 @@ def obs_dim_for(cfg):
 def spec_for(cfg):
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
-                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0), delay=cfg.delay > 0,
-                cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate))
+                syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0),
+                delay=cfg.delay > 0, cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate),
+                stf=bool(cfg.stf))
 
 
 class Net:
@@ -133,6 +136,12 @@ class Net:
             self.d = np.ones((n, c.FI), np.int64)
             self.xbuf = np.zeros((c.delay, n + 1))          # xbuf[t % D] = x(t); col n = 0
             self.cnt["d_ops"] = np.zeros(3, np.int64)
+        if c.stf:
+            assert c.syn_head and not c.obs_ema and c.delay == 0, "--stf: syn head, no ema/delay"
+            self.Uf = np.ones((n, c.FI))                    # facilitation U (policy)
+            self.tf = np.ones((n, c.FI))                    # facilitation tau_f (policy)
+            self.uf = np.ones((n, c.FI))                    # facilitation state u
+            self.cnt["fwd_stf"] = 0.0
         if c.gate:
             assert c.syn_head, "--gate needs --syn-head"
             self.called = np.zeros(n, bool)                 # first scheduled call is ungated
@@ -180,6 +189,8 @@ class Net:
         if c.delay > 0:
             self.xbuf[:, i] = 0.0
             self.d[i] = 1
+        if c.stf:
+            self.Uf[i] = self.tf[i] = self.uf[i] = 1.0
         self.a[i] = 0.1 + 0.9 * r[0]
         self.b[i] = 0.0
         self.wu[i] = (2 * r[1] - 1) * c.IN0 if xx < c.in_cols else 0.0
@@ -224,11 +235,14 @@ class Net:
         return int((self.src[self.alive] < self.cap).sum())
 
     # ---------------------------------------------------------------- dynamics
-    def step(self, u):
+    def step(self, u, reset=False):
         A = np.flatnonzero(self.alive)
         D = self.cfg.delay
         if D > 0:                                           # x_src(t - d) from the ring buffer
             s = (self.w[A] * self.xbuf[(self.t - self.d[A]) % D, self.src[A]]).sum(1)
+        elif self.cfg.stf:
+            xs = self.x[self.src[A]]
+            s = (self.w[A] * self._stf_u(A, xs, reset) * xs).sum(1)
         else:
             s = (self.w[A] * self.x[self.src[A]]).sum(1)
         if self.cfg.obs_ema:
@@ -246,6 +260,19 @@ class Net:
         self.cnt["fwd"] += 2 * E + 8 * len(A)
         self.cnt["obs"] += len(A) + self.din                # history writes
         self.t += 1
+
+    def _stf_u(self, A, xs, reset):
+        """Facilitation (fixed Tsodyks-Markram-style rule, presynaptic only):
+        u <- clip(u + (U - u)/tau_f + U (1 - u) |x_pre|, 0, 1); u = U at episode start."""
+        if reset:
+            self.uf[A] = self.Uf[A]
+        U, uo = self.Uf[A], self.uf[A]
+        un = np.clip(uo + (U - uo) / self.tf[A] + U * (1 - uo) * np.abs(xs), 0.0, 1.0)
+        self.uf[A] = un
+        E = int((self.src[A] < self.cap).sum())
+        self.cnt["fwd_stf"] += 10 * E                        # u update 9 + w*u 1 per synapse
+        self.cnt["fwd"] += 10 * E
+        return un
 
     def _step_ema(self, A, s, u):
         """step() tail for --obs-ema: same neuron update, then O(1) EMA stats (counted)."""
@@ -359,7 +386,7 @@ class Net:
         c, W = self.cfg, self.cfg.WIN
         o = np.zeros((len(ids), obs_dim_for(c)))
         bud = c.w_budget > 0
-        nsf = 7 + int(bud) + int(c.delay > 0)
+        nsf = 7 + int(bud) + int(c.delay > 0) + 2 * int(c.stf > 0)
         fl = 0
         h = self.hist[ids]                                  # (n, W) ring order irrelevant for
         k = self.t % W                                      # mean/var/corr; lags need order
@@ -404,6 +431,10 @@ class Net:
                     if c.delay > 0:                         # own delay (synapse state)
                         f[:, -1] = self.d[i, sl] / c.delay
                         sfl += nf
+                    if c.stf:                               # own U, tau_f (synapse state)
+                        f[:, -2] = self.Uf[i, sl]
+                        f[:, -1] = self.tf[i, sl] / c.stf_tau_max
+                        sfl += nf
                     S.append((np.full(nf, r), sl, sr, f))
                     sfl += nf * (2 * (W - 1) + 3 + int(bud))   # lag-1 corr, fo/FI, budget
             if self.wu[i] != 0.0:
@@ -416,7 +447,8 @@ class Net:
                     f = np.array([[self.wu[i], o[r, 6], (uc[:-1] * hc[r, 1:]).mean(), uhi.mean(),
                                    uhi.std(), 0.0, 1.0] + ([1 - self.wsum(i) / c.w_budget]
                                                           if bud else [])
-                                  + ([0.0] if c.delay > 0 else [])])
+                                  + ([0.0] if c.delay > 0 else [])
+                                  + ([1.0, 1.0 / c.stf_tau_max] if c.stf else [])])
                     S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
                     sfl += 2 * (W - 1) + 1 + int(bud)
             box = self._box(i)[0]
@@ -509,6 +541,8 @@ class Net:
                 self.src[i, free[:n]] = pick
                 if c.delay > 0:
                     self.d[i, free[:n]] = 1                 # new synapse: d = 1 (fixed)
+                if c.stf:                                   # new synapse: U = tau_f = u = 1
+                    self.Uf[i, free[:n]] = self.tf[i, free[:n]] = self.uf[i, free[:n]] = 1.0
                 for f in free[:n]:                          # budget clip in slot order
                     self.w[i, f] = self._budget(i, 0.0, c.W_WIRE * amt)[0] \
                         if c.w_budget > 0 else c.W_WIRE * amt
@@ -518,6 +552,8 @@ class Net:
                 self.fo[self.src[i, slot]] -= 1
                 self.src[i, slot] = self.cap
                 self.w[i, slot] = 0.0
+                if c.stf:
+                    self.Uf[i, slot] = self.tf[i, slot] = self.uf[i, slot] = 1.0
             else:
                 ok = False
         elif op == EDIT_W:
@@ -549,6 +585,9 @@ class Net:
                     self.d[hit] = 1
                     self.d[i] = 1
                     self.xbuf[:, i] = 0.0
+                if c.stf:
+                    self.Uf[hit] = self.tf[hit] = self.uf[hit] = 1.0
+                    self.Uf[i] = self.tf[i] = self.uf[i] = 1.0
                 self.alive[i] = False
                 self.occ[tuple(self.pos[i])] = -1
                 self.pos[i] = -1
@@ -561,7 +600,7 @@ class Net:
         self.cnt["fail"] += int(not ok)
         return ok
 
-    def apply_syn(self, i, slots, srcs, dz, act, dd=None):
+    def apply_syn(self, i, slots, srcs, dz, act, dd=None, stf=None):
         """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
         writer of weights; called only inside a policy call of HN i. act 0 keep, 1 edit, 2 cut."""
         assert not self.frozen_flag, "write after freeze"
@@ -569,7 +608,7 @@ class Net:
         D = c.delay
         if dd is None:
             dd = np.zeros(len(slots), np.int64)
-        for sl, sr, d, a, e in zip(slots, srcs, dz, act, dd):
+        for q, (sl, sr, d, a, e) in enumerate(zip(slots, srcs, dz, act, dd)):
             self.cnt["syn_ops"][a] += 1
             if sl == c.FI:                                  # w_u: no delay
                 if a == 1 and self.wu[i] != 0.0:
@@ -592,7 +631,12 @@ class Net:
                 self.w[i, sl] = 0.0
                 if D > 0:
                     self.d[i, sl] = 1
+                if c.stf:
+                    self.Uf[i, sl] = self.tf[i, sl] = self.uf[i, sl] = 1.0
                 continue
+            if stf is not None:                             # kept / edited synapse: U, tau_f
+                self.Uf[i, sl] = stf[0][q]
+                self.tf[i, sl] = 1.0 + (c.stf_tau_max - 1.0) * stf[1][q]
             if D > 0:                                       # delay head (kept synapse)
                 self.cnt["d_ops"][e + 1] += 1
                 self.d[i, sl] = min(max(self.d[i, sl] + e, 1), D)
@@ -606,6 +650,7 @@ class Net:
         self.cnt["pol"] += spec.flops * len(ids)
         self.cnt["calls"] += len(ids)
         bys = None
+        sf = None
         if gate:                                            # syn head only for EDIT_SYN callers
             pos = np.flatnonzero(op == EDIT_SYN)
             if len(pos):
@@ -623,6 +668,7 @@ class Net:
                                       slots < self.cfg.FI)
                     dz, act = sa[0], sa[1]
                     dd = sa[2] if spec.delay else None
+                    sf = (sa[2], sa[3]) if spec.stf else None
                     pf += spec.syn_flops * len(rows)
                     self.cnt["n_syn"] += len(rows)
                     bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -641,6 +687,7 @@ class Net:
                                   slots < self.cfg.FI)
                 dz, act = sa[0], sa[1]
                 dd = sa[2] if spec.delay else None
+                sf = (sa[2], sa[3]) if spec.stf else None
                 pf += spec.syn_flops * len(rows)
                 self.cnt["n_syn"] += len(rows)
                 bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -652,7 +699,8 @@ class Net:
             if bys is not None and r in bys:
                 k = bys[r]
                 self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k],
-                               None if dd is None else dd[k])
+                               None if dd is None else dd[k],
+                               None if sf is None else (sf[0][k], sf[1][k]))
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t)
 
     def _gate(self, ids, theta, spec, t):
@@ -672,9 +720,12 @@ class Net:
             self.cnt["gate_fires"] += int(fire.sum())
         return np.sort(np.concatenate([ids[first], ev[fire]]))
 
-    def develop(self, theta, spec, u_dev, op_mask=None, hook=None):
+    def develop(self, theta, spec, u_dev, op_mask=None, hook=None, starts=None):
         for t in range(len(u_dev)):
-            self.step(u_dev[t])
+            if starts is None:
+                self.step(u_dev[t])
+            else:
+                self.step(u_dev[t], reset=bool(starts[t]))
             ids = np.flatnonzero(self.alive & (self.next_call == t))
             if self.cfg.gate:
                 self.cnt["hn_steps"] += self.N
@@ -700,6 +751,8 @@ class Net:
         a, b, wu = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy()
         n = len(A)
         chA = self.ch[A].copy()
+        if self.cfg.stf:
+            return self._frozen_stf(A, idx, a, b, wu, chA)
 
         def states_fn(u):
             X = np.empty((len(u), n))
@@ -712,6 +765,34 @@ class Net:
             return X
 
         return states_fn, 2 * M.nnz + 8 * n
+
+    def _frozen_stf(self, A, idx, a, b, wu, chA):
+        """Frozen net with facilitation: w, U, tau_f fixed; u evolves (reset to U where
+        starts[t]). fwd flops/step with u (2E + 8n + 10E); without u: 2E + 8n."""
+        n = len(A)
+        S = idx[self.src[A]]                                # -1 -> empty slot
+        fill = S >= 0
+        Sg = np.where(fill, S, n)                           # n = zero source
+        W = np.where(fill, self.w[A], 0.0)
+        Uf, tf = self.Uf[A].copy(), self.tf[A].copy()
+        E = int(fill.sum())
+
+        def states_fn(u, starts=None):
+            X = np.empty((len(u), n))
+            x = np.zeros(n + 1)
+            uf = Uf.copy()
+            if np.ndim(u) == 2:
+                u = np.asarray(u)[:, chA]
+            for t in range(len(u)):
+                if starts is not None and starts[t]:
+                    uf = Uf.copy()
+                xs = x[Sg]
+                uf = np.clip(uf + (Uf - uf) / tf + Uf * (1 - uf) * np.abs(xs), 0.0, 1.0)
+                x[:n] = (1 - a) * x[:n] + a * np.tanh((W * uf * xs).sum(1) + b + wu * u[t])
+                X[t] = x[:n]
+            return X
+
+        return states_fn, 2 * E + 8 * n + 10 * E
 
     def frozen_stepper(self):
         """make_states_fn(B) of the frozen net for the free-run harness (B independent copies
@@ -869,16 +950,26 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
     out = {}
     if test:
         f0, _ = net.frozen()
-        r0 = P.evaluate_pop(f0, cfg.task, seed=rseed, test=True)
+        r0 = P.evaluate_pop(f0, cfg.task, seed=rseed, test=True, starts=bool(cfg.stf))
         out.update(step0_acc_test=r0["acc_test"], step0_reward_test=r0["reward_test"],
                    step0_N=net.N)
-    u_dev = P.dev_stream(cfg.task, cfg.T_d, dseed)
-    net.develop(theta, spec, u_dev)
+    if cfg.stf:                                     # u resets at each POPGym episode start
+        u_dev, st_dev = P.dev_stream(cfg.task, cfg.T_d, dseed, with_starts=True)
+        net.develop(theta, spec, u_dev, starts=st_dev)
+    else:
+        u_dev = P.dev_stream(cfg.task, cfg.T_d, dseed)
+        net.develop(theta, spec, u_dev)
     net.frozen_flag = True                          # scoring: any write asserts
     f, fwd_step = net.frozen()
-    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test)
+    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf))
     fwd = net.cnt["fwd"] + fwd_step * ev["T"]
     learn = net.cnt["obs"] + net.cnt["pol"]
+    if cfg.stf:
+        E_ = net.edges()
+        out.update(fwd_stf=net.cnt["fwd_stf"] + 10 * E_ * ev["T"], fwd_dev_stf=net.cnt["fwd_stf"],
+                   fwd_step_nostf=fwd_step - 10 * E_,
+                   U_mean=float(net.Uf[net.alive][net.src[net.alive] < net.cap].mean()) if E_ else 1.0,
+                   tau_mean=float(net.tf[net.alive][net.src[net.alive] < net.cap].mean()) if E_ else 1.0)
     out.update(score=ev["acc_val"], acc_val=ev["acc_val"], alpha=ev["alpha"], N=net.N,
                E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], fwd_step=fwd_step,
                obs=net.cnt["obs"], pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],

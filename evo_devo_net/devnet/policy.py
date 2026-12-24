@@ -40,11 +40,14 @@ GATE_KEY = 1 << 42                    # hash key offset for gate uniforms
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
-                 delay=False, cheap_hash=False, gate=False):
+                 delay=False, cheap_hash=False, gate=False, stf=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
         self.gate = bool(gate)
+        self.stf = bool(stf)
+        assert syn or not stf, "--stf needs --syn-head"
+        assert not (stf and delay), "--stf and --delay are exclusive"
         assert syn or not gate, "--gate needs --syn-head"
         self.hu = hash_uniform16 if self.cheap else hash_uniform
         assert syn or not delay, "--delay needs --syn-head"
@@ -60,13 +63,15 @@ class Spec:
         if self.syn:                     # synapse module: tanh(h@Vh + feat@Vf + c1) -> 3 outputs
             sh = syn_hidden              # (dw z, edit logit, cut logit); keep logit fixed at 0
             self.syn_feat = syn_feat
-            no = 5 if self.delay else 3  # + (d-1 logit, d+1 logit); d keep logit fixed at 0
+            no = 5 if (self.delay or self.stf) else 3  # + (d-1, d+1 logits) or (U, tau_f logits)
             self.shapes += [(hidden, sh), (syn_feat, sh), (sh,), (sh, no), (no,)]
             self.syn_hn_flops = 2 * hidden * sh + sh          # h@Vh + c1, once per calling HN
             # per synapse: feat@Vf, add, tanh, out layer, 4 uniforms, gumbel/logistic, argmax, dw
             self.syn_flops = 2 * syn_feat * sh + sh + 2 * sh + 2 * sh * 3 + 3 + hash_cost(4, self.cheap) + 12 + 10
             if self.delay:               # 2 more outputs, 3 uniforms, gumbel, argmax, d update
                 self.syn_flops += 2 * sh * 2 + 2 + hash_cost(3, self.cheap) + 12 + 4
+            if self.stf:                 # 2 more outputs, 2 sigmoids, tau scale
+                self.syn_flops += 2 * sh * 2 + 2 + 8 + 2
         self.gate_flops = 0
         if self.gate:                    # gate: sigmoid(f @ g + g0) vs one CRN uniform
             self.shapes += [(GATE_FEAT,), (1,)]
@@ -144,4 +149,6 @@ class Spec:
             gd = -np.log(-np.log(ud))
             vd = np.stack([z[:, 3] + gd[:, 0], gd[:, 1], z[:, 4] + gd[:, 2]], 1)
             return dz, act, np.argmax(vd, 1) - 1
+        if self.stf:                 # facilitation params in (0, 1): U, and tau_f fraction
+            return dz, act, 1 / (1 + np.exp(-z[:, 3])), 1 / (1 + np.exp(-z[:, 4]))
         return dz, act

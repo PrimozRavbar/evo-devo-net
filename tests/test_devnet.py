@@ -501,3 +501,56 @@ def test_pop_no_writes_outside_policy_and_after_freeze_channels():
         assert np.allclose(X[-1], n2.x[A])
         r = G.episode_pop(th, spec, cfg, 3)
         assert r == G.episode_pop(th, spec, cfg, 3) and 0 <= r["score"] <= 1
+
+
+# ---- --stf: per-synapse facilitation ----
+def test_stf_params_written_only_in_policy_calls_and_frozen_matches_step():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    cfg = G.Cfg(H=16, W=16, T_d=400, K=25, WIN=10, syn_head=1, gate=1, stf=1, task="popauto")
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(2)
+    th[-1] = 2.0                                        # gate mostly open
+    net = G.Net(cfg, 11)
+    keys = STRUCT + ("Uf", "tf")
+    prev = [{k: getattr(net, k).copy() for k in keys}]
+
+    def hook(n, t, ncall):
+        cur = {k: getattr(n, k).copy() for k in keys}
+        if ncall == 0:
+            assert all(np.array_equal(prev[0][k], cur[k]) for k in keys)
+        prev[0] = cur
+
+    U, st = P.dev_stream("popauto", cfg.T_d, 5, with_starts=True)
+    net.develop(th, spec, U, hook=hook, starts=st)
+    A = np.flatnonzero(net.alive)
+    fill = net.src[A] < net.cap
+    assert (net.Uf[A][fill] != 1.0).any() and (net.tf[A][fill] >= 1).all()
+    assert (net.tf[A][fill] <= cfg.stf_tau_max).all()
+    net.frozen_flag = True
+    f, fl = net.frozen()
+    U2, st2 = P.dev_stream("popauto", 120, 9, with_starts=True)
+    X = f(U2, st2)
+    n2 = copy.deepcopy(net)
+    n2.x[:] = 0.0
+    n2.uf[:] = n2.Uf
+    for t in range(120):
+        n2.step(U2[t], reset=bool(st2[t]))
+    assert np.allclose(X[-1], n2.x[A])
+    assert fl == 2 * net.edges() + 8 * len(A) + 10 * net.edges()
+
+
+def test_stf_identity_params_equal_plain_net():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    base = dict(H=16, W=16, T_d=300, K=25, WIN=10, syn_head=1, task="popauto")
+    cfg0, cfg1 = G.Cfg(**base), G.Cfg(stf=1, **base)
+    s0 = G.spec_for(cfg0)
+    th = 3 * s0.init(1)
+    net0 = G.Net(cfg0, 4)
+    net0.develop(th, s0, P.dev_stream("popauto", 300, 5))
+    net1 = G.Net(cfg1, 4)                               # same structure, U = tau_f = 1
+    for k in STRUCT + ("ch",):
+        setattr(net1, k, getattr(net0, k).copy())
+    f0, _ = net0.frozen()
+    f1, _ = net1.frozen()
+    U = P.dev_stream("popauto", 200, 8)
+    assert np.allclose(f0(U), f1(U))
