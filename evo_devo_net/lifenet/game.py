@@ -10,7 +10,7 @@ Game rules (fixed):
 - Reward event (after each pull): every live non-input HN updates its own O(1) stats (EMA mean/var
   of x, c = EMA(x d)) and writes x into its own ring buffer (last `hist` pulls). All counted.
 - Calls: an HN calls the shared policy at birth and then only when its own sleep runs out. Every
-  call picks the op AND the sleep d in {d_min..32} pulls (log scale); nothing external wakes an HN.
+  call picks the op AND the sleep d in {d_min..32} (d_min 8: <= 25 calls/HN/life) pulls (log scale); nothing external wakes an HN.
 - HN head ops: NOOP, EDIT_SYN, SET_BIAS, SET_LEAK, DIVIDE, WIRE, DIE. DIVIDE/WIRE/DIE (and synapse
   cuts) only in the first `struct_pulls` pulls of a life (episode structure). DIE not for I/O HNs.
 - Synapse module (same theta) runs only on EDIT_SYN, once per filled in-slot. Inputs: the HN's
@@ -20,7 +20,6 @@ Game rules (fixed):
   noise), dw (CRN noise). Cut only in the structural window.
 - --w-budget C > 0: per-HN cap on sum |w_in|: increases clipped to the room left, decreases free,
   existing weights never rescaled.
-- --call-cost: optional fixed fitness cost per call (game rule, fixed, never ramped). Default 0.
 Nothing changes the net except the outputs of a policy call.
 """
 from __future__ import annotations
@@ -56,12 +55,11 @@ class Cfg:
     W: int = 8
     S: int = 12                # max in-slots per HN
     R: int = 3                 # WIRE radius (Chebyshev)
-    n_seed: int = 8
-    ticks: int = 5
+    n_seed: int = 11           # seed net = k+1 inputs + k outputs + n_seed hidden (16 for k=2)
+    ticks: int = 8
     hist: int = 8              # ring buffer length (pulls)
     hidden: int = 8
-    d_min: int = 1
-    call_cost: float = 0.0
+    d_min: int = 8
     w_budget: float = 0.0      # 0 = off
     lives: int = 32
     struct_pulls: int = 10
@@ -379,7 +377,7 @@ def run_lives(theta, cfg: Cfg, seed: int, L: int | None = None, spec: Spec | Non
     learn = sum(v for kk, v in cost.items() if kk != "fwd")
     sl = np.concatenate(sleeps) if sleeps else np.zeros(1)
     regm = float(reg.mean())
-    return dict(score=-regm - cfg.call_cost * n_calls / L, regret_mean=regm, regret=reg,
+    return dict(score=-regm, regret_mean=regm, regret=reg,
                 N=float(st.alive.sum(1).mean()), E=float(st.fill.sum((1, 2)).mean()),
                 fwd=cost["fwd"] / L, learn=learn / L, cost={kk: v / L for kk, v in cost.items()},
                 ops=ops, calls=n_calls / L, syn=n_syn / L, edits=n_edit / L, cuts=n_cut / L,
