@@ -22,3 +22,5 @@ ESNB N=900 epn=2.5 seed=4 NARMA test 0.0679 (val 0.0707 rho 1.0 in 0.03 leak 1.0
 ESNB N=900 epn=2.5 SUMMARY NARMA test mean 0.0804 sd 0.0197 [0.1193, 0.0763, 0.0709, 0.0678, 0.0679]
 ESNB N=1000 epn=2.5 seed=2 NARMA test 0.0820 (val 0.0875 rho 1.1 in 0.03 leak 1.0 bias 0.3) fwd/step 13000 | 998s
 ESNB N=1000 epn=2.5 seed=3 NARMA test 0.0706 (val 0.0845 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 13000 | 456s
+ESNB N=1000 epn=2.5 seed=4 NARMA test 0.0749 (val 0.0819 rho 0.9 in 0.03 leak 1.0 bias 0.1) fwd/step 13000 | 494s
+ESNB N=1000 epn=2.5 SUMMARY NARMA test mean 0.0738 sd 0.0067 [0.0626, 0.0787, 0.082, 0.0706, 0.0749]
