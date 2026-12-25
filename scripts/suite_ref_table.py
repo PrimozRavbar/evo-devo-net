@@ -58,12 +58,13 @@ def esn_query(N, din, rho, ins, leak, rng):
 p = argparse.ArgumentParser()
 p.add_argument("--keys", nargs="+", required=True)
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--N", type=int, nargs="*", default=None, help="override REF_N (matched-N checks)")
 a = p.parse_args()
 t0 = time.time()
 for key in a.keys:
     din, ev = evaluator(key)
     row = []
-    for N in REF_N:
+    for N in (a.N or REF_N):
         rng = np.random.default_rng([a.seed, int(N)])
         best = None
         for rho, ins, leak in itertools.product([0.9, 1.1], [0.3, 0.5, 1.5], [0.3, 1.0]):

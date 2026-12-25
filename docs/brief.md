@@ -200,3 +200,7 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - Cheetah-cmd b5i1rs screen, 200 it, held-out 16 eps: s0 312.4 (N35, axons 19), s1 312.3 (N40, axons 0, all QUIESCE). FAILED: degenerate (s1 has no connections, same score), below blind ceiling ~375 and PPO h8 +384.8.
 - SUITE_IGall screen cut: ~4000 s/it, too slow.
 - ICL d2 screens at it 12-19, best val at N256: IVall 0.43/0.39, IGall 0.39/0.41, SSIGall 0.50/0.40. Random ESN N256 0.760, N512 0.593, GRU-32 0.018.
+- 17:30 container restart; 6 ICL screens resumed from checkpoints (logs marked).
+- ICL genomes deployed unchanged on 32x32 (random ESN at matched N, CONTROL_icl_d2_matchedN.log): IGall s0 N677 test 0.344 vs random 0.598 (beats); IVall s1 N952 test 0.604 vs random 0.435 (loses, val 0.366: unstable).
+- Transfer: IGall s0 genome unchanged on MG free-run, N681 vpt_inst test 723.9. GRU-64 236.1, GRU-256 146.9, random ESN ~1100-1500 at this N. Beats backprop 3x, below random.
+- game.py: frozen_stepper routes --in-vec nets to frozen_batch (eval path only).

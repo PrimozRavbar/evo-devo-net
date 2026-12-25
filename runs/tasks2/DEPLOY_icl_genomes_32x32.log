@@ -1,0 +1,4 @@
+# deploys of ICL d2 screen genomes (theta = ckpt parents[0] copied 2026-12-25 16:10, IGall s0 at it 14, IVall s1 at it 19), genome unchanged
+DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/G1synGgsIGall_icld2_screen_s0_it_now.npz | H 32 W 32 in_cols 16 T_d 2000 K 100 task iclreg | N 677 E 1801 P 321 N/P 2.11 | nmse_val 0.3455 nmse_test 0.3442 alpha 1e-07 step0 nmse_test 1.0152 | learn/fwd_dev 0.453 readout/fwd 12.97 | 41s
+DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/G1synGgsIVall_icld2_screen_s1_it_now.npz | H 32 W 32 in_cols 16 T_d 2000 K 100 task iclreg | N 952 E 2210 P 316 N/P 3.01 | nmse_val 0.3660 nmse_test 0.6042 alpha 1e-07 step0 nmse_test 1.0152 | learn/fwd_dev 0.413 readout/fwd 22.67 | 45s
+DEPLOY task mg (transfer, genome unchanged) G1synGgsIGall s0: N 681 vpt_inst_val 737.6 vpt_inst_test 723.9 learn/fwd_dev 0.446

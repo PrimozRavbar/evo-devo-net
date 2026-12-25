@@ -1342,7 +1342,8 @@ class Net:
         idx = np.full(self.cap + 1, -1)
         idx[A] = np.arange(n)
         S = self.src[A]
-        assert not self.vec, "frozen_stepper: no --in-vec (scalar-input tasks)"
+        if self.vec:                                        # --in-vec genome on a scalar-input task
+            return self.frozen_batch()                      # same forward; step(u (B,)) -> x (B, n)
         rr, cc = np.nonzero(S < self.cap)
         D = max(self.cfg.delay, 1)
         dl = self.d[A][rr, cc] if self.cfg.delay > 0 else np.ones(len(rr), np.int64)
