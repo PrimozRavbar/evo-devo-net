@@ -1165,3 +1165,147 @@ def test_ingate_feature_and_head_cost_counted():
     n0.cfg, n0.ig = c0, False
     n0.observe(np.array([i]))
     assert sfl1 - n0._syn[1] == nc
+
+
+# ---- --task parity and --task suite ----
+def test_parity_generator_target_and_stream():
+    from evo_devo_net.tasks2 import parity as Q
+    U, Y = Q.episodes(200, 3, n=3, tau=4, T=12)
+    assert U.shape == (200, 12, 1) and set(np.unique(U)) <= {-1.0, 1.0}
+    b = (U[..., 0] > 0).astype(int)
+    assert np.array_equal(Y, b[:, 5:8].sum(1) % 2)
+    assert 0.35 < Y.mean() < 0.65
+    u, st = Q.dev_stream(50, 1, 3, 4, 12, with_starts=True)
+    assert u.shape == (50, 1) and st.sum() == 5 and st[0] and st[12]
+    r = Q.evaluate_parity(lambda V: np.eye(2)[((V[:, 5:8, 0] > 0).sum(1) % 2)], seed=2, n=3, tau=4,
+                          T=12)
+    assert r["acc_test"] == 1.0 and r["acc_val"] == 1.0
+    r = Q.evaluate_parity(lambda V: V[:, -1], seed=2, n=3, tau=4, T=12)
+    assert r["acc_test"] < 0.6 and r["T"] == (Q.N_FIT + Q.N_VAL + Q.N_TEST) * 12
+
+
+def test_parity_episode_runs_and_test_deterministic():
+    cfg = G.Cfg(H=16, W=16, in_cols=2, T_d=200, K=25, WIN=10, syn_head=1, gate=1, task="parity",
+                par_n=2, par_tau=2, par_T=8, fit_alpha=1e-2)
+    spec = G.spec_for(cfg)
+    assert G.input_dim_for(cfg) == 1
+    th = 3 * spec.init(1)
+    r = G.episode_parity(th, spec, cfg, 3)
+    assert r["score"] == r["acc_val"] and r["fwd"] > r["fwd_dev"] > 0 and r["readout"] > 0
+    t = G.episode_parity(th, spec, cfg, 0, test=True)
+    assert 0 <= t["acc_test"] <= 1 and 0 <= t["step0_acc_test"] <= 1
+    assert t == G.episode_parity(th, spec, cfg, 0, test=True)
+
+
+def _suite_cfg(**kw):
+    base = dict(H=16, W=16, in_cols=4, T_d=200, K=25, WIN=10, syn_head=1, gate=1, gate_syn=1,
+                in_vec=1, in_gate=1, task="suite", suite="iclreg,dyck,parity", icl_d=2, icl_k=4,
+                dyck_k=2, dyck_m=3, dyck_T=6, par_n=2, par_tau=1, par_T=5, fit_alpha=1e-2)
+    base.update(kw)
+    return G.Cfg(**base)
+
+
+def _patch_ref(monkeypatch, cfg):
+    from evo_devo_net.tasks2 import suite_ref as SR
+    for t, lr, lg in (("iclreg", 1.0, 0.1), ("dyck", 0.5, 0.0), ("parity", 0.5, 0.0)):
+        monkeypatch.setitem(SR.L_RAND, SR.task_key(cfg, t), [lr, lr - 0.05, lr - 0.1, lr - 0.15, lr - 0.2])
+        monkeypatch.setitem(SR.L_REF, SR.task_key(cfg, t), lg)
+
+
+def test_suite_ref_interp_and_s():
+    from evo_devo_net.tasks2 import suite_ref as SR
+    k = "parity n9 tau9 T99"
+    SR.L_RAND[k] = [0.5, 0.4, 0.3, 0.2, 0.1]
+    SR.L_REF[k] = 0.0
+    try:
+        assert np.isclose(SR.l_rand(k, 64), 0.4) and np.isclose(SR.l_rand(k, 8), 0.5)
+        assert np.isclose(SR.l_rand(k, 4096), 0.1) and np.isclose(SR.l_rand(k, 32 * 2 ** 0.5), 0.45)
+        assert np.isclose(SR.s_norm(k, 64, 0.4), 0.0) and np.isclose(SR.s_norm(k, 64, 0.0), 1.0)
+    finally:
+        del SR.L_RAND[k], SR.L_REF[k]
+    for key in SR.L_REF:                         # every shipped entry has a table row
+        assert len(SR.L_RAND[key]) == len(SR.REF_N)
+
+
+def test_suite_dev_stream_union_channels_round_robin():
+    cfg = _suite_cfg()
+    assert G.suite_dims(cfg) == [4, 4, 1] and G.input_dim_for(cfg) == 9
+    U, st = G.suite_dev_stream(cfg, 200, 7, with_starts=True)
+    assert U.shape == (200, 9) and st.dtype == bool
+    lens, off = [5, 6, 5], [(0, 4), (4, 8), (8, 9)]
+    t, j = 0, 0
+    while t < 200:                               # episodes in order iclreg, dyck, parity, ...
+        assert st[t]
+        blk = U[t:t + lens[j]]
+        a, b = off[j]
+        assert not np.any(np.delete(blk, np.arange(a, b), 1)) and np.any(blk[:, a:b])
+        t += lens[j]
+        j = (j + 1) % 3
+    assert st.sum() == len(np.flatnonzero(st)) and np.array_equal(U, G.suite_dev_stream(cfg, 200, 7))
+
+
+def test_suite_episode_score_is_mean_s_and_frozen(monkeypatch):
+    cfg = _suite_cfg()
+    _patch_ref(monkeypatch, cfg)
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    calls = []
+    orig = G.Net.develop
+
+    def dev(self, *a, **k):
+        calls.append(1)
+        return orig(self, *a, **k)
+    monkeypatch.setattr(G.Net, "develop", dev)
+    r = G.episode_suite(th, spec, cfg, 3)
+    assert len(calls) == 1                        # ONE development per evaluation
+    assert set(r["per"]) == {"iclreg", "dyck", "parity"}
+    assert np.isclose(r["score"], np.mean([r["per"][t]["s_val"] for t in r["per"]]))
+    from evo_devo_net.tasks2 import suite_ref as SR
+    for t, d in r["per"].items():
+        assert np.isclose(d["s_val"], SR.s_norm(SR.task_key(cfg, t), r["N"], d["L_val"]))
+    assert r["fwd"] > r["fwd_dev"] > 0 and r["readout"] > 0 and r["learn"] > 0
+    t1 = G.episode_suite(th, spec, cfg, 0, test=True)
+    assert set(t1["step0_per"]) == set(r["per"]) and "s_test" in t1
+    assert np.isclose(t1["s_test"], np.mean([t1["per"][t]["s_test"] for t in t1["per"]]))
+    assert t1 == G.episode_suite(th, spec, cfg, 0, test=True)
+
+
+def test_suite_member_scoring_sees_only_own_channels(monkeypatch):
+    cfg = _suite_cfg(suite="dyck,parity")
+    _patch_ref(monkeypatch, cfg)
+    seen = []
+
+    def q(U):
+        seen.append(U.copy())
+        return U[:, -1]
+    G._suite_score(q, cfg, 50, [1, 2], False, 1e-2)
+    assert seen[0].shape[-1] == 5 and not seen[0][..., 4:].any() and seen[0][..., :4].any()
+    assert not seen[1][..., :4].any() and seen[1][..., 4:].any()
+
+
+def test_parity_invec_one_channel_runs():
+    cfg = G.Cfg(H=16, W=16, in_cols=2, T_d=200, K=25, WIN=10, syn_head=1, gate=1, gate_syn=1,
+                in_vec=1, in_gate=1, task="parity", par_n=2, par_tau=2, par_T=8, fit_alpha=1e-2)
+    spec = G.spec_for(cfg)
+    r = G.episode_parity(3 * spec.init(1), spec, cfg, 3)
+    assert 0 <= r["acc_val"] <= 1 and r["E_in"] >= 0
+
+
+def test_suite_train_logs_per_task_and_test(tmp_path):
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log = str(tmp_path / "suite.log")
+    subprocess.run([sys.executable, os.path.join(root, "train_devnet.py"), "--task", "suite",
+                    "--suite", "iclreg,parity", "--icl-d", "2", "--icl-k", "10", "--H", "8", "--W", "8",
+                    "--in-cols", "2", "--K", "50", "--T-d", "200", "--WIN", "10", "--hidden", "4",
+                    "--syn-head", "1", "--gate", "1", "--fit-alpha", "1e-2", "--iters", "1",
+                    "--rs-init", "2", "--pairs", "1", "--ga-mu", "1", "--eval-seeds", "1",
+                    "--workers", "1", "--log", log], check=True, cwd=root, capture_output=True)
+    lines = open(log).read().splitlines()
+    assert '"game": "SUITE[iclreg,parity]-G1syn+gate"' in lines[0]
+    it = [s for s in lines if s.startswith("it 0 ")][0]
+    assert "iclreg L " in it and "parity L " in it and "s_val" in it
+    test = [s for s in lines if s.startswith("TEST")][0]
+    assert "iclreg L_test" in test and "parity L_test" in test and "step0 s_test" in test

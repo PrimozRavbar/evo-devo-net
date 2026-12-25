@@ -1,0 +1,13 @@
+  gru H 32 parity n 3 tau 10 T 30 step 250 loss 0.691 acc_val 0.5080 | 7s
+  gru H 32 parity n 3 tau 10 T 30 step 500 loss 0.696 acc_val 0.4920 | 12s
+  gru H 32 parity n 3 tau 10 T 30 step 750 loss 0.693 acc_val 0.4860 | 16s
+  gru H 32 parity n 3 tau 10 T 30 step 1000 loss 0.693 acc_val 0.4860 | 20s
+  gru H 32 parity n 3 tau 10 T 30 step 1250 loss 0.692 acc_val 0.4920 | 24s
+  gru H 32 parity n 3 tau 10 T 30 step 1500 loss 0.694 acc_val 0.5080 | 28s
+  gru H 32 parity n 3 tau 10 T 30 step 1750 loss 0.693 acc_val 0.5060 | 32s
+  gru H 32 parity n 3 tau 10 T 30 step 2000 loss 0.695 acc_val 0.5040 | 36s
+  gru H 32 parity n 3 tau 10 T 30 step 2250 loss 0.695 acc_val 0.5080 | 41s
+  gru H 32 parity n 3 tau 10 T 30 step 2500 loss 0.693 acc_val 0.5080 | 44s
+  gru H 32 parity n 3 tau 10 T 30 step 2750 loss 0.692 acc_val 0.5040 | 48s
+  gru H 32 parity n 3 tau 10 T 30 step 3000 loss 0.693 acc_val 0.4940 | 52s
+RESULT CONTROL gru H 32 parity n 3 tau 10 T 30 steps 3000 (fresh data, batch 128) best-val step 250 acc_val 0.5080 acc_test 0.5150 majority_test 0.5150 params 3426 | 52s

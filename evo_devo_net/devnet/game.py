@@ -28,6 +28,14 @@ each readout episode from x = 0 (frozen_query) and a ridge readout reads the que
 --task dyck: bounded Dyck (tasks2/dyck.py), same structure as iclreg: development on concatenated
 episodes (own seed, 2k one-hot channels), frozen net from x = 0 per episode, one-vs-all ridge on
 the final state, score = val accuracy of the top-open-bracket type.
+--task parity: delayed n-bit parity (tasks2/parity.py), same structure as dyck: one +-1 input
+channel, target = parity of the par_n bits ending par_tau steps before the end (ridge, accuracy).
+--task suite (--suite iclreg,dyck,parity): ONE development per evaluation on a stream that
+interleaves whole episodes of the member tasks round-robin (input channels = disjoint union of the
+members' channels, zeros on the others; no task-id channel), then the frozen net is scored on each
+member with its own readout (each episode from x = 0, its channels only). Per-task normalised score
+s = (L_rand(N) - L) / (L_rand(N) - L_ref) (tasks2/suite_ref.py: random dense-input ESN table in log N,
+L_ref = GRU-32 CONTROL, or 0 where GRU-32 is at chance); score = mean s over the members.
 --obs-ema 1: HN obs from O(1) running stats instead of the WIN window: per HN EMA of x, x^2 and
 x(t)x(t-1) (rate 2/(WIN+1)), for input-wired HNs EMA of x u and x(t) u(t-1); global EMA of u, u^2.
 Updated every ema_stride steps (counted in obs). Per-synapse corr = product of the two HNs'
@@ -90,7 +98,7 @@ class Cfg:
     syn_hidden: int = 4
     w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
     delay: int = 0                    # >0: per-synapse delays in {1..delay}, edited by syn head
-    task: str = "narma"               # narma | mg | popauto | popcount | iclreg | dyck
+    task: str = "narma"               # narma | mg | popauto | popcount | iclreg | dyck | parity | suite
     mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
     mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
     obs_ema: int = 0                  # 1: O(1) running-EMA obs instead of the WIN window
@@ -113,6 +121,10 @@ class Cfg:
     dyck_k: int = 4                   # dyck: bracket types (input channels 2k, k classes)
     dyck_m: int = 8                   # dyck: max nesting depth
     dyck_T: int = 40                  # dyck: episode length
+    par_n: int = 5                    # parity: number of bits in the parity
+    par_tau: int = 10                 # parity: the n bits end tau steps before the episode end
+    par_T: int = 30                   # parity: episode length
+    suite: str = "iclreg,dyck,parity"  # suite: member tasks (union of input channels)
 
     def dict(self):
         return asdict(self)
@@ -124,10 +136,28 @@ def input_dim_for(cfg):
         return cfg.icl_d + 2
     if cfg.task == "dyck":
         return 2 * cfg.dyck_k
+    if cfg.task == "parity":
+        return 1
+    if cfg.task == "suite":
+        return sum(suite_dims(cfg))
     if cfg.task.startswith("pop"):
         from evo_devo_net.tasks2.popgym_tasks import input_dim
         return input_dim(cfg.task)
     return 1
+
+
+SUITE_TASKS = ("iclreg", "dyck", "parity")
+
+
+def suite_tasks(cfg):
+    ts = [t for t in cfg.suite.split(",") if t]
+    assert ts and all(t in SUITE_TASKS for t in ts) and len(set(ts)) == len(ts), cfg.suite
+    return ts
+
+
+def suite_dims(cfg):
+    """Input channels of each suite member (the suite input is their disjoint union)."""
+    return [{"iclreg": cfg.icl_d + 2, "dyck": 2 * cfg.dyck_k, "parity": 1}[t] for t in suite_tasks(cfg)]
 
 
 def obs_dim_for(cfg):
@@ -1468,4 +1498,171 @@ def episode_dyck(theta, spec, cfg, ep_seed, test=False):
     _gate_out(net, out)
     if test:
         out.update(acc_test=ev["acc_test"], majority_test=ev["majority_test"])
+    return out
+
+
+# ---------------------------------------------------------------- task: delayed n-bit parity
+PARITY_DEV_TEST_SEED = 2028           # fixed development stream for the reported test
+
+
+def _common_out(net, cfg, out):
+    out["depth_strong"] = strong_depth(net)
+    out["lineage_max"] = int(net.depth[net.alive].max())
+    if cfg.gate_syn:
+        Af = net.alive[:, None] & (net.src < net.cap)
+        out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
+    if net.vec:                                     # input synapses (not counted in E)
+        out["E_in"] = int((net.wu[net.alive] != 0).sum())
+    if net.ig:
+        out["E_in_gate"] = int(((net.gtu[net.alive] == 1) & (net.wu[net.alive] != 0)).sum())
+        out["in_flips"] = net.cnt_in_flip
+    out.update(N=net.N, E=net.edges(), fwd_dev=net.cnt["fwd"], obs=net.cnt["obs"],
+               pol=net.cnt["pol"], learn=net.cnt["obs"] + net.cnt["pol"], calls=net.cnt["calls"],
+               ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"], obs_syn=net.cnt["obs_syn"],
+               pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
+               syn_ops=net.cnt["syn_ops"].tolist(),
+               leak_mean=float(net.a[net.alive].mean()), n_in=int(net.inp(net.alive).sum()))
+    _gate_out(net, out)
+
+
+def episode_parity(theta, spec, cfg, ep_seed, test=False):
+    """As episode_dyck, on delayed n-bit parity (tasks2/parity.py): develop on concatenated parity
+    episodes (own dev seed, targets unused), freeze, final-state ridge (2 classes), val accuracy.
+    test=True: fixed dev stream PARITY_DEV_TEST_SEED, fixed episodes Q.PARITY_SEED; reports test
+    accuracy and the step-0 (seed net, readout only) test accuracy."""
+    from evo_devo_net.tasks2 import parity as Q
+    dseed, rseed = (PARITY_DEV_TEST_SEED, Q.PARITY_SEED) if test else data_seeds(ep_seed)
+    nT = (cfg.par_n, cfg.par_tau, cfg.par_T)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        q0, _ = net.frozen_query()
+        r0 = Q.evaluate_parity(q0, rseed, True, *nT)
+        out.update(step0_acc_test=r0["acc_test"], step0_acc_val=r0["acc_val"], step0_N=net.N)
+    u_dev, st_dev = Q.dev_stream(cfg.T_d, dseed, *nT, with_starts=True)
+    net.develop(theta, spec, u_dev[:, 0], starts=st_dev if cfg.stf else None)  # scalar input
+    net.frozen_flag = True                          # scoring: any write asserts
+    q, fwd_step = net.frozen_query()
+    ev = Q.evaluate_parity(q, rseed, test, *nT, fit_alpha=0.0 if test else cfg.fit_alpha)
+    _common_out(net, cfg, out)
+    out.update(score=ev["acc_val"], acc_val=ev["acc_val"], alpha=ev["alpha"],
+               fwd=net.cnt["fwd"] + fwd_step * ev["T"], fwd_step=fwd_step,
+               readout=ev["readout_flops"])
+    if test:
+        out.update(acc_test=ev["acc_test"], majority_test=ev["majority_test"])
+    return out
+
+
+# ---------------------------------------------------------------- task: multi-task suite
+SUITE_DEV_TEST_SEED = 2029            # fixed development stream for the reported test
+
+
+def _member(cfg, task):
+    """-> (episode generator (n, seed) -> U, evaluate(query_fn, seed, test, fit_alpha) -> (L_val,
+    L_test or None, raw dict), fixed TEST data seed)."""
+    from evo_devo_net.tasks2 import dyck as D
+    from evo_devo_net.tasks2 import icl as I
+    from evo_devo_net.tasks2 import parity as Q
+    if task == "iclreg":
+        a = (cfg.icl_d, cfg.icl_k)
+
+        def ev(q, seed, test, fa):
+            r = I.evaluate_icl(q, seed, test, *a, fit_alpha=fa)
+            return r["nmse_val"], r.get("nmse_test"), r
+        return (lambda n, sd: I.episodes(n, sd, *a)[0]), ev, I.ICL_SEED
+    if task == "dyck":
+        a = (cfg.dyck_k, cfg.dyck_m, cfg.dyck_T)
+
+        def ev(q, seed, test, fa):
+            r = D.evaluate_dyck(q, seed, test, *a, fit_alpha=fa)
+            return 1 - r["acc_val"], (1 - r["acc_test"]) if test else None, r
+        return (lambda n, sd: D.episodes(n, sd, *a)[0]), ev, D.DYCK_SEED
+    a = (cfg.par_n, cfg.par_tau, cfg.par_T)
+
+    def ev(q, seed, test, fa):
+        r = Q.evaluate_parity(q, seed, test, *a, fit_alpha=fa)
+        return 1 - r["acc_val"], (1 - r["acc_test"]) if test else None, r
+    return (lambda n, sd: Q.episodes(n, sd, *a)[0]), ev, Q.PARITY_SEED
+
+
+def _sub_seed(seed, j):
+    return int(np.random.default_rng([int(seed) & ((1 << 62) - 1), 31, j]).integers(1 << 31))
+
+
+def suite_dev_stream(cfg, Td, seed, with_starts=False):
+    """Development input (Td, sum of member dims): whole episodes of the member tasks interleaved
+    round-robin (member j from its own sub-seed of `seed`), each on its own channels (zeros on the
+    others), targets unused. starts marks every episode start."""
+    ts, dims = suite_tasks(cfg), suite_dims(cfg)
+    off = np.concatenate([[0], np.cumsum(dims)])
+    eps = [_member(cfg, t)[0](1, 0).shape[1] for t in ts]
+    n = Td // sum(eps) + 1
+    Us = [_member(cfg, t)[0](n, _sub_seed(seed, j)) for j, t in enumerate(ts)]
+    parts, st = [], []
+    for i in range(n):
+        for j in range(len(ts)):
+            P_ = np.zeros((eps[j], off[-1]))
+            P_[:, off[j]:off[j + 1]] = Us[j][i]
+            parts.append(P_)
+            s_ = np.zeros(eps[j], bool)
+            s_[0] = True
+            st.append(s_)
+    U = np.concatenate(parts)[:Td]
+    return (U, np.concatenate(st)[:Td]) if with_starts else U
+
+
+def _suite_score(q, cfg, N, seeds, test, fa):
+    """Score query_fn q on every member. Returns (mean s, per-task dict, fwd steps, readout fl)."""
+    from evo_devo_net.tasks2 import suite_ref as SR
+    ts, dims = suite_tasks(cfg), suite_dims(cfg)
+    off = np.concatenate([[0], np.cumsum(dims)])
+    per, T, ro = {}, 0, 0.0
+    for j, t in enumerate(ts):
+        _, ev, _ = _member(cfg, t)
+
+        def qj(U, j=j):
+            Up = np.zeros(U.shape[:2] + (off[-1],))
+            Up[..., off[j]:off[j + 1]] = U
+            return q(Up)
+        Lv, Lt, r = ev(qj, seeds[j], test, fa)
+        key = SR.task_key(cfg, t)
+        d = dict(L_val=Lv, s_val=SR.s_norm(key, N, Lv), L_rand=SR.l_rand(key, N),
+                 L_gru=SR.L_REF[key], alpha=r["alpha"])
+        if test:
+            d.update(L_test=Lt, s_test=SR.s_norm(key, N, Lt))
+        per[t] = d
+        T += r["T"]
+        ro += r["readout_flops"]
+    return float(np.mean([per[t]["s_val"] for t in ts])), per, T, ro
+
+
+def episode_suite(theta, spec, cfg, ep_seed, test=False):
+    """One development on the interleaved suite stream (own dev seed; test: SUITE_DEV_TEST_SEED),
+    freeze, score every member task with its own readout (training: val data from sub-seeds of the
+    episode's data seed; test: each member's fixed TEST seed). score = mean per-task s (val).
+    test=True also reports test losses / s and the step-0 (seed net, readout only) test losses."""
+    dseed, rseed = (SUITE_DEV_TEST_SEED, None) if test else data_seeds(ep_seed)
+    ts = suite_tasks(cfg)
+    seeds = ([_member(cfg, t)[2] for t in ts] if test
+             else [_sub_seed(rseed, 100 + j) for j in range(len(ts))])
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        q0, _ = net.frozen_query()
+        m0, p0, _, _ = _suite_score(q0, cfg, net.N, seeds, True, 0.0)
+        out.update(step0_per={t: (p0[t]["L_test"], p0[t]["s_test"]) for t in ts},
+                   step0_s_test=float(np.mean([p0[t]["s_test"] for t in ts])), step0_N=net.N)
+    if cfg.stf:
+        u_dev, st_dev = suite_dev_stream(cfg, cfg.T_d, dseed, with_starts=True)
+        net.develop(theta, spec, u_dev, starts=st_dev)
+    else:
+        net.develop(theta, spec, suite_dev_stream(cfg, cfg.T_d, dseed))
+    net.frozen_flag = True                          # scoring: any write asserts
+    q, fwd_step = net.frozen_query()
+    m, per, T, ro = _suite_score(q, cfg, net.N, seeds, test, 0.0 if test else cfg.fit_alpha)
+    _common_out(net, cfg, out)
+    out.update(score=m, s_val=m, per=per, fwd=net.cnt["fwd"] + fwd_step * T, fwd_step=fwd_step,
+               readout=ro)
+    if test:
+        out["s_test"] = float(np.mean([per[t]["s_test"] for t in ts]))
     return out

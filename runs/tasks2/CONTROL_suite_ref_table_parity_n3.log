@@ -1,0 +1,6 @@
+  parity n3 tau10 T30 N 32 best-by-val L_val 0.4020 L_test 0.4380 (rho 0.9 in 1.5 leak 0.3) | 4s
+  parity n3 tau10 T30 N 64 best-by-val L_val 0.3380 L_test 0.3870 (rho 1.1 in 1.5 leak 0.3) | 13s
+  parity n3 tau10 T30 N 128 best-by-val L_val 0.3160 L_test 0.3920 (rho 0.9 in 0.5 leak 0.3) | 26s
+  parity n3 tau10 T30 N 256 best-by-val L_val 0.3340 L_test 0.3530 (rho 0.9 in 0.3 leak 0.3) | 60s
+  parity n3 tau10 T30 N 512 best-by-val L_val 0.2600 L_test 0.2510 (rho 0.9 in 0.5 leak 1.0) | 139s
+RESULT CONTROL L_RAND "parity n3 tau10 T30": [0.4380, 0.3870, 0.3920, 0.3530, 0.2510],

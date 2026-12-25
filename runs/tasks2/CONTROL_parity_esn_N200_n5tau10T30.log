@@ -1,0 +1,9 @@
+  esn N 200 parity n 5 tau 10 T 30 rho 0.9 in 0.5 leak 0.3 acc_val 0.5400 acc_test 0.4970 alpha 1e-02 | 1s
+  esn N 200 parity n 5 tau 10 T 30 rho 0.9 in 0.5 leak 1.0 acc_val 0.4960 acc_test 0.4840 alpha 1e-02 | 2s
+  esn N 200 parity n 5 tau 10 T 30 rho 0.9 in 1.5 leak 0.3 acc_val 0.5820 acc_test 0.5580 alpha 1e-06 | 2s
+  esn N 200 parity n 5 tau 10 T 30 rho 0.9 in 1.5 leak 1.0 acc_val 0.5020 acc_test 0.5150 alpha 1e+00 | 3s
+  esn N 200 parity n 5 tau 10 T 30 rho 1.1 in 0.5 leak 0.3 acc_val 0.5300 acc_test 0.5250 alpha 1e-03 | 3s
+  esn N 200 parity n 5 tau 10 T 30 rho 1.1 in 0.5 leak 1.0 acc_val 0.5120 acc_test 0.5100 alpha 1e+01 | 4s
+  esn N 200 parity n 5 tau 10 T 30 rho 1.1 in 1.5 leak 0.3 acc_val 0.5540 acc_test 0.5850 alpha 1e-08 | 5s
+  esn N 200 parity n 5 tau 10 T 30 rho 1.1 in 1.5 leak 1.0 acc_val 0.5000 acc_test 0.5210 alpha 1e+01 | 5s
+RESULT CONTROL esn N 200 parity n 5 tau 10 T 30 (dense input) best-by-val acc_val 0.5820 acc_test 0.5580 majority_test 0.4790 (rho 0.9 in 1.5 leak 0.3) | 5s
