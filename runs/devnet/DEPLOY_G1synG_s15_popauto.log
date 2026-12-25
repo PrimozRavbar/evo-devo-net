@@ -1,0 +1,12 @@
+== seed 0 grid 16x16 in-cols 2
+DEPLOY theta runs/devnet/G1synG_s15_popauto_screen_s0_ckpt.npz | H 16 W 16 in_cols 2 T_d 2000 K 100 task popauto | N 256 E 965 P 303 N/P 0.84 | acc_val 0.2750 acc_test 0.2923 alpha 1e-05 step0 acc_test 0.2583 | learn/fwd_dev 0.802 readout/fwd 33.42 | 1s
+== seed 0 grid 32x32 in-cols 4
+DEPLOY theta runs/devnet/G1synG_s15_popauto_screen_s0_ckpt.npz | H 32 W 32 in_cols 4 T_d 2000 K 100 task popauto | N 603 E 1387 P 303 N/P 1.99 | acc_val 0.3625 acc_test 0.3609 alpha 1e-08 step0 acc_test 0.2622 | learn/fwd_dev 0.842 readout/fwd 121.70 | 1s
+== seed 0 grid 64x64 in-cols 8
+DEPLOY theta runs/devnet/G1synG_s15_popauto_screen_s0_ckpt.npz | H 64 W 64 in_cols 8 T_d 2000 K 100 task popauto | N 776 E 1604 P 303 N/P 2.56 | acc_val 0.3769 acc_test 0.3526 alpha 1e-05 step0 acc_test 0.2583 | learn/fwd_dev 0.882 readout/fwd 179.64 | 1s
+== seed 1 grid 16x16 in-cols 2
+DEPLOY theta runs/devnet/G1synG_s15_popauto_screen_s1_ckpt.npz | H 16 W 16 in_cols 2 T_d 2000 K 100 task popauto | N 256 E 1226 P 303 N/P 0.84 | acc_val 0.3260 acc_test 0.3045 alpha 1e-08 step0 acc_test 0.2583 | learn/fwd_dev 0.837 readout/fwd 29.27 | 1s
+== seed 1 grid 32x32 in-cols 4
+DEPLOY theta runs/devnet/G1synG_s15_popauto_screen_s1_ckpt.npz | H 32 W 32 in_cols 4 T_d 2000 K 100 task popauto | N 781 E 2704 P 303 N/P 2.58 | acc_val 0.3317 acc_test 0.3212 alpha 1e-04 step0 acc_test 0.2622 | learn/fwd_dev 0.861 readout/fwd 146.01 | 2s
+== seed 1 grid 64x64 in-cols 8
+DEPLOY theta runs/devnet/G1synG_s15_popauto_screen_s1_ckpt.npz | H 64 W 64 in_cols 8 T_d 2000 K 100 task popauto | N 1231 E 3436 P 303 N/P 4.06 | acc_val 0.3827 acc_test 0.3724 alpha 1e-04 step0 acc_test 0.2583 | learn/fwd_dev 0.891 readout/fwd 315.53 | 3s
