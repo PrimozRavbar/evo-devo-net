@@ -183,3 +183,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-25 --in-vec audit PASS (report E and E_in). Launched G1synGgsIV_icld2_screen s0/s1.
 - 2026-12-25 ICL d10 gate-syn screen FAILED (full length): s0 nmse_test 1.0055, s1 1.0000. In-vec d2 screen at it 27-28: best 0.932 / 0.818 (random N200 0.79).
 - 2026-12-25 Dyck built (63a233f). CONTROL acc_test: k4m8T40 ESN200 0.891, ESN2000 0.898, GRU32 0.974 (too easy, flat in N); k8m16T100 ESN200 0.787, ESN2000 0.812, GRU32 0.885; k4m16T100 0.861/0.870/0.918. Dyck = weak gap; ICL d2 (0.79/0.28/0.018) stays main task. Dyck k8m16T100 is backup (needs audit).
+- 2026-12-25 Autoencode G1synG s15 s0 FAILED (full length): acc_test 0.3564, N 1017, learn/fwd_dev 0.973 (random N2000 ~0.38-0.39). In-vec ICL d2 at it 51-53: top parent val 0.974/0.925, best-ever 0.818 (random N200 0.79).
