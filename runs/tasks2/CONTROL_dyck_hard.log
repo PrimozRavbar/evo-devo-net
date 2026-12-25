@@ -1,0 +1,6 @@
+RESULT CONTROL esn N 200 k 8 m 16 T 100 (dense input) best-by-val acc_val 0.7640 acc_test 0.7870 majority_test 0.1240 (rho 0.9 in 0.5 leak 1.0) | 15s
+RESULT CONTROL esn N 2000 k 8 m 16 T 100 (dense input) best-by-val acc_val 0.8140 acc_test 0.8120 majority_test 0.1240 (rho 0.9 in 1.5 leak 0.3) | 324s
+RESULT CONTROL gru H 32 k 8 m 16 T 100 steps 3000 (fresh data, batch 128) best-val step 3000 acc_val 0.8580 acc_test 0.8850 majority_test 0.1240 params 5064 | 145s
+RESULT CONTROL esn N 200 k 4 m 16 T 100 (dense input) best-by-val acc_val 0.8400 acc_test 0.8610 majority_test 0.2320 (rho 0.9 in 1.5 leak 0.3) | 10s
+RESULT CONTROL esn N 2000 k 4 m 16 T 100 (dense input) best-by-val acc_val 0.8660 acc_test 0.8700 majority_test 0.2320 (rho 0.9 in 1.5 leak 0.3) | 281s
+RESULT CONTROL gru H 32 k 4 m 16 T 100 steps 3000 (fresh data, batch 128) best-val step 2250 acc_val 0.9260 acc_test 0.9180 majority_test 0.2320 params 4164 | 134s
