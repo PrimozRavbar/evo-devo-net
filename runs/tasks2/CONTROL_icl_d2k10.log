@@ -1,0 +1,3 @@
+RESULT esn N 200 d 2 k 10 best nmse_test 0.7453 (rho 0.9 in 0.5 leak 0.5) | 3s
+RESULT esn N 2000 d 2 k 10 best nmse_test 0.2849 (rho 1.0 in 0.3 leak 0.2) | 47s
+RESULT gru H 32 d 2 k 10 steps 10000 nmse_test 0.0179 params 3681 | 45s
