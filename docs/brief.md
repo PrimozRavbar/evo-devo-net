@@ -208,3 +208,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - IGall s0 genome (it 15) unchanged on 64x64: T_d 2000 -> N 740 test 0.412 (random 0.526); T_d 8000 -> N 3590, N/P 11, test 0.345 (random 0.403). Beats random at matched N at every size, but its own score plateaus at ~0.34 from N 677 up.
 - in_cols 64 at 64x64 (input on all HNs): N1165 test 0.359, N4095 0.357. Input layout NOT the plateau cause.
 - Cut IVall and SSIGall ICL screens (CPU to scale-fit). IGall screen continues.
+- 20:28 SFIG screen (scale-fit 16,32; 2 ES continuations of parent IGall s0 at it 33, frozen ckpt) launched, 60 it. Audit PASS (conditions: report as continuations; include parent's ES cost; compare vs parent's own continued run).
