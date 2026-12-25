@@ -180,3 +180,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-25 CONTROL ICL d2 k10: random N200 0.7453, N2000 0.2849, GRU-32 0.0179 (graded, rewards N, backprop wins). Launched G1synGgs_icld2_screen s0/s1 (16x16, sigma 0.15, 100 it).
 - 2026-12-25 Task search round 5: Dyck top-of-stack (ESN100 0.86-0.94, ESN400 0.89-0.96, GRU 0.97-1.0; graded, rises with N) ranked #1 next task; delayed n-bit parity #3 (use n5-6). Lined up after ICL d2.
 - 2026-12-25 ICL d2 gate-syn screen at it 10-14: val ~1.0 (N ~200), worse than random N200 (0.79 at fit 3000). CONTROL (one-ch): input layout is the cause (dense 0.79, one channel/neuron 0.86, 15% one-channel 1.02). Building --in-vec 1 (input synapse per channel, per-synapse policy edits). d2 screens keep running.
+- 2026-12-25 --in-vec audit PASS (report E and E_in). Launched G1synGgsIV_icld2_screen s0/s1.
