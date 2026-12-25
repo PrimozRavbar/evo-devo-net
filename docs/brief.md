@@ -178,3 +178,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - iclreg task (fcc1682) audit PASS. Launched icl16 screens: G1synG, G1synGgs x 2 seeds, 16x16, n-seed-in 12, sigma 0.15, 100 it. Bars: ESN ~1.0, GRU-32 0.568, GRU-128 0.461 (NMSE).
 - 2026-12-25 ICL d10k20 16x16 G1synG screen FAILED: s0 nmse_test 1.0052 (N 19), s1 1.0018 (N 10); nets stayed tiny (cap 256). d10 is a cliff: random nets ~1.0 at any N, so ES has no gradient. Calibration (random N500): d1 k10 0.156, d2 k10 0.528 -> graded signal. Next: screen on d2 k10 after gate-syn d10 screens finish.
 - 2026-12-25 CONTROL ICL d2 k10: random N200 0.7453, N2000 0.2849, GRU-32 0.0179 (graded, rewards N, backprop wins). Launched G1synGgs_icld2_screen s0/s1 (16x16, sigma 0.15, 100 it).
+- 2026-12-25 Task search round 5: Dyck top-of-stack (ESN100 0.86-0.94, ESN400 0.89-0.96, GRU 0.97-1.0; graded, rises with N) ranked #1 next task; delayed n-bit parity #3 (use n5-6). Lined up after ICL d2.
