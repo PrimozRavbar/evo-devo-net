@@ -1,0 +1,83 @@
+"""Evolve small, deploy big: grow a saved genome (unchanged) on another grid and score it with the
+standard reported TEST (same call as train_devnet.py's final TEST: full ridge fit with alpha
+search + refit, standard test split). Game flags come from the source run's config line (its log);
+only --H --W --in-cols (and --T-d, --K if given) are overridden. --fit-alpha is ignored (TEST
+always uses the full fit).
+Example: python scripts/deploy_genome.py --log runs/devnet/X_s0.log --H 64 --W 64 --in-cols 8"""
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from evo_devo_net.devnet import game as G  # noqa: E402
+
+
+def load_config(log):
+    with open(log) as fh:
+        for line in fh:
+            if line.startswith("config "):
+                return json.loads(line[len("config "):])
+    raise ValueError(f"no config line in {log}")
+
+
+def load_theta(log, theta=""):
+    """theta file if given, else <log>_theta.npy, else parents[0] of <log>_ckpt.npz."""
+    if theta:
+        return (np.load(theta)["parents"][0] if theta.endswith(".npz") else np.load(theta)), theta
+    for path in (log.replace(".log", "_theta.npy"), log.replace(".log", "_ckpt.npz")):
+        if os.path.exists(path):
+            return load_theta(log, path)
+    raise FileNotFoundError(f"no _theta.npy or _ckpt.npz next to {log}")
+
+
+def deploy(log, theta="", **over):
+    """Returns (cfg, spec, result dict, theta path). over: Cfg overrides (None = keep)."""
+    conf = load_config(log)
+    keys = G.Cfg().dict()
+    kw = {k: type(keys[k])(conf[k]) for k in keys if k in conf}
+    kw.update({k: v for k, v in over.items() if v is not None})
+    kw["fit_alpha"] = 0.0
+    cfg = G.Cfg(**kw)
+    spec = G.spec_for(cfg)
+    th, path = load_theta(log, theta)
+    assert th.shape == (spec.P,), f"theta has {th.shape}, spec P {spec.P}"
+    if cfg.task.startswith("pop"):
+        r = G.episode_pop(th, spec, cfg, 0, test=True)
+    elif cfg.task == "mg":
+        r = G.episode_mg(th, spec, cfg, 0, test=True)
+    else:
+        r = G.episode(th, spec, cfg, 0, test=True, mc=True)
+    return cfg, spec, r, path
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--log", required=True, help="source run log (config line)")
+    p.add_argument("--theta", default="", help="*_theta.npy or *_ckpt.npz (default: next to log)")
+    p.add_argument("--H", type=int, default=None)
+    p.add_argument("--W", type=int, default=None)
+    p.add_argument("--in-cols", dest="in_cols", type=int, default=None)
+    p.add_argument("--T-d", dest="T_d", type=int, default=None)
+    p.add_argument("--K", type=int, default=None)
+    a = p.parse_args()
+    t0 = time.time()
+    cfg, spec, r, path = deploy(a.log, a.theta, H=a.H, W=a.W, in_cols=a.in_cols, T_d=a.T_d, K=a.K)
+    head = (f"DEPLOY theta {path} | H {cfg.H} W {cfg.W} in_cols {cfg.in_cols} T_d {cfg.T_d} "
+            f"K {cfg.K} task {cfg.task} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}")
+    if cfg.task.startswith("pop"):
+        res = (f"acc_val {r['acc_val']:.4f} acc_test {r['acc_test']:.4f} alpha {r['alpha']:.0e} "
+               f"step0 acc_test {r['step0_acc_test']:.4f}")
+    elif cfg.task == "mg":
+        res = f"vpt_inst_val {r['vpt_inst_val']:.1f} vpt_inst_test {r['vpt_inst_test']:.1f}"
+    else:
+        res = f"nrmse_val {r['nrmse_val']:.4f} nrmse_test {r['nrmse_test']:.4f}"
+    print(f"{head} | {res} | learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} readout/fwd "
+          f"{r['readout'] / r['fwd']:.2f} | {time.time() - t0:.0f}s", flush=True)
+
+
+if __name__ == "__main__":
+    main()

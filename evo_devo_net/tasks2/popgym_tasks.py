@@ -87,10 +87,46 @@ def _rows(X, Y, M, E, lo, hi):
     return X[s], Y[s], E[s]
 
 
-def ridge_acc(X, Y, M, E, fl=None, n_fit=N_FIT, n_val=N_VAL, n_test=N_TEST, scale=1.0):
+def ridge_fixed(X, Y, M, E, alpha, fl=None, n_fit=N_FIT, n_val=N_VAL):
+    """Cheap fitness: ONE ridge fit with fixed relative alpha (same scaling as ridge_acc:
+    alpha * trace(gram)/N) on the fit episodes [0, n_fit), accuracy on the held-out val episodes
+    [n_fit, n_fit+n_val). Cholesky solve instead of an eigendecomposition. Returns dict(acc_val,
+    alpha, flops)."""
+    fl = fl or Flops()
+    k = int(Y[M].max()) + 1
+    Xf, Yf, _ = _rows(X, Y, M, E, 0, n_fit)
+    Xv, Yv, _ = _rows(X, Y, M, E, n_fit, n_fit + n_val)
+    T, N = Xf.shape
+    mu = Xf.mean(0)
+    Xc = Xf - mu
+    Tg = _onehot(Yf, k)
+    ym = Tg.mean(0)
+    Yc = Tg - ym
+    if N <= T:                                      # primal: (Xc'Xc + a I) W = Xc'Yc
+        Gm = Xc.T @ Xc
+        lam = alpha * (np.trace(Gm) / N + 1e-300)
+        Lc = np.linalg.cholesky(Gm + lam * np.eye(N))
+        Wt = np.linalg.solve(Lc.T, np.linalg.solve(Lc, Xc.T @ Yc))
+        fl.add(2 * T * N * N + N ** 3 / 3 + 2 * T * N * k + 2 * N * N * k)
+    else:                                           # dual: W = Xc' (XcXc' + a I)^-1 Yc
+        Km = Xc @ Xc.T
+        lam = alpha * (np.trace(Km) / N + 1e-300)
+        Lc = np.linalg.cholesky(Km + lam * np.eye(T))
+        Wt = Xc.T @ np.linalg.solve(Lc.T, np.linalg.solve(Lc, Yc))
+        fl.add(2 * T * T * N + T ** 3 / 3 + 2 * T * T * k + 2 * T * N * k)
+    P = (Xv - mu) @ Wt + ym
+    fl.add(2 * len(Xv) * N * k + len(Xv) * k)
+    return dict(acc_val=float((P.argmax(1) == Yv).mean()), alpha=float(alpha), flops=fl.n)
+
+
+def ridge_acc(X, Y, M, E, fl=None, n_fit=N_FIT, n_val=N_VAL, n_test=N_TEST, scale=1.0,
+              fit_alpha=0.0):
     """Fit on episodes [0, n_fit), alpha by val accuracy on [n_fit, n_fit+n_val), refit on both,
     test on the next n_test. Returns dict(acc_val, acc_test, reward_test (mean episode reward),
-    alpha, flops)."""
+    alpha, flops). fit_alpha > 0 (fitness only, n_test == 0): ridge_fixed instead."""
+    if fit_alpha > 0:
+        assert n_test == 0, "fit_alpha is an ES-fitness option only; TEST keeps the full fit"
+        return ridge_fixed(X, Y, M, E, fit_alpha, fl, n_fit, n_val)
     fl = fl or Flops()
     k = int(Y[M].max()) + 1
     Xf, Yf, _ = _rows(X, Y, M, E, 0, n_fit)
@@ -136,15 +172,18 @@ def task_stream(task, n_eps, seed, L=52):
     return episode_stream(task, n_eps, seed)
 
 
-def evaluate_pop(states_fn, task, seed=POP_SEED, test=True, starts=False, n_val=N_VAL, L=52):
+def evaluate_pop(states_fn, task, seed=POP_SEED, test=True, starts=False, n_val=N_VAL, L=52,
+                 fit_alpha=0.0):
     """states_fn(U (T, d)) -> X (T, N), X[t] from U[0..t] only. Training: seed from the episode,
     test=False (val acc only, no test episodes generated). Reported TEST: seed POP_SEED.
-    n_val: val episodes; L: Autoencode length (popauto only)."""
+    n_val: val episodes; L: Autoencode length (popauto only). fit_alpha > 0: one fixed-alpha
+    ridge fit for the fitness (training only, never with test=True)."""
     n_test = N_TEST if test else 0
     U, Y, M, E, scale = task_stream(task, N_FIT + n_val + n_test, seed, L)
     X = np.asarray(states_fn(U, episode_starts(E)) if starts else states_fn(U), dtype=np.float64)
     assert X.shape[0] == len(U)
-    r = ridge_acc(X, Y, M, E, n_val=n_val, n_test=n_test, scale=scale)
+    r = ridge_acc(X, Y, M, E, n_val=n_val, n_test=n_test, scale=scale,
+                  fit_alpha=0.0 if test else fit_alpha)
     r["T"] = len(U)
     r["readout_flops"] = r.pop("flops")
     return r

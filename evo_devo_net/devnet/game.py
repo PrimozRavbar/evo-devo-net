@@ -85,6 +85,7 @@ class Cfg:
     auto_L: int = 52                  # popauto: Autoencode length for development + fitness
     auto_L_test: int = 0              # 1: TEST also on auto_L (else AutoencodeEasy, L = 52)
     birth_order: int = 0              # 1: lineage depth obs (4-dim), observation only
+    fit_alpha: float = 0.0            # pop: >0 = ES fitness uses one fixed-alpha ridge fit (TEST: full)
 
     def dict(self):
         return asdict(self)
@@ -1076,7 +1077,8 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
         net.develop(theta, spec, u_dev)
     net.frozen_flag = True                          # scoring: any write asserts
     f, fwd_step = net.frozen()
-    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf), n_val=nv, L=Le)
+    ev = P.evaluate_pop(f, cfg.task, seed=rseed, test=test, starts=bool(cfg.stf), n_val=nv, L=Le,
+                        fit_alpha=0.0 if test else cfg.fit_alpha)
     fwd = net.cnt["fwd"] + fwd_step * ev["T"]
     learn = net.cnt["obs"] + net.cnt["pol"]
     out["depth_strong"] = strong_depth(net)

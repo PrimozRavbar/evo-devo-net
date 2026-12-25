@@ -655,3 +655,64 @@ def test_birth_order_depth_obs_only_and_no_wiring_at_divide():
     assert len(kids) and (net.depth[kids] == net.depth[net.parent[kids]] + 1).all()
     o, _ = net.observe(A[:5], want_syn=False)
     assert np.allclose(o[:, -4:], G.depth_code(net.depth[A[:5]]))
+
+
+# ---- evolve small, deploy big: small grid, --fit-alpha, scripts/deploy_genome.py ----
+def test_ridge_fixed_matches_eigen_fit_at_same_alpha():
+    from evo_devo_net.tasks2 import popgym_tasks as P
+    rng = np.random.default_rng(0)
+    U, Y, M, E, _ = P.task_stream("popauto", P.N_FIT + 7, 5, 8)
+    for N in (30, 900):                                   # primal (N <= T) and dual (N > T)
+        X = np.tanh(np.cumsum(U, 0) @ rng.normal(size=(6, N)) * 0.1)
+        X = X + 0.1 * rng.normal(size=X.shape)
+        k = 4
+        Xf, Yf, _ = P._rows(X, Y, M, E, 0, P.N_FIT)
+        Xv, Yv, _ = P._rows(X, Y, M, E, P.N_FIT, P.N_FIT + 7)
+        e, proj, coef, lam0 = R._basis(Xf, R.Flops())
+        T = P._onehot(Yf, k)
+        pred = proj(Xv) @ (coef(T - T.mean(0)) / (e + 1e-2 * lam0)[:, None]) + T.mean(0)
+        acc = float((pred.argmax(1) == Yv).mean())
+        r = P.ridge_acc(X, Y, M, E, n_val=7, n_test=0, fit_alpha=1e-2)
+        assert r["acc_val"] == acc and r["alpha"] == 1e-2 and r["flops"] > 0
+
+
+def test_fit_alpha_changes_fitness_only_not_test():
+    cfg0 = G.Cfg(H=16, W=16, in_cols=2, T_d=400, K=50, WIN=10, syn_head=1, gate=1,
+                 task="popauto", auto_L=8, n_val=5)
+    cfg1 = G.Cfg(**{**cfg0.dict(), "fit_alpha": 1e-2})
+    spec = G.spec_for(cfg0)
+    th = 3 * spec.init(1)
+    t0, t1 = (G.episode_pop(th, spec, c, 0, test=True) for c in (cfg0, cfg1))
+    for k in ("acc_test", "acc_val", "alpha", "N", "E", "learn", "readout", "step0_acc_test"):
+        assert t0[k] == t1[k], k
+    r0, r1 = (G.episode_pop(th, spec, c, 3) for c in (cfg0, cfg1))
+    assert (r0["N"], r0["E"], r0["learn"], r0["fwd_dev"]) == (r1["N"], r1["E"], r1["learn"],
+                                                                r1["fwd_dev"])
+    assert r1["alpha"] == 1e-2 and 0 <= r1["score"] <= 1
+    assert r1["readout"] < r0["readout"]
+
+
+def test_small_grid_train_and_deploy_reproduces_test(tmp_path):
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log = str(tmp_path / "sm.log")
+    subprocess.run([sys.executable, os.path.join(root, "train_devnet.py"), "--task", "popauto",
+                    "--H", "16", "--W", "16", "--in-cols", "2", "--K", "100", "--T-d", "600",
+                    "--WIN", "10", "--hidden", "8", "--syn-head", "1", "--gate", "1",
+                    "--auto-L", "8", "--n-val", "5", "--fit-alpha", "1e-2", "--iters", "2",
+                    "--rs-init", "2", "--pairs", "2", "--eval-seeds", "1", "--workers", "1",
+                    "--log", log], check=True, cwd=root, capture_output=True)
+    lines = open(log).read().splitlines()
+    test = [s for s in lines if s.startswith("TEST")][0]
+    assert os.path.exists(log.replace(".log", "_ckpt.npz"))
+    sys.path.insert(0, os.path.join(root, "scripts"))
+    import deploy_genome as D
+    cfg, spec, r, path = D.deploy(log)
+    assert (cfg.H, cfg.W, cfg.in_cols, cfg.fit_alpha) == (16, 16, 2, 0.0)
+    assert path.endswith("_theta.npy")
+    assert f"acc_test {r['acc_test']:.4f}" in test and f"acc_val {r['acc_val']:.4f}" in test
+    assert f"| N {r['N']} E {r['E']} " in test
+    cfg2, _, r2, _ = D.deploy(log, theta=log.replace(".log", "_ckpt.npz"), H=32, W=32, in_cols=4)
+    assert (cfg2.H, cfg2.W, cfg2.in_cols, cfg2.K) == (32, 32, 4, 100) and 0 <= r2["acc_test"] <= 1
