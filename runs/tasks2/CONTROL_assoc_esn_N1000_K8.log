@@ -1,0 +1,4 @@
+  esn N 1000 K 8 rho 0.9 in 1.0 leak 0.5 acc_test 0.2966 alpha 10 | 51s
+  esn N 1000 K 8 rho 0.95 in 0.5 leak 0.3 acc_test 0.3028 alpha 10 | 100s
+  esn N 1000 K 8 rho 0.8 in 1.0 leak 1.0 acc_test 0.2422 alpha 10 | 142s
+RESULT esn N 1000 K 8 best acc_test 0.3028 (rho 0.95 in 0.5 leak 0.3) | 142s

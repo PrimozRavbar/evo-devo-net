@@ -1,0 +1,4 @@
+  esn N 200 K 20 rho 0.9 in 1.0 leak 0.5 acc_test 0.1756 alpha 10 | 27s
+  esn N 200 K 20 rho 0.95 in 0.5 leak 0.3 acc_test 0.1990 alpha 10 | 52s
+  esn N 200 K 20 rho 0.8 in 1.0 leak 1.0 acc_test 0.1378 alpha 10 | 87s
+RESULT esn N 200 K 20 best acc_test 0.1990 (rho 0.95 in 0.5 leak 0.3) | 87s
