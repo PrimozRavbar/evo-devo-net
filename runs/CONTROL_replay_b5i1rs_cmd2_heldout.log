@@ -1,0 +1,8 @@
+CONTROL: cmd overridden to 2
+checkpoints/genome_full_b5i1rs_s0.npz.pkl cmd 2 heldout16 score mean 1.5 sd 417.0 min -823.8 max 663.4 ret mean 1.5 N mean 39.8 axons mean 49.9
+CONTROL: cmd overridden to 2
+checkpoints/genome_full_b5i1rs_s1.npz.pkl cmd 2 heldout16 score mean 66.8 sd 551.2 min -1026.4 max 891.2 ret mean 66.8 N mean 39.0 axons mean 112.0
+CONTROL: cmd overridden to 2
+checkpoints/genome_full_b5i1rs_s2.npz.pkl cmd 2 heldout16 score mean 11.4 sd 558.4 min -1098.5 max 882.3 ret mean 11.4 N mean 33.8 axons mean 28.4
+CONTROL: cmd overridden to 2
+checkpoints/genome_full_b5i1rs_s3.npz.pkl cmd 2 heldout16 score mean -172.3 sd 545.6 min -1162.1 max 869.9 ret mean -172.3 N mean 66.1 axons mean 128.8
