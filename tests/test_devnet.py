@@ -1411,3 +1411,91 @@ def test_selstab_cost_counted_and_only_in_policy_calls():
     n2 = G.Net(cfg, 3)
     n2.develop(th, spec, I.dev_stream(cfg.T_d, 5, 2, 6), op_mask=m)
     assert (n2.src[n2.alive] == n2.cap).all() and n2.cnt["wire_fl"] == 0
+
+
+# ---- food/poison foraging: --task forage ----
+def test_forage_world_sensors_teacher_and_reference_controllers():
+    from evo_devo_net.tasks2 import forage as FO
+    assert FO.DIN == 38 and G.input_dim_for(G.Cfg(task="forage")) == 38
+    tr = FO.Trials(400, 3, 0)
+    u = tr.sense()
+    assert u.shape == (400, 38) and np.abs(u).max() <= 1.0 and set(np.unique(u[:, -2:])) <= {-1.0, 1.0}
+    assert 0.35 < (tr.w > 0).mean() < 0.65                       # about half food
+    t2 = FO.Trials(400, 3, 0)
+    t2.cue = -t2.cue                                             # worth_odd: flipping cue flips worth
+    w2 = FO.teacher().worth(t2.f, np.broadcast_to(t2.cue[:, None, :], t2.f.shape[:2] + (FO.C,)))
+    assert (np.sign(w2) == -np.sign(tr.w)).mean() > 0.95 and np.corrcoef(w2.ravel(), tr.w.ravel())[0, 1] < -0.99
+    g = tr.ghat()                                                # finite-difference check of direction
+    h = 1e-5
+    fd = np.stack([(tr.value(tr.a + [h, 0]) - tr.value(tr.a - [h, 0])) / (2 * h),
+                   (tr.value(tr.a + [0, h]) - tr.value(tr.a - [0, h])) / (2 * h)], -1)
+    big = np.linalg.norm(fd, axis=1) > 0.5
+    assert np.allclose(g[big] / np.linalg.norm(g[big], axis=1, keepdims=True),
+                       fd[big] / np.linalg.norm(fd[big], axis=1, keepdims=True), atol=1e-4)
+    assert (np.linalg.norm(g, axis=1) < 1).all()
+    a0 = tr.a.copy()
+    tr.move(np.full((400, 2), 10.0))                             # speed clipped to STEP
+    assert np.allclose(np.linalg.norm(tr.a - a0, axis=1)[(a0 < 0.9).all(1)], FO.STEP)
+    te, bl = FO.run_policy(200, 1, 4, "teacher").mean(), FO.run_policy(200, 1, 4, "blind").mean()
+    assert te > 0.3 and abs(bl) < 0.15 and te > 3 * bl
+    u, st = FO.dev_stream(250, 5, with_starts=True)
+    assert u.shape == (250, 38) and st.sum() == 3 and st[0] and st[100] and st[200]
+
+
+def test_forage_pipeline_teacher_readout_and_closed_loop():
+    from evo_devo_net.tasks2 import forage as FO
+    r = FO.evaluate_forage(lambda B: (lambda u: u), seed=2, test=False, fit_alpha=1e-3)
+    assert r["alpha"] == 1e-3 and "score_test" not in r and r["T"] == (FO.N_FIT + FO.N_VALX + FO.N_VAL) * 100
+    assert abs(r["r2_val"]) < 0.1 and abs(r["score_val"]) < 0.1    # cue-blind linear sensors: no steering
+
+
+def test_forage_frozen_batch_matches_frozen_query_and_episode():
+    from evo_devo_net.tasks2 import forage as FO
+    for extra in (dict(gate_syn=1, in_vec=1), dict(gate_syn=1, in_vec=1, in_gate=1), dict()):
+        cfg = G.Cfg(H=16, W=16, in_cols=2, T_d=300, K=25, WIN=10, syn_head=1, gate=1, task="forage",
+                    fit_alpha=1e-2, **extra)
+        spec = G.spec_for(cfg)
+        net = G.Net(cfg, 3)
+        net.develop(3 * spec.init(1), spec, FO.dev_stream(cfg.T_d, 5))
+        _, U, _, _ = FO.run_open(None, 4, 9, 1)
+        U = U[:, :15]
+        q, fs = net.frozen_query(chunk=2)
+        ms, fs2 = net.frozen_batch()
+        step = ms(4)
+        for t in range(U.shape[1]):
+            x = step(U[:, t])
+        assert fs == fs2 and np.allclose(q(U), x)
+    th = 3 * spec.init(1)
+    r = G.episode_forage(th, spec, cfg, 3)
+    assert r["score"] == r["score_val"] and r["alpha"] == 1e-2 and r["readout"] > 0
+    assert r["fwd"] > r["fwd_dev"] > 0 and r["learn"] > 0 and -1 < r["score"] < 1
+
+
+def test_forage_train_and_deploy_roundtrip(tmp_path):
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log = str(tmp_path / "icl.log")
+    subprocess.run([sys.executable, os.path.join(root, "train_devnet.py"), "--task", "iclreg",
+                    "--icl-d", "2", "--icl-k", "6", "--H", "8", "--W", "8", "--in-cols", "8", "--K", "100",
+                    "--T-d", "300", "--WIN", "10", "--hidden", "8", "--syn-head", "1", "--gate", "1",
+                    "--gate-syn", "1", "--in-vec", "1", "--fit-alpha", "1e-2", "--iters", "1",
+                    "--rs-init", "2", "--pairs", "1", "--eval-seeds", "1", "--workers", "1", "--log", log],
+                   check=True, cwd=root, capture_output=True)
+    sys.path.insert(0, os.path.join(root, "scripts"))
+    import deploy_genome as Dp
+    cfg, spec, r, path = Dp.deploy(log, task="forage")          # ICL genome, unchanged, on forage
+    assert cfg.task == "forage" and G.input_dim_for(cfg) == 38 and spec.P == G.spec_for(
+        G.Cfg(**{**cfg.dict(), "task": "iclreg"})).P
+    assert -1 < r["score_test"] < 1 and "step0_score_test" in r and r["teacher_test"] > 0.3
+    flog = str(tmp_path / "forage.log")
+    subprocess.run([sys.executable, os.path.join(root, "train_devnet.py"), "--task", "forage",
+                    "--H", "8", "--W", "8", "--in-cols", "2", "--K", "100", "--T-d", "300", "--WIN", "10",
+                    "--hidden", "8", "--syn-head", "1", "--gate", "1", "--fit-alpha", "1e-2", "--iters", "1",
+                    "--rs-init", "2", "--pairs", "1", "--eval-seeds", "1", "--workers", "1", "--log", flog],
+                   check=True, cwd=root, capture_output=True)
+    lines = open(flog).read().splitlines()
+    assert '"game": "FORAGE-G1syn+gate"' in lines[0]
+    assert any(s.startswith("it 0 top_parent score_val") for s in lines)
+    assert any(s.startswith("TEST top parent") and "score_test" in s for s in lines)

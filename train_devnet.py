@@ -10,7 +10,9 @@ step0 acc_test, same breakdown.
 --task parity (delayed n-bit parity, tasks2/parity.py): as dyck.
 --task suite (--suite iclreg,dyck,parity): one development per evaluation on the interleaved member
 streams; fitness = mean normalised s over the members (tasks2/suite_ref.py); it lines log per-task
-val loss and s of the top parent; TEST scores every member on its fixed test seed."""
+val loss and s of the top parent; TEST scores every member on its fixed test seed.
+--task forage (food/poison foraging, tasks2/forage.py): fitness = mean closed-loop val trial score;
+TEST line: score_test, r2_val (fit R^2), teacher/blind references, step0 score_test, same breakdown."""
 import argparse
 import json
 import os
@@ -40,6 +42,8 @@ def _work(job):
         return G.episode_dyck(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task == "forage":
+        return G.episode_forage(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "suite":
         return G.episode_suite(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task.startswith("pop"):
@@ -83,7 +87,7 @@ def main():
     log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.obs_dim_for(cfg),
                                 "game": ("AMG" if cfg.task == "mg" else "ICL-" + ("G1syn" if cfg.syn_head else "G1")
                                          if cfg.task == "iclreg" else "DYCK-" + ("G1syn" if cfg.syn_head else "G1")
-                                         if cfg.task == "dyck" else ("PARITY-" if cfg.task == "parity" else "SUITE[" + cfg.suite + "]-"
+                                         if cfg.task == "dyck" else ("PARITY-" if cfg.task == "parity" else "FORAGE-" if cfg.task == "forage" else "SUITE[" + cfg.suite + "]-"
                                          if cfg.task == "suite" else "") + ("G1syn" if cfg.syn_head else "G1"))
                                 + ("+gate" if cfg.gate else "")
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
@@ -185,6 +189,20 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
+        if cfg.task == "forage":
+            log(f"it {it} top_parent score_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
+                f"| top r2_val {np.mean([r['r2_val'] for r in top]):.4f} r2_cl_val "
+                f"{np.mean([r['r2_cl_val'] for r in top]):.4f} teacher_val {np.mean([r['teacher_val'] for r in top]):+.4f} "
+                f"| top N {np.mean([r['N'] for r in top]):.0f} E "
+                f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
+                f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
+                f"{top[0]['fail']} syn_ops {top[0]['syn_ops']} | pop N mean "
+                f"{np.mean([r['N'] for r in res]):.0f} max {max(r['N'] for r in res)} | "
+                f"learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum {cum['learn'] / cum['fwd_dev']:.3f} "
+                f"learn/fwd ep {learn_ep / fwd_ep:.3f} readout/fwd cum "
+                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
+                f"{time.time() - t1:.0f}s")
+            continue
         if cfg.task == "suite":
             tp = " ".join(f"{t} L {np.mean([r['per'][t]['L_val'] for r in top]):.4f} s "
                           f"{np.mean([r['per'][t]['s_val'] for r in top]):+.3f}" for t in G.suite_tasks(cfg))
@@ -261,6 +279,30 @@ def main():
             + (f"| gate-syn: gating synapses {r['n_gate_syn']} of E {r['E']} (wired as gating "
                f"{r['n_gate_wired']}) " if cfg.gate_syn else "")
             + f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task == "forage":
+        from evo_devo_net.tasks2 import forage as FO
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        log(f"TEST top parent (dev seed {G.FORAGE_DEV_TEST_SEED}, fixed trials seed {FO.FORAGE_SEED}, fit/valx/"
+            f"val/test trials {FO.N_FIT}/{FO.N_VALX}/{FO.N_VAL}/{FO.N_TEST}, T {FO.T_TRIAL}): score_test "
+            f"{r['score_test']:+.4f} (sd {r['score_test_sd']:.3f}) score_val {r['score_val']:+.4f} r2_val "
+            f"{r['r2_val']:.4f} r2_cl_test {r['r2_cl_test']:.4f} alpha {r['alpha']:.0e} | teacher_test "
+            f"{r['teacher_test']:+.4f} blind_test {r['blind_test']:+.4f} | step0 (seed net, readout only) "
+            f"score_test {r['step0_score_test']:+.4f} r2_val {r['step0_r2_val']:.4f} N0 {r['step0_N']} | N "
+            f"{r['N']} E {r['E']} " + (f"E_in {r['E_in']} " if cfg.in_vec else "")
+            + (f"E_in_gate {r['E_in_gate']} in_flips {r['in_flips']} " if cfg.in_gate else "") + f"P {spec.P} N/P "
+            f"{r['N'] / spec.P:.2f} | learn/fwd_dev "
+            f"{r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
+            f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "
+            f"{ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g} calls {r['calls']} n_syn "
+            f"{r['n_syn']} syn_ops {r['syn_ops']}) learn/fwd(dev+readout) {r['learn'] / r['fwd']:.3f} "
+            f"readout_flops {r['readout']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step "
+            f"{r['fwd_step']}{gstr([r])} | depth_strong(|w|>=0.5) {r['depth_strong']} lineage_max "
+            f"{r['lineage_max']} | total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:

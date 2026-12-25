@@ -1,0 +1,9 @@
+  esn N 200 rho 0.9 in 0.2 leak 0.3 score_val -0.0285 score_test -0.0289 (sd 0.183) r2_val 0.0252 r2_cl_test -0.0945 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 | 3s
+  esn N 200 rho 0.9 in 0.2 leak 1.0 score_val +0.0021 score_test -0.0399 (sd 0.190) r2_val 0.0554 r2_cl_test -0.1045 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 | 6s
+  esn N 200 rho 0.9 in 0.6 leak 0.3 score_val +0.0009 score_test -0.0173 (sd 0.140) r2_val 0.0067 r2_cl_test -0.0477 alpha 1e+00 | teacher_test +0.5396 blind_test +0.0334 | 10s
+  esn N 200 rho 0.9 in 0.6 leak 1.0 score_val +0.0438 score_test -0.0112 (sd 0.234) r2_val 0.0221 r2_cl_test -0.0883 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 | 13s
+  esn N 200 rho 1.1 in 0.2 leak 0.3 score_val -0.0069 score_test -0.0269 (sd 0.158) r2_val 0.0113 r2_cl_test -0.0934 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 | 17s
+  esn N 200 rho 1.1 in 0.2 leak 1.0 score_val +0.0098 score_test -0.0379 (sd 0.185) r2_val 0.0347 r2_cl_test -0.1071 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 | 20s
+  esn N 200 rho 1.1 in 0.6 leak 0.3 score_val -0.0063 score_test -0.0203 (sd 0.143) r2_val 0.0015 r2_cl_test -0.0528 alpha 1e+00 | teacher_test +0.5396 blind_test +0.0334 | 23s
+  esn N 200 rho 1.1 in 0.6 leak 1.0 score_val -0.0157 score_test -0.0143 (sd 0.220) r2_val 0.0446 r2_cl_test -0.0873 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 | 26s
+RESULT CONTROL esn N 200 (dense) best-by-val score_val +0.0438 score_test -0.0112 (sd 0.234) r2_val 0.0221 r2_cl_test -0.0883 alpha 1e-01 | teacher_test +0.5396 blind_test +0.0334 (rho 0.9 in 0.6 leak 1.0) | 26s

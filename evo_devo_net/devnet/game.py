@@ -36,6 +36,11 @@ members' channels, zeros on the others; no task-id channel), then the frozen net
 member with its own readout (each episode from x = 0, its channels only). Per-task normalised score
 s = (L_rand(N) - L) / (L_rand(N) - L_ref) (tasks2/suite_ref.py: random dense-input ESN table in log N,
 L_ref = GRU-32 CONTROL, or 0 where GRU-32 is at chance); score = mean s over the members.
+--task forage: food/poison foraging (tasks2/forage.py, numpy port of the old multi-patch world, worth_odd):
+development on concatenated exploration-driven trials (own seed, 38 sensor channels), freeze; a ridge
+readout from the state at every step to the soft-normalised value gradient (teacher, fit only) is fit
+on exploration trials, then the frozen net steers CLOSED LOOP (frozen_batch, x = 0 per trial);
+score = mean closed-loop trial value gain (val).
 --obs-ema 1: HN obs from O(1) running stats instead of the WIN window: per HN EMA of x, x^2 and
 x(t)x(t-1) (rate 2/(WIN+1)), for input-wired HNs EMA of x u and x(t) u(t-1); global EMA of u, u^2.
 Updated every ema_stride steps (counted in obs). Per-synapse corr = product of the two HNs'
@@ -111,7 +116,7 @@ class Cfg:
     syn_hidden: int = 4
     w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
     delay: int = 0                    # >0: per-synapse delays in {1..delay}, edited by syn head
-    task: str = "narma"               # narma | mg | popauto | popcount | iclreg | dyck | parity | suite
+    task: str = "narma"               # narma | mg | popauto | popcount | iclreg | dyck | parity | suite | forage
     mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
     mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
     obs_ema: int = 0                  # 1: O(1) running-EMA obs instead of the WIN window
@@ -154,6 +159,9 @@ def input_dim_for(cfg):
         return 2 * cfg.dyck_k
     if cfg.task == "parity":
         return 1
+    if cfg.task == "forage":
+        from evo_devo_net.tasks2.forage import input_dim
+        return input_dim()
     if cfg.task == "suite":
         return sum(suite_dims(cfg))
     if cfg.task.startswith("pop"):
@@ -1265,6 +1273,65 @@ class Net:
             fs += 10 * E
         return query_fn, fs
 
+    def frozen_batch(self):
+        """make_step(B) -> step(u (B, din)) -> x (B, n): B independent copies of the frozen net from
+        x = 0, advanced one step per call (closed-loop tasks); fwd flops per copy-step (same counts
+        as frozen_query). Plain, --gate-syn (+ --in-gate) and --stf neurons; no delays."""
+        assert self.cfg.delay == 0 and not self.cfg.obs_ema, "frozen_batch: no delay / obs-ema"
+        A = np.flatnonzero(self.alive)
+        n = len(A)
+        idx = np.full(self.cap + 1, -1)
+        idx[A] = np.arange(n)
+        S = idx[self.src[A]]
+        fill = S >= 0
+        Sg = np.where(fill, S, n)
+        W = np.where(fill, self.w[A], 0.0)
+        E = int(fill.sum())
+        a, b, wu, chA = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy(), self.ch[A].copy()
+        WuT, fin = self._frozen_in(A)
+        gin = self._frozen_gin(A)
+        G = (self.gt[A] == 1) & fill if self.cfg.gate_syn else None
+        stf = bool(self.cfg.stf)
+        if stf:
+            Uf, tf = self.Uf[A].copy(), self.tf[A].copy()
+        import scipy.sparse as sp
+        rr, cc = np.nonzero(fill)
+        Mt = sp.csr_matrix((W[rr, cc], (S[rr, cc], rr)), shape=(n, n))
+
+        def make_step(B):
+            st = dict(x=np.zeros((B, n + 1)))
+            if stf:
+                st["uf"] = np.broadcast_to(Uf, (B,) + Uf.shape).copy()
+
+            def step(u):
+                u = np.asarray(u, np.float64).reshape(B, -1)
+                x = st["x"]
+                ut = u @ WuT if WuT is not None else wu * u[:, chA]
+                if G is not None:
+                    wx = W * x[:, Sg]
+                    dr = np.where(G, 0.0, wx).sum(2) + ut
+                    gg = np.prod(np.where(G, 1 / (1 + np.exp(-wx)), 1.0), 2)
+                    if gin is not None:
+                        gg = gg * gin(u)
+                    pre = dr * gg + b
+                elif stf:
+                    xs = x[:, Sg]
+                    st["uf"] = np.clip(st["uf"] + (Uf - st["uf"]) / tf + Uf * (1 - st["uf"]) * np.abs(xs),
+                                       0.0, 1.0)
+                    pre = (W * st["uf"] * xs).sum(2) + b + ut
+                else:
+                    pre = x[:, :n] @ Mt + b + ut
+                x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
+                return x[:, :n].copy()
+            return step
+
+        fs = 2 * E + 8 * n + fin
+        if G is not None:
+            fs += 5 * int(G.sum())
+        if stf:
+            fs += 10 * E
+        return make_step, fs
+
     def frozen_stepper(self):
         """make_states_fn(B) of the frozen net for the free-run harness (B independent copies
         from x = 0; per-synapse delays via a ring buffer) and fwd flops per copy-step."""
@@ -1643,6 +1710,41 @@ def episode_parity(theta, spec, cfg, ep_seed, test=False):
                readout=ev["readout_flops"])
     if test:
         out.update(acc_test=ev["acc_test"], majority_test=ev["majority_test"])
+    return out
+
+
+# ---------------------------------------------------------------- task: food/poison foraging
+FORAGE_DEV_TEST_SEED = 2030           # fixed development stream for the reported test
+
+
+def episode_forage(theta, spec, cfg, ep_seed, test=False):
+    """Develop on concatenated exploration-driven foraging trials (tasks2/forage.py; own dev seed,
+    teacher unused), freeze, fit the ridge steering readout on exploration trials and score the
+    frozen net CLOSED LOOP (each trial from x = 0). Training: trials from the episode's data seed,
+    score = mean val trial score. test=True: fixed dev stream FORAGE_DEV_TEST_SEED, fixed trials
+    FO.FORAGE_SEED; reports test score, fit R^2 and the step-0 (seed net, readout only) test score."""
+    from evo_devo_net.tasks2 import forage as FO
+    dseed, rseed = (FORAGE_DEV_TEST_SEED, FO.FORAGE_SEED) if test else data_seeds(ep_seed)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        ms0, _ = net.frozen_batch()
+        r0 = FO.evaluate_forage(ms0, rseed, True)
+        out.update(step0_score_test=r0["score_test"], step0_score_val=r0["score_val"],
+                   step0_r2_val=r0["r2_val"], step0_N=net.N)
+    u_dev, st_dev = FO.dev_stream(cfg.T_d, dseed, with_starts=True)
+    net.develop(theta, spec, u_dev, starts=st_dev if cfg.stf else None)
+    net.frozen_flag = True                          # scoring: any write asserts
+    ms, fwd_step = net.frozen_batch()
+    ev = FO.evaluate_forage(ms, rseed, test, fit_alpha=0.0 if test else cfg.fit_alpha)
+    _common_out(net, cfg, out)
+    out.update(score=ev["score_val"], score_val=ev["score_val"], r2_val=ev["r2_val"],
+               r2_cl_val=ev["r2_cl_val"], teacher_val=ev["teacher_val"], blind_val=ev["blind_val"],
+               alpha=ev["alpha"], fwd=net.cnt["fwd"] + fwd_step * ev["T"], fwd_step=fwd_step,
+               readout=ev["readout_flops"])
+    if test:
+        out.update({k: ev[k] for k in ("score_test", "score_test_sd", "r2_cl_test", "teacher_test",
+                                       "blind_test")})
     return out
 
 

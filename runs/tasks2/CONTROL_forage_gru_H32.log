@@ -1,0 +1,13 @@
+  gru H 32 step 250 loss 0.3539 cl score_val +0.0356 r2_cl_val -0.1444 | 48s
+  gru H 32 step 500 loss 0.2784 cl score_val +0.0192 r2_cl_val -0.2336 | 81s
+  gru H 32 step 750 loss 0.3137 cl score_val +0.0329 r2_cl_val -0.2101 | 117s
+  gru H 32 step 1000 loss 0.2545 cl score_val +0.0359 r2_cl_val -0.1867 | 154s
+  gru H 32 step 1250 loss 0.2415 cl score_val +0.0315 r2_cl_val -0.3161 | 190s
+  gru H 32 step 1500 loss 0.2498 cl score_val +0.0402 r2_cl_val -0.4116 | 233s
+  gru H 32 step 1750 loss 0.2117 cl score_val +0.0705 r2_cl_val -0.2092 | 272s
+  gru H 32 step 2000 loss 0.2498 cl score_val +0.0553 r2_cl_val -0.3254 | 307s
+  gru H 32 step 2250 loss 0.2180 cl score_val +0.0322 r2_cl_val -0.3155 | 341s
+  gru H 32 step 2500 loss 0.2122 cl score_val +0.0147 r2_cl_val -0.2831 | 373s
+  gru H 32 step 2750 loss 0.2105 cl score_val +0.0099 r2_cl_val -0.3930 | 402s
+  gru H 32 step 3000 loss 0.2321 cl score_val +0.0345 r2_cl_val -0.2979 | 433s
+RESULT CONTROL gru H 32 BPTT steps 3000 (fresh exploration trials, batch 64) best-val step 1750 score_val +0.0705 score_test -0.0096 (sd 0.276) r2_cl_test -0.3276 teacher_test +0.5396 params 6978 | 433s

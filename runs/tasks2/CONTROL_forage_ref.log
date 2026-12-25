@@ -1,0 +1,2 @@
+RESULT CONTROL sensors-only ridge (N 38) score_val -0.0075 score_test -0.0101 (sd 0.096) r2_val -0.0038 r2_cl_test -0.0190 alpha 1e+01 | teacher_test +0.5396 blind_test +0.0334 | 1s
+RESULT CONTROL teacher-gradient controller score_val +0.5130 score_test +0.5396 | blind controller score_val +0.0413 score_test +0.0334 | trials val 50 test 200 T 100

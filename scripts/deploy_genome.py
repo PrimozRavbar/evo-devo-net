@@ -1,7 +1,9 @@
 """Evolve small, deploy big: grow a saved genome (unchanged) on another grid and score it with the
 standard reported TEST (same call as train_devnet.py's final TEST: full ridge fit with alpha
 search + refit, standard test split). Game flags come from the source run's config line (its log);
-only --H --W --in-cols (and --T-d, --K, --wire-lam if given) are overridden. --fit-alpha is ignored (TEST
+only --H --W --in-cols (and --T-d, --K, --wire-lam, --task if given) are overridden. --task forage
+runs the genome unchanged on another task (input dimension follows the task: --in-vec input vectors
+are sized to the new din; the policy never sees din). --fit-alpha is ignored (TEST
 always uses the full fit).
 Example: python scripts/deploy_genome.py --log runs/devnet/X_s0.log --H 64 --W 64 --in-cols 8"""
 import argparse
@@ -49,6 +51,8 @@ def deploy(log, theta="", **over):
         r = G.episode_icl(th, spec, cfg, 0, test=True)
     elif cfg.task == "dyck":
         r = G.episode_dyck(th, spec, cfg, 0, test=True)
+    elif cfg.task == "forage":
+        r = G.episode_forage(th, spec, cfg, 0, test=True)
     elif cfg.task.startswith("pop"):
         r = G.episode_pop(th, spec, cfg, 0, test=True)
     elif cfg.task == "mg":
@@ -69,10 +73,11 @@ def main():
     p.add_argument("--K", type=int, default=None)
     p.add_argument("--wire-lam", dest="wire_lam", type=float, default=None,
                    help="--sel-stab source length constant (default: source run's)")
+    p.add_argument("--task", default=None, help="score on another task (genome unchanged)")
     a = p.parse_args()
     t0 = time.time()
     cfg, spec, r, path = deploy(a.log, a.theta, H=a.H, W=a.W, in_cols=a.in_cols, T_d=a.T_d, K=a.K,
-                            wire_lam=a.wire_lam)
+                            wire_lam=a.wire_lam, task=a.task)
     head = (f"DEPLOY theta {path} | H {cfg.H} W {cfg.W} in_cols {cfg.in_cols} T_d {cfg.T_d} "
             f"K {cfg.K} task {cfg.task} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}")
     if cfg.task == "iclreg":
@@ -81,6 +86,11 @@ def main():
     elif cfg.task.startswith("pop") or cfg.task == "dyck":
         res = (f"acc_val {r['acc_val']:.4f} acc_test {r['acc_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 acc_test {r['step0_acc_test']:.4f}")
+    elif cfg.task == "forage":
+        res = (f"score_val {r['score_val']:+.4f} score_test {r['score_test']:+.4f} (sd {r['score_test_sd']:.3f}) "
+               f"r2_val {r['r2_val']:.4f} r2_cl_test {r['r2_cl_test']:.4f} alpha {r['alpha']:.0e} teacher_test "
+               f"{r['teacher_test']:+.4f} blind_test {r['blind_test']:+.4f} step0 score_test "
+               f"{r['step0_score_test']:+.4f} step0 r2_val {r['step0_r2_val']:.4f}")
     elif cfg.task == "mg":
         res = f"vpt_inst_val {r['vpt_inst_val']:.1f} vpt_inst_test {r['vpt_inst_test']:.1f}"
     else:

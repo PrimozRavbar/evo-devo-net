@@ -1,0 +1,2 @@
+  esn N 2000 rho 0.9 in 0.6 leak 1.0 score_val +0.0212 score_test -0.0196 (sd 0.216) r2_val 0.0772 r2_cl_test -0.0801 alpha 1e+00 | teacher_test +0.5396 blind_test +0.0334 | 49s
+RESULT CONTROL esn N 2000 (dense) best-by-val score_val +0.0212 score_test -0.0196 (sd 0.216) r2_val 0.0772 r2_cl_test -0.0801 alpha 1e+00 | teacher_test +0.5396 blind_test +0.0334 (rho 0.9 in 0.6 leak 1.0) | 49s
