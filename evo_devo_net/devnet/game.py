@@ -46,6 +46,12 @@ keep / edit (w += DW*dz, stays nonzero) / cut (entry -> 0, never re-created), fr
 (weight, corr of x with its channel, lag-1 corr, channel mean / sd, budget room). There is no HN-head
 EDIT_W path (the syn head decides all weight edits). HN obs: o[6] = sum_c w_c corr_c / sum|w_c|,
 o[15] = sum |w_u|. Added forward 2 flops per nonzero input synapse per step (dev and frozen).
+--in-gate 1 (needs --in-vec and --gate-syn): every input synapse has a type bit gtu (0 drive,
+1 gate), 0 at birth and after a cut. Only the synapse head changes it: one extra logit per synapse,
+flip with prob sigmoid(logit) (own CRN stream) when the synapse is kept or edited; its own type is
+its last feature (as for recurrent gate-syn synapses). Forward: pre = (sum_drive w x + sum_drive_in
+w_c u_c) * prod_gate sigmoid(w x) * prod_gate_in sigmoid(w_c u_c) + b; 5 flops per gate input
+synapse per step (sigmoid 4 + product 1) on top of the 2 per input synapse.
 Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
@@ -103,6 +109,7 @@ class Cfg:
     icl_d: int = 10                   # iclreg: input dimension d of x (input channels d + 2)
     icl_k: int = 20                   # iclreg: context pairs per episode (episode length k + 1)
     in_vec: int = 0                   # 1: input HNs have one input synapse per channel (vector w_u)
+    in_gate: int = 0                  # 1: input synapses have a drive / gate type bit (syn head)
     dyck_k: int = 4                   # dyck: bracket types (input channels 2k, k classes)
     dyck_m: int = 8                   # dyck: max nesting depth
     dyck_T: int = 40                  # dyck: episode length
@@ -139,7 +146,7 @@ def spec_for(cfg):
                 syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0)
                 + int(cfg.gate_syn > 0),
                 delay=cfg.delay > 0, cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate),
-                stf=bool(cfg.stf), gsyn=bool(cfg.gate_syn))
+                stf=bool(cfg.stf), gsyn=bool(cfg.gate_syn), ingate=bool(cfg.in_gate))
 
 
 class Net:
@@ -159,6 +166,11 @@ class Net:
         if self.vec:
             assert c.syn_head and c.delay == 0 and not c.obs_ema, "--in-vec: syn head, no delay/ema"
         self.wu = np.zeros((n, self.din)) if self.vec else np.zeros(n)
+        self.ig = bool(c.in_gate)
+        if self.ig:
+            assert self.vec and c.gate_syn, "--in-gate needs --in-vec and --gate-syn"
+            self.gtu = np.zeros((n, self.din), np.int64)    # input synapse type: 0 drive, 1 gate
+            self.cnt_in_flip = 0
         self.src = np.full((n, c.FI), n, np.int64)          # n = empty
         self.w = np.zeros((n, c.FI))
         self.fo = np.zeros(n, np.int64)
@@ -242,6 +254,8 @@ class Net:
             self.gt[i] = 0
         self.a[i] = 0.1 + 0.9 * r[0]
         self.b[i] = 0.0
+        if self.ig:
+            self.gtu[i] = 0                                 # input synapses start as drive
         if self.vec:                                        # one input synapse per channel
             self.wu[i] = 0.0
             if xx < c.in_cols:
@@ -286,6 +300,8 @@ class Net:
         """Input drive of HNs A: w_u * u_ch (scalar) or w_u . u (in_vec; counted here)."""
         if self.vec:
             self.cnt["fwd"] += 2 * int((self.wu[A] != 0).sum())
+            if self.ig:                                     # drive-type input synapses only
+                return np.where(self.gtu[A] == 1, 0.0, self.wu[A]) @ np.atleast_1d(u)
             return self.wu[A] @ np.atleast_1d(u)
         return self.wu[A] * (u if self.din == 1 else u[self.ch[A]])
 
@@ -320,7 +336,7 @@ class Net:
             s = (self.w[A] * self._stf_u(A, xs, reset) * xs).sum(1)
         elif self.cfg.gate_syn:                             # gated input, see _gated
             du = self._drive(A, u)
-            s = self._gated(A, self.w[A] * self.x[self.src[A]], du) - du
+            s = self._gated(A, self.w[A] * self.x[self.src[A]], du, u) - du
         else:
             s = (self.w[A] * self.x[self.src[A]]).sum(1)
         if self.cfg.obs_ema:
@@ -340,14 +356,21 @@ class Net:
         self.cnt["obs"] += len(A) + self.din                # history writes
         self.t += 1
 
-    def _gated(self, A, wx, du):
+    def _gated(self, A, wx, du, u=None):
         """Summed input of each HN with gating synapses: (sum_drive w x + w_u u) *
-        prod_gate sigmoid(w x). du = input drive w_u u. Returns it (bias added by the caller)."""
+        prod_gate sigmoid(w x) [* prod_gate_in sigmoid(w_c u_c) with --in-gate]. du = input drive
+        (drive-type input synapses). Returns it (bias added by the caller)."""
         g = self.gt[A] == 1
         drive = np.where(g, 0.0, wx).sum(1) + du
         gate = np.prod(np.where(g, 1 / (1 + np.exp(-wx)), 1.0), 1)
         Eg = int(g.sum())
         self.cnt["fwd"] += 5 * Eg                           # sigmoid 4 + product 1 per gate syn
+        if self.ig:                                         # gate-type input synapses
+            gi = (self.gtu[A] == 1) & (self.wu[A] != 0)
+            if gi.any():
+                wuu = self.wu[A] * np.atleast_1d(u)         # products counted in _drive
+                gate = gate * np.prod(np.where(gi, 1 / (1 + np.exp(-wuu)), 1.0), 1)
+                self.cnt["fwd"] += 5 * int(gi.sum())
         return drive * gate
 
     def _stf_u(self, A, xs, reset):
@@ -602,6 +625,9 @@ class Net:
                 f[:, 7] = 1 - self.wsum(i) / c.w_budget
             if c.stf:                                       # input synapses: no facilitation
                 f[:, -2], f[:, -1] = 1.0, 1.0 / c.stf_tau_max
+            if self.ig:                                     # own type (synapse state)
+                f[:, -1] = self.gtu[i, chs]
+                sfl += nc
             S.append((np.full(nc, r), c.FI + chs, np.full(nc, -1), f))
             sfl += nc * (2 * (W - 1) + 1 + int(bud))
         return fl, sfl
@@ -743,6 +769,8 @@ class Net:
                 if c.gate_syn:
                     self.gt[hit] = 0
                     self.gt[i] = 0
+                if self.ig:
+                    self.gtu[i] = 0
                 self.alive[i] = False
                 self.parent[self.parent == i] = -1          # id may be reused by a newborn
                 self.occ[tuple(self.pos[i])] = -1
@@ -756,7 +784,7 @@ class Net:
         self.cnt["fail"] += int(not ok)
         return ok
 
-    def apply_syn(self, i, slots, srcs, dz, act, dd=None, stf=None):
+    def apply_syn(self, i, slots, srcs, dz, act, dd=None, stf=None, flip=None):
         """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
         writer of weights; called only inside a policy call of HN i. act 0 keep, 1 edit, 2 cut."""
         assert not self.frozen_flag, "write after freeze"
@@ -764,7 +792,8 @@ class Net:
         D = c.delay
         if dd is None:
             dd = np.zeros(len(slots), np.int64)
-        for q, (sl, sr, d, a, e) in enumerate(zip(slots, srcs, dz, act, dd)):
+        for q_, (sl, sr, d, a, e) in enumerate(zip(slots, srcs, dz, act, dd)):
+            q = q_
             self.cnt["syn_ops"][a] += 1
             if sl >= c.FI and self.vec:                     # input synapse of channel sl - FI
                 q = sl - c.FI
@@ -777,6 +806,11 @@ class Net:
                         self.cnt["fail"] += int(not ok)
                     elif a == 2:                            # cut: entry gone for good
                         self.wu[i, q] = 0.0
+                        if self.ig:
+                            self.gtu[i, q] = 0
+                    if self.ig and a != 2 and flip is not None and flip[q_]:
+                        self.gtu[i, q] ^= 1                 # syn head flips the type
+                        self.cnt_in_flip += 1
                 continue
             if sl == c.FI:                                  # w_u: no delay
                 if a == 1 and self.wu[i] != 0.0:
@@ -830,6 +864,7 @@ class Net:
         self.cnt["calls"] += len(ids)
         bys = None
         sf = None
+        fp = None
         if gate:                                            # syn head only for EDIT_SYN callers
             pos = np.flatnonzero(op == EDIT_SYN)
             if len(pos):
@@ -848,6 +883,7 @@ class Net:
                     dz, act = sa[0], sa[1]
                     dd = sa[2] if spec.delay else None
                     sf = (sa[2], sa[3]) if spec.stf else None
+                    fp = sa[2] if spec.ingate else None
                     pf += spec.syn_flops * len(rows)
                     self.cnt["n_syn"] += len(rows)
                     bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -867,6 +903,7 @@ class Net:
                 dz, act = sa[0], sa[1]
                 dd = sa[2] if spec.delay else None
                 sf = (sa[2], sa[3]) if spec.stf else None
+                fp = sa[2] if spec.ingate else None
                 pf += spec.syn_flops * len(rows)
                 self.cnt["n_syn"] += len(rows)
                 bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -877,7 +914,9 @@ class Net:
                 continue
             if bys is not None and r in bys:
                 k = bys[r]
-                if sf is None:
+                if fp is not None:                          # --in-gate: type flips
+                    self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k], None, flip=fp[k])
+                elif sf is None:
                     self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k],
                                    None if dd is None else dd[k])
                 else:
@@ -938,7 +977,7 @@ class Net:
         if self.cfg.stf:
             return self._frozen_stf(A, idx, a, b, wu, chA, WuT, fin)
         if self.cfg.gate_syn:
-            return self._frozen_gsyn(A, idx, a, b, wu, chA, WuT, fin)
+            return self._frozen_gsyn(A, idx, a, b, wu, chA, WuT, fin, self._frozen_gin(A))
 
         def states_fn(u):
             X = np.empty((len(u), n))
@@ -955,10 +994,31 @@ class Net:
         return states_fn, 2 * M.nnz + 8 * n + fin
 
     def _frozen_in(self, A):
-        """in_vec: (w_u[A]^T (din, n), fwd flops/step 2 * nonzero input synapses); else (None, 0)."""
+        """in_vec: (drive-type w_u[A]^T (din, n), fwd flops/step 2 * nonzero input synapses
+        [+ 5 per gate input synapse]); else (None, 0)."""
         if not self.vec:
             return None, 0
-        return self.wu[A].T.copy(), 2 * int((self.wu[A] != 0).sum())
+        fin = 2 * int((self.wu[A] != 0).sum())
+        if self.ig:
+            gi = (self.gtu[A] == 1) & (self.wu[A] != 0)
+            return np.where(gi, 0.0, self.wu[A]).T.copy(), fin + 5 * int(gi.sum())
+        return self.wu[A].T.copy(), fin
+
+    def _frozen_gin(self, A):
+        """--in-gate: gin(U (..., din)) -> prod over gate input synapses of sigmoid(w_c u_c),
+        shape (..., n); None without gate input synapses."""
+        if not self.ig:
+            return None
+        gi = (self.gtu[A] == 1) & (self.wu[A] != 0)
+        if not gi.any():
+            return None
+        Wg = self.wu[A].copy()
+
+        def gin(U):
+            Z = np.asarray(U, np.float64)[..., None, :] * Wg      # (..., n, din)
+            return np.prod(np.where(gi, 1 / (1 + np.exp(-Z)), 1.0), -1)
+
+        return gin
 
     def _frozen_stf(self, A, idx, a, b, wu, chA, WuT=None, fin=0):
         """Frozen net with facilitation: w, U, tau_f fixed; u evolves (reset to U where
@@ -991,7 +1051,7 @@ class Net:
 
         return states_fn, 2 * E + 8 * n + 10 * E + fin
 
-    def _frozen_gsyn(self, A, idx, a, b, wu, chA, WuT=None, fin=0):
+    def _frozen_gsyn(self, A, idx, a, b, wu, chA, WuT=None, fin=0, gin=None):
         """Frozen net with gating synapses. fwd flops/step 2E + 8n + 5 E_gate."""
         n = len(A)
         S = idx[self.src[A]]
@@ -1006,12 +1066,15 @@ class Net:
             x = np.zeros(n + 1)
             if WuT is not None:
                 di = np.asarray(u, np.float64).reshape(len(u), -1) @ WuT
+                gis = None if gin is None else gin(np.asarray(u).reshape(len(u), -1))
             elif np.ndim(u) == 2:
                 u = np.asarray(u)[:, chA]
             for t in range(len(u)):
                 wx = W * x[Sg]
                 dr = np.where(G, 0.0, wx).sum(1) + (di[t] if WuT is not None else wu * u[t])
                 gg = np.prod(np.where(G, 1 / (1 + np.exp(-wx)), 1.0), 1)
+                if gin is not None:
+                    gg = gg * gis[t]
                 x[:n] = (1 - a) * x[:n] + a * np.tanh(dr * gg + b)
                 X[t] = x[:n]
             return X
@@ -1034,6 +1097,7 @@ class Net:
         E = int(fill.sum())
         a, b, wu, chA = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy(), self.ch[A].copy()
         WuT, fin = self._frozen_in(A)
+        gin = self._frozen_gin(A)
         G = (self.gt[A] == 1) & fill if self.cfg.gate_syn else None
         stf = bool(self.cfg.stf)
         if stf:
@@ -1047,6 +1111,7 @@ class Net:
             x = np.zeros((B, n + 1))
             if WuT is not None:                             # in_vec: drive w_u . u
                 dq = Uc @ WuT                               # (B, T, n)
+                gq = None if gin is None else gin(Uc)       # (B, T, n)
             else:
                 uin = Uc[:, :, chA]                         # own channel per HN
             if stf:
@@ -1056,7 +1121,10 @@ class Net:
                 if G is not None:
                     wx = W * x[:, Sg]
                     dr = np.where(G, 0.0, wx).sum(2) + ut
-                    pre = dr * np.prod(np.where(G, 1 / (1 + np.exp(-wx)), 1.0), 2) + b
+                    gg = np.prod(np.where(G, 1 / (1 + np.exp(-wx)), 1.0), 2)
+                    if gin is not None:
+                        gg = gg * gq[:, t]
+                    pre = dr * gg + b
                 elif stf:
                     xs = x[:, Sg]
                     uf = np.clip(uf + (Uf - uf) / tf + Uf * (1 - uf) * np.abs(xs), 0.0, 1.0)
@@ -1335,6 +1403,9 @@ def episode_icl(theta, spec, cfg, ep_seed, test=False):
         out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
     if net.vec:                                     # input synapses (not counted in E)
         out["E_in"] = int((net.wu[net.alive] != 0).sum())
+    if net.ig:
+        out["E_in_gate"] = int(((net.gtu[net.alive] == 1) & (net.wu[net.alive] != 0)).sum())
+        out["in_flips"] = net.cnt_in_flip
     out.update(score=-ev["nmse_val"], nmse_val=ev["nmse_val"], alpha=ev["alpha"], N=net.N,
                E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], fwd_step=fwd_step,
                obs=net.cnt["obs"], pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],
@@ -1384,6 +1455,9 @@ def episode_dyck(theta, spec, cfg, ep_seed, test=False):
         out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
     if net.vec:                                     # input synapses (not counted in E)
         out["E_in"] = int((net.wu[net.alive] != 0).sum())
+    if net.ig:
+        out["E_in_gate"] = int(((net.gtu[net.alive] == 1) & (net.wu[net.alive] != 0)).sum())
+        out["in_flips"] = net.cnt_in_flip
     out.update(score=ev["acc_val"], acc_val=ev["acc_val"], alpha=ev["alpha"], N=net.N,
                E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], fwd_step=fwd_step,
                obs=net.cnt["obs"], pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],

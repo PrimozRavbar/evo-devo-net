@@ -21,6 +21,7 @@ p.add_argument("--ntest", type=int, default=5000)
 p.add_argument("--steps", type=int, default=10000)
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--one-ch", type=float, default=0.0, help="CONTROL layout: if >0, only this fraction of neurons get input, each from ONE channel (as in the devnet game)")
+p.add_argument("--in-gate", type=float, default=0.0, help="CONTROL: fraction of input synapses that are gates: pre = (W x + Win_drive u) * prod sigmoid(Win_gate u) + b")
 a = p.parse_args()
 torch.set_num_threads(1)
 
@@ -55,11 +56,18 @@ if a.model == "esn":
             keep[np.flatnonzero(hit), rng.integers(0, D, hit.sum())] = 1
             Win *= keep * np.sqrt(D)
         b = rng.uniform(-0.2, 0.2, (N, 1)).astype(np.float32)
+        Gm = (rng.random((N, D)) < a.in_gate) & (Win != 0)       # gate-type input synapses
+        Wd, Wg = np.where(Gm, 0, Win).astype(np.float32), np.where(Gm, Win, 0).astype(np.float32)
 
         def final(U):
             S = np.zeros((N, len(U)), np.float32)
             for t in range(U.shape[1]):
-                S = (1 - leak) * S + leak * np.tanh(W @ S + Win @ U[:, t].T + b)
+                if a.in_gate > 0:
+                    Z = Wg[:, :, None] * U[:, t].T[None]          # (N, D, B)
+                    g = np.prod(np.where(Gm[:, :, None], 1 / (1 + np.exp(-Z)), 1.0), 1)
+                    S = (1 - leak) * S + leak * np.tanh((W @ S + Wd @ U[:, t].T) * g + b)
+                else:
+                    S = (1 - leak) * S + leak * np.tanh(W @ S + Win @ U[:, t].T + b)
             return np.vstack([S, np.ones((1, len(U)), np.float32)]).T
 
         Ftr, Fte = final(Utr), final(Ute)
@@ -68,10 +76,10 @@ if a.model == "esn":
             Wo = np.linalg.solve(Ftr.T @ Ftr + alpha * np.eye(N + 1), Ftr.T @ Ytr)
             res.append((nmse(Fte @ Wo, Yte), alpha))
         r = min(res)
-        print(f"  esn N {N} d {a.d} k {a.k} rho {rho} in {ins} leak {leak} nmse_test {r[0]:.4f} alpha {r[1]:g} | {time.time() - t0:.0f}s", flush=True)
+        print(f"  esn N {N} d {a.d} k {a.k} in_gate {a.in_gate} gates {int(Gm.sum())}/{int((Win != 0).sum())} rho {rho} in {ins} leak {leak} nmse_test {r[0]:.4f} alpha {r[1]:g} | {time.time() - t0:.0f}s", flush=True)
         if best is None or r[0] < best[0]:
             best = (r[0], rho, ins, leak)
-    print(f"RESULT esn N {N} d {a.d} k {a.k} best nmse_test {best[0]:.4f} (rho {best[1]} in {best[2]} leak {best[3]}) | {time.time() - t0:.0f}s")
+    print(f"RESULT esn N {N} d {a.d} k {a.k} in_gate {a.in_gate} best nmse_test {best[0]:.4f} (rho {best[1]} in {best[2]} leak {best[3]}) | {time.time() - t0:.0f}s")
 else:
     torch.manual_seed(a.seed)
     H = a.N

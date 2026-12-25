@@ -1,0 +1,11 @@
+CONTROL (info only, not a gate): dense-input random ESN N200, iclreg d2 k10, 3000 fit/1000 test, input-gate fraction 0 vs 0.5. cmd: python scripts/icl_check.py --model esn --N 200 --d 2 --k 10 --ntrain 3000 --ntest 1000 --in-gate {0,0.5}
+  esn N 200 d 2 k 10 in_gate 0.0 gates 0/800 rho 0.9 in 0.5 leak 0.5 nmse_test 0.7942 alpha 0.01 | 0s
+  esn N 200 d 2 k 10 in_gate 0.0 gates 0/800 rho 0.95 in 0.2 leak 0.3 nmse_test 0.9649 alpha 0.0001 | 0s
+  esn N 200 d 2 k 10 in_gate 0.0 gates 0/800 rho 0.8 in 1.0 leak 1.0 nmse_test 0.8736 alpha 1 | 0s
+  esn N 200 d 2 k 10 in_gate 0.0 gates 0/800 rho 1.0 in 0.3 leak 0.2 nmse_test 0.9239 alpha 0.0001 | 0s
+RESULT esn N 200 d 2 k 10 in_gate 0.0 best nmse_test 0.7942 (rho 0.9 in 0.5 leak 0.5) | 0s
+  esn N 200 d 2 k 10 in_gate 0.5 gates 374/800 rho 0.9 in 0.5 leak 0.5 nmse_test 0.6528 alpha 0.0001 | 0s
+  esn N 200 d 2 k 10 in_gate 0.5 gates 384/800 rho 0.95 in 0.2 leak 0.3 nmse_test 1.0063 alpha 0.0001 | 1s
+  esn N 200 d 2 k 10 in_gate 0.5 gates 374/800 rho 0.8 in 1.0 leak 1.0 nmse_test 0.7244 alpha 0.01 | 2s
+  esn N 200 d 2 k 10 in_gate 0.5 gates 368/800 rho 1.0 in 0.3 leak 0.2 nmse_test 0.8123 alpha 0.0001 | 2s
+RESULT esn N 200 d 2 k 10 in_gate 0.5 best nmse_test 0.6528 (rho 0.9 in 0.5 leak 0.5) | 2s

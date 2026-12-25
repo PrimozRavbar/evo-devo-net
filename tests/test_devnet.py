@@ -1051,3 +1051,117 @@ def test_dyck_train_and_deploy_config_roundtrip(tmp_path):
     assert f"acc_test {r['acc_test']:.4f} acc_val {r['acc_val']:.4f}" in test
     assert f"step0 (seed net, readout only) acc_test {r['step0_acc_test']:.4f}" in test
     assert f"| N {r['N']} E {r['E']} " in test
+
+
+# ---- --in-gate: drive / gate type bit on input synapses ----
+def ig_cfg(**kw):
+    return vec_cfg(gate=1, gate_syn=1, in_gate=1, **kw)
+
+
+def _ig_net(seed=3, T=300):
+    from evo_devo_net.tasks2 import icl as I
+    cfg = ig_cfg(T_d=T)
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    th[-8] = 3.0                                      # flip logit bias (c2[-1]; gate params last)
+    net = G.Net(cfg, seed)
+    net.develop(th, spec, I.dev_stream(T, 5, 2, 6))
+    return cfg, spec, th, net
+
+
+def test_ingate_off_identical_and_P():
+    c0 = vec_cfg(gate=1, gate_syn=1)
+    c1 = ig_cfg()
+    s0, s1 = G.spec_for(c0), G.spec_for(c1)
+    assert s1.P == s0.P + c0.syn_hidden + 1
+    assert not hasattr(G.Net(c0, 1), "gtu")
+    n1 = G.Net(c1, 1)
+    assert (n1.gtu == 0).all()                         # birth: all drive
+
+
+def test_ingate_types_only_in_policy_calls_and_flip_happens():
+    from evo_devo_net.tasks2 import icl as I
+    cfg = ig_cfg()
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    th[-8] = 3.0
+    net = G.Net(cfg, 3)
+    keys = STRUCT + ("gt", "gtu")
+    prev = [{k: getattr(net, k).copy() for k in keys}]
+
+    def hook(n, t, ncall):
+        cur = {k: getattr(n, k).copy() for k in keys}
+        if ncall == 0:
+            assert all(np.array_equal(prev[0][k], cur[k]) for k in keys)
+        assert (n.gtu[n.wu == 0] == 0).all()          # no type on absent synapses
+        prev[0] = cur
+
+    net.develop(th, spec, I.dev_stream(cfg.T_d, 5, 2, 6), hook=hook)
+    assert net.cnt_in_flip > 0 and (net.gtu == 1).any()
+
+
+def test_ingate_step_matches_manual_and_counts():
+    cfg, spec, th, net = _ig_net()
+    A = np.flatnonzero(net.alive)
+    gi = (net.gtu[A] == 1) & (net.wu[A] != 0)
+    assert gi.any()
+    rng = np.random.default_rng(1)
+    net.x[A] = rng.normal(size=len(A)) * 0.5
+    u = rng.normal(size=4)
+    x0, f0 = net.x.copy(), net.cnt["fwd"]
+    wx = net.w[A] * x0[net.src[A]]
+    g = net.gt[A] == 1
+    wuu = net.wu[A] * u
+    pre = ((np.where(g, 0, wx).sum(1) + np.where(gi, 0, wuu).sum(1))
+           * np.prod(np.where(g, 1 / (1 + np.exp(-wx)), 1), 1)
+           * np.prod(np.where(gi, 1 / (1 + np.exp(-wuu)), 1), 1) + net.b[A])
+    net.step(u)
+    assert np.allclose(net.x[A], (1 - net.a[A]) * x0[A] + net.a[A] * np.tanh(pre))
+    Eg = int((g & (net.src[A] < net.cap)).sum())
+    nin = int((net.wu[A] != 0).sum())
+    assert net.cnt["fwd"] - f0 == 2 * net.edges() + 8 * len(A) + 5 * Eg + 2 * nin + 5 * int(gi.sum())
+
+
+def test_ingate_frozen_query_matches_step_loop_and_flops():
+    import copy
+    from evo_devo_net.tasks2 import icl as I
+    cfg, spec, th, net = _ig_net()
+    net.frozen_flag = True
+    A = np.flatnonzero(net.alive)
+    gi = (net.gtu[A] == 1) & (net.wu[A] != 0)
+    U, _ = I.episodes(5, 9, 2, 6)
+    q, fs = net.frozen_query(chunk=2)
+    f, fs2 = net.frozen()
+    Eg = int(((net.gt[A] == 1) & (net.src[A] < net.cap)).sum())
+    assert fs == fs2 == (2 * net.edges() + 8 * len(A) + 5 * Eg + 2 * int((net.wu[A] != 0).sum())
+                         + 5 * int(gi.sum()))
+    X = q(U)
+    assert np.allclose(X, np.stack([f(u)[-1] for u in U]))
+    n2 = copy.deepcopy(net)
+    n2.x[:] = 0.0
+    for t in range(U.shape[1]):
+        n2.step(U[0, t])
+    assert np.allclose(X[0], n2.x[A])
+    n3 = copy.deepcopy(net)                           # the gate types matter
+    n3.gtu[:] = 0
+    assert not np.allclose(n3.frozen_query()[0](U), X)
+
+
+def test_ingate_feature_and_head_cost_counted():
+    cfg, spec, th, net = _ig_net()
+    s0 = G.spec_for(vec_cfg(gate=1, gate_syn=1))
+    assert spec.syn_flops == s0.syn_flops + 2 * cfg.syn_hidden + 1 + 12 + 5
+    A = np.flatnonzero(net.alive)
+    i = int(A[net.inp(A)][0])
+    nc = int((net.wu[i] != 0).sum())
+    net.frozen_flag = False
+    net.observe(np.array([i]))
+    f = net._syn[0][3]
+    sl = net._syn[0][1]
+    assert np.array_equal(f[sl >= cfg.FI, -1], net.gtu[i, net.wu[i] != 0])
+    sfl1 = net._syn[1]
+    c0 = vec_cfg(gate=1, gate_syn=1)
+    n0 = __import__("copy").deepcopy(net)
+    n0.cfg, n0.ig = c0, False
+    n0.observe(np.array([i]))
+    assert sfl1 - n0._syn[1] == nc

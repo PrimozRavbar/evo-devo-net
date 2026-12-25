@@ -79,7 +79,7 @@ def main():
                                          else "G1") + ("+gate" if cfg.gate else "")
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
                                 + ("+birthorder" if cfg.birth_order else "")
-                                + ("+invec" if cfg.in_vec else ""), "es": "elite_ga"}))
+                                + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else ""), "es": "elite_ga"}))
     pool = Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
     if pool is None:
         _init(cfg)
@@ -220,7 +220,8 @@ def main():
             f"{cfg.icl_d} k {cfg.icl_k}, fit/val/test {I.N_FIT}/{I.N_VAL}/{I.N_TEST}): nmse_test "
             f"{r['nmse_test']:.4f} nmse_val {r['nmse_val']:.4f} alpha {r['alpha']:.0e} | step0 (seed "
             f"net, readout only) nmse_test {r['step0_nmse_test']:.4f} N0 {r['step0_N']} | N {r['N']} "
-            f"E {r['E']} " + (f"E_in {r['E_in']} " if cfg.in_vec else "") + f"P {spec.P} N/P "
+            f"E {r['E']} " + (f"E_in {r['E_in']} " if cfg.in_vec else "")
+            + (f"E_in_gate {r['E_in_gate']} in_flips {r['in_flips']} " if cfg.in_gate else "") + f"P {spec.P} N/P "
             f"{r['N'] / spec.P:.2f} | learn/fwd_dev "
             f"{r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
             f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "
@@ -245,7 +246,8 @@ def main():
             f"acc_test {r['acc_test']:.4f} acc_val {r['acc_val']:.4f} majority_test "
             f"{r['majority_test']:.4f} alpha {r['alpha']:.0e} | step0 (seed net, readout only) acc_test "
             f"{r['step0_acc_test']:.4f} N0 {r['step0_N']} | N {r['N']} E {r['E']} "
-            + (f"E_in {r['E_in']} " if cfg.in_vec else "") + f"P {spec.P} N/P "
+            + (f"E_in {r['E_in']} " if cfg.in_vec else "")
+            + (f"E_in_gate {r['E_in_gate']} in_flips {r['in_flips']} " if cfg.in_gate else "") + f"P {spec.P} N/P "
             f"{r['N'] / spec.P:.2f} | learn/fwd_dev "
             f"{r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
             f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "

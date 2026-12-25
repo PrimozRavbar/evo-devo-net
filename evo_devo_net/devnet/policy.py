@@ -37,17 +37,20 @@ GATE_HN_OPS = np.array([NOOP, DIVIDE, WIRE, SET_BIAS, SET_LEAK, DIE, EDIT_SYN])
 GATE_FEAT = 6                         # mean, sd, lag-1, input corr, budget room, age
 GATE_KEY = 1 << 42                    # hash key offset for gate uniforms
 TYPE_KEY = 1 << 44                    # hash key offset for WIRE type-bit uniforms (--gate-syn)
+TYPE_IN_KEY = 1 << 45                 # hash key offset for input-synapse type flips (--in-gate)
 
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
-                 delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False):
+                 delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
         self.gate = bool(gate)
         self.stf = bool(stf)
         self.gsyn = bool(gsyn)                               # + WIRE type logit (drive / gate)
+        self.ingate = bool(ingate)                           # + syn-head type-flip logit (input)
+        assert not ingate or (syn and gsyn and not delay and not stf), "--in-gate: syn, gsyn"
         assert syn or not stf, "--stf needs --syn-head"
         assert not (stf and delay), "--stf and --delay are exclusive"
         assert syn or not gate, "--gate needs --syn-head"
@@ -67,6 +70,7 @@ class Spec:
             sh = syn_hidden              # (dw z, edit logit, cut logit); keep logit fixed at 0
             self.syn_feat = syn_feat
             no = 5 if (self.delay or self.stf) else 3  # + (d-1, d+1 logits) or (U, tau_f logits)
+            no += int(self.ingate)                     # + type-flip logit (input synapses)
             self.shapes += [(hidden, sh), (syn_feat, sh), (sh,), (sh, no), (no,)]
             self.syn_hn_flops = 2 * hidden * sh + sh          # h@Vh + c1, once per calling HN
             # per synapse: feat@Vf, add, tanh, out layer, 4 uniforms, gumbel/logistic, argmax, dw
@@ -75,6 +79,8 @@ class Spec:
                 self.syn_flops += 2 * sh * 2 + 2 + hash_cost(3, self.cheap) + 12 + 4
             if self.stf:                 # 2 more outputs, 2 sigmoids, tau scale
                 self.syn_flops += 2 * sh * 2 + 2 + 8 + 2
+            if self.ingate:              # 1 more output, 1 uniform, sigmoid, compare (all rows)
+                self.syn_flops += 2 * sh + 1 + hash_cost(1, self.cheap) + 4 + 1
         self.gate_flops = 0
         if self.gate:                    # gate: sigmoid(f @ g + g0) vs one CRN uniform
             self.shapes += [(GATE_FEAT,), (1,)]
@@ -158,4 +164,7 @@ class Spec:
             return dz, act, np.argmax(vd, 1) - 1
         if self.stf:                 # facilitation params in (0, 1): U, and tau_f fraction
             return dz, act, 1 / (1 + np.exp(-z[:, 3])), 1 / (1 + np.exp(-z[:, 4]))
+        if self.ingate:              # type flip with prob sigmoid(flip logit), own CRN stream
+            uf = self.hu(ep_seed, t, TYPE_IN_KEY + np.asarray(keys), 1)[:, 0]
+            return dz, act, uf < 1 / (1 + np.exp(-z[:, 3]))
         return dz, act
