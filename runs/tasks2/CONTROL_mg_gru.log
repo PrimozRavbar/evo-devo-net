@@ -1,0 +1,1 @@
+RESULT CONTROL gru H 64 steps 20000 best val vpt_inst 364.1 | test vpt 438.6 vpt_inst 236.1 params 12929 | 1791s
