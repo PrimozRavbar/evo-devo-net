@@ -12,7 +12,16 @@ step0 acc_test, same breakdown.
 streams; fitness = mean normalised s over the members (tasks2/suite_ref.py); it lines log per-task
 val loss and s of the top parent; TEST scores every member on its fixed test seed.
 --task forage (food/poison foraging, tasks2/forage.py): fitness = mean closed-loop val trial score;
-TEST line: score_test, r2_val (fit R^2), teacher/blind references, step0 score_test, same breakdown."""
+TEST line: score_test, r2_val (fit R^2), teacher/blind references, step0 score_test, same breakdown.
+--scale-fit "16,32": every evaluation develops and scores the SAME theta on each listed grid (same
+perturbation, same eval seeds); fitness = mean over sizes of the per-size fitness. Per size s (base
+grid = --H, --W): H = W = s, in_cols = round(in_cols * s / H), T_d = round(T_d * (s / H)**2) (area
+scaling: same development steps per cell, so N can fill the bigger grid; K, WIN unchanged, so calls
+per HN are unchanged). Every it line ends with per-size top-parent val and N; the top_parent/top
+fields before it are the size-mean fitness and the first size's top parent; learn/fwd_dev sums
+learn and dev-forward over all sizes. The final TEST line appends TEST at every size.
+--init-theta PATH: warm start (genome inheritance) from parents[0] of a *_ckpt.npz or a *_theta.npy;
+P must match. rs-init is skipped when given; a resume checkpoint of this log takes precedence."""
 import argparse
 import json
 import os
@@ -27,13 +36,47 @@ from evo_devo_net.genome.es import EliteGA, ep_seed, rs_pick
 _C = {}
 
 
-def _init(cfg):
-    _C["cfg"] = cfg
-    _C["spec"] = G.spec_for(cfg)
+def size_cfgs(cfg, scale_fit):
+    """One Cfg per --scale-fit size (base cfg when empty); see module doc for the scaling."""
+    if not scale_fit:
+        return [cfg]
+    out = []
+    for sz in [int(x) for x in scale_fit.split(",") if x.strip()]:
+        f = sz / cfg.H
+        out.append(G.Cfg(**{**cfg.dict(), "H": sz, "W": sz, "in_cols": max(1, int(round(cfg.in_cols * f))),
+                            "T_d": int(round(cfg.T_d * f * f))}))
+    assert out, scale_fit
+    return out
+
+
+def load_init_theta(path, P):
+    """parents[0] of a *_ckpt.npz, or a *_theta.npy; P must match."""
+    th = np.load(path)["parents"][0] if path.endswith(".npz") else np.load(path)
+    th = np.asarray(th, np.float64).ravel()
+    if th.size != P:
+        raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
+    return th
+
+
+def test_score(cfg, r):
+    """(name, value) of the task's main TEST score."""
+    k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
+         "suite": "s_test", "mg": "vpt_inst_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
+                                                       else "nrmse_test")
+    return k, r[k]
+
+
+def _init(cfgs):
+    if not isinstance(cfgs, (list, tuple)):
+        cfgs = [cfgs]
+    _C["cfgs"] = list(cfgs)
+    _C["specs"] = [G.spec_for(c) for c in cfgs]
 
 
 def _work(job):
-    th, s, test = job
+    th, s, test = job[:3]
+    si = job[3] if len(job) > 3 else 0
+    _C["cfg"], _C["spec"] = _C["cfgs"][si], _C["specs"][si]
     if _C["cfg"].task == "mg":
         return G.episode_mg(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "iclreg":
@@ -71,14 +114,24 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--log", default="")
     p.add_argument("--resume", type=int, default=1)
+    p.add_argument("--scale-fit", dest="scale_fit", default="", help='e.g. "16,32" (see doc)')
+    p.add_argument("--init-theta", dest="init_theta", default="", help="*_ckpt.npz or *_theta.npy")
     a = p.parse_args()
     cfg = G.Cfg(**{k: getattr(a, k) for k in G.Cfg().dict()})
+    cfgs = size_cfgs(cfg, a.scale_fit)
+    cfg = cfgs[0]
     spec = G.spec_for(cfg)
+    assert all(G.spec_for(c).P == spec.P for c in cfgs)
+    S = len(cfgs)
     if a.log:
         os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
     fh = open(a.log, "a") if a.log else None
 
+    stest = []
+
     def log(s):
+        if s.startswith("TEST top parent") and stest:
+            s += " | " + stest[0]
         print(s, flush=True)
         if fh:
             fh.write(s + "\n")
@@ -92,10 +145,27 @@ def main():
                                 + ("+gate" if cfg.gate else "")
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
                                 + ("+birthorder" if cfg.birth_order else "")
-                                + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else ""), "es": "elite_ga"}))
-    pool = Pool(a.workers, _init, (cfg,)) if a.workers > 1 else None
+                                + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else ""), "es": "elite_ga",
+                                "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
+                                if a.scale_fit else None,
+                                "init_theta_src": a.init_theta or None}))
+    pool = Pool(a.workers, _init, (cfgs,)) if a.workers > 1 else None
     if pool is None:
-        _init(cfg)
+        _init(cfgs)
+
+    def evaluate(ths, seeds):
+        """results in (theta, size, seed) order and scores (n_theta, S, n_seeds)."""
+        res = run(pool, [(th, s, False, si) for th in ths for si in range(S) for s in seeds])
+        return res, np.array([r["score"] for r in res]).reshape(len(ths), S, len(seeds))
+
+    def sf_str(res, per):
+        """per-size val score and N of the top parent (candidate 0)."""
+        if S == 1:
+            return ""
+        Kn = per.shape[2]
+        return " | scale-fit top " + " ".join(
+            f"size {c.H} val {per[0, si].mean():+.4f} N {np.mean([r['N'] for r in res[si * Kn:(si + 1) * Kn]]):.0f}"
+            for si, c in enumerate(cfgs))
     cum = dict(fwd=0.0, learn=0.0, readout=0.0, eps=0, fwd_dev=0.0)
 
     def gstr(rs):
@@ -133,11 +203,14 @@ def main():
         cum.update({k: float(z["cum_" + k]) for k in cum})
         cum["eps"] = int(cum["eps"])
         log(f"resume from {ck} at it {start}")
+    elif a.init_theta:
+        theta = load_init_theta(a.init_theta, spec.P)
+        log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped")
     elif a.rs_init:
         ths = [a.init_scale * spec.init(a.seed * 1000 + j) for j in range(a.rs_init)]
         sh = [ep_seed(a.seed, 10 ** 6, 1000 + k) for k in range(2)]
-        res = run(pool, [(th, s, False) for th in ths for s in sh])
-        sc = np.array([r["score"] for r in res]).reshape(a.rs_init, 2)
+        res, per = evaluate(ths, sh)
+        sc = per.mean(1)
         b = rs_pick(sc)
         theta = ths[b]
         account(res, 0)
@@ -157,16 +230,20 @@ def main():
         t1 = time.time()
         sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
         cands = es.ask(it)
-        res = run(pool, [(th, s, False) for th in cands for s in sh])
-        sc = np.array([r["score"] for r in res]).reshape(len(cands), K).mean(1)
-        top = res[:K]                                         # last generation's top parent
+        res, per = evaluate(cands, sh)
+        sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
+        top = res[:K]                                         # last generation's top parent (first size)
+        sfs = sf_str(res, per)
+
+        def logit(line):
+            log(line + sfs)
         es.tell(sc)
         account(res, es.flops())
         fwd_ep = np.mean([r["fwd"] for r in res])
         learn_ep = np.mean([r["learn"] for r in res]) + es.flops() / len(res)
         fdev_ep = np.mean([r["fwd_dev"] for r in res])
         if cfg.task == "mg":
-            log(f"it {it} top_parent vpt_inst_val {sc[0]:.1f} best {sc.max():.1f} median "
+            logit(f"it {it} top_parent vpt_inst_val {sc[0]:.1f} best {sc.max():.1f} median "
                 f"{np.median(sc):.1f} | top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
                 f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
@@ -178,7 +255,7 @@ def main():
                 f"{time.time() - t1:.0f}s")
             continue
         if cfg.task == "iclreg":
-            log(f"it {it} top_parent nmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
+            logit(f"it {it} top_parent nmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
                 f"{-np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
                 f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
@@ -190,7 +267,7 @@ def main():
                 f"{time.time() - t1:.0f}s")
             continue
         if cfg.task == "forage":
-            log(f"it {it} top_parent score_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
+            logit(f"it {it} top_parent score_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
                 f"| top r2_val {np.mean([r['r2_val'] for r in top]):.4f} r2_cl_val "
                 f"{np.mean([r['r2_cl_val'] for r in top]):.4f} teacher_val {np.mean([r['teacher_val'] for r in top]):+.4f} "
                 f"| top N {np.mean([r['N'] for r in top]):.0f} E "
@@ -206,7 +283,7 @@ def main():
         if cfg.task == "suite":
             tp = " ".join(f"{t} L {np.mean([r['per'][t]['L_val'] for r in top]):.4f} s "
                           f"{np.mean([r['per'][t]['s_val'] for r in top]):+.3f}" for t in G.suite_tasks(cfg))
-            log(f"it {it} top_parent s_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
+            logit(f"it {it} top_parent s_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
                 f"| top {tp} | top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
                 f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
@@ -218,7 +295,7 @@ def main():
                 f"{time.time() - t1:.0f}s")
             continue
         if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity"):
-            log(f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median "
+            logit(f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median "
                 f"{np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
                 f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
@@ -229,7 +306,7 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
-        log(f"it {it} top_parent nrmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
+        logit(f"it {it} top_parent nrmse_val {-sc[0]:.4f} best {-sc.max():.4f} median "
             f"{-np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
             f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
             f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
@@ -240,7 +317,13 @@ def main():
             f"syn_ops {top[0]['syn_ops']}{gstr(res)} "
             f"| eps {cum['eps']} | {time.time() - t1:.0f}s")
     th = es.parents[0]
-    r = run(pool, [(th, 0, True)])[0]
+    rts = run(pool, [(th, 0, True, si) for si in range(S)])
+    r = rts[0]
+    if S > 1:
+        stest.append("scale-fit TEST " + " ".join(
+            f"size {c.H}: {test_score(c, x)[0]} {test_score(c, x)[1]:.4f} N {x['N']} E {x['E']} T_d {c.T_d}"
+            for c, x in zip(cfgs, rts)) + f" | learn/fwd_dev summed over sizes "
+            f"{sum(x['learn'] for x in rts) / sum(x['fwd_dev'] for x in rts):.3f}")
     if cfg.task == "mg":
         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
         log(f"TEST top parent (fixed dev segment, 20 test windows, horizon 4000): vpt_inst_test "
