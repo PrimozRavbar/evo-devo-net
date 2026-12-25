@@ -25,6 +25,9 @@ the free-run train/val/test segments (tasks2/freerun.py); then the frozen net ru
 --task iclreg: in-context linear regression (tasks2/icl.py): development on a concatenated stream
 of episodes (own seed, d + 2 input channels, HN channel = row % (d + 2)); then the frozen net runs
 each readout episode from x = 0 (frozen_query) and a ridge readout reads the query-step state.
+--task dyck: bounded Dyck (tasks2/dyck.py), same structure as iclreg: development on concatenated
+episodes (own seed, 2k one-hot channels), frozen net from x = 0 per episode, one-vs-all ridge on
+the final state, score = val accuracy of the top-open-bracket type.
 --obs-ema 1: HN obs from O(1) running stats instead of the WIN window: per HN EMA of x, x^2 and
 x(t)x(t-1) (rate 2/(WIN+1)), for input-wired HNs EMA of x u and x(t) u(t-1); global EMA of u, u^2.
 Updated every ema_stride steps (counted in obs). Per-synapse corr = product of the two HNs'
@@ -81,7 +84,7 @@ class Cfg:
     syn_hidden: int = 4
     w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
     delay: int = 0                    # >0: per-synapse delays in {1..delay}, edited by syn head
-    task: str = "narma"               # narma | mg | popauto | popcount | iclreg
+    task: str = "narma"               # narma | mg | popauto | popcount | iclreg | dyck
     mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
     mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
     obs_ema: int = 0                  # 1: O(1) running-EMA obs instead of the WIN window
@@ -100,6 +103,9 @@ class Cfg:
     icl_d: int = 10                   # iclreg: input dimension d of x (input channels d + 2)
     icl_k: int = 20                   # iclreg: context pairs per episode (episode length k + 1)
     in_vec: int = 0                   # 1: input HNs have one input synapse per channel (vector w_u)
+    dyck_k: int = 4                   # dyck: bracket types (input channels 2k, k classes)
+    dyck_m: int = 8                   # dyck: max nesting depth
+    dyck_T: int = 40                  # dyck: episode length
 
     def dict(self):
         return asdict(self)
@@ -109,6 +115,8 @@ def input_dim_for(cfg):
     """Input channels: 1 (narma, mg), the one-hot obs size of the POPGym task, or d + 2 (iclreg)."""
     if cfg.task == "iclreg":
         return cfg.icl_d + 2
+    if cfg.task == "dyck":
+        return 2 * cfg.dyck_k
     if cfg.task.startswith("pop"):
         from evo_devo_net.tasks2.popgym_tasks import input_dim
         return input_dim(cfg.task)
@@ -1337,4 +1345,53 @@ def episode_icl(theta, spec, cfg, ep_seed, test=False):
     _gate_out(net, out)
     if test:
         out["nmse_test"] = ev["nmse_test"]
+    return out
+
+
+# ---------------------------------------------------------------- task: bounded Dyck
+DYCK_DEV_TEST_SEED = 2027             # fixed development stream for the reported test
+
+
+def episode_dyck(theta, spec, cfg, ep_seed, test=False):
+    """As episode_icl, on bounded Dyck (tasks2/dyck.py): develop on concatenated Dyck episodes
+    (own dev seed, targets unused; stf: u resets at episode starts), freeze, run every readout
+    episode from x = 0, one-vs-all ridge on the final state. Training: score = val accuracy.
+    test=True: fixed dev stream DYCK_DEV_TEST_SEED, fixed episodes D.DYCK_SEED; reports test
+    accuracy and the step-0 (seed net, readout only) test accuracy."""
+    from evo_devo_net.tasks2 import dyck as D
+    dseed, rseed = (DYCK_DEV_TEST_SEED, D.DYCK_SEED) if test else data_seeds(ep_seed)
+    kmT = (cfg.dyck_k, cfg.dyck_m, cfg.dyck_T)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        q0, _ = net.frozen_query()
+        r0 = D.evaluate_dyck(q0, rseed, True, *kmT)
+        out.update(step0_acc_test=r0["acc_test"], step0_acc_val=r0["acc_val"], step0_N=net.N)
+    if cfg.stf:
+        u_dev, st_dev = D.dev_stream(cfg.T_d, dseed, *kmT, with_starts=True)
+        net.develop(theta, spec, u_dev, starts=st_dev)
+    else:
+        net.develop(theta, spec, D.dev_stream(cfg.T_d, dseed, *kmT))
+    net.frozen_flag = True                          # scoring: any write asserts
+    q, fwd_step = net.frozen_query()
+    ev = D.evaluate_dyck(q, rseed, test, *kmT, fit_alpha=0.0 if test else cfg.fit_alpha)
+    fwd = net.cnt["fwd"] + fwd_step * ev["T"]
+    learn = net.cnt["obs"] + net.cnt["pol"]
+    out["depth_strong"] = strong_depth(net)
+    out["lineage_max"] = int(net.depth[net.alive].max())
+    if cfg.gate_syn:
+        Af = net.alive[:, None] & (net.src < net.cap)
+        out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
+    if net.vec:                                     # input synapses (not counted in E)
+        out["E_in"] = int((net.wu[net.alive] != 0).sum())
+    out.update(score=ev["acc_val"], acc_val=ev["acc_val"], alpha=ev["alpha"], N=net.N,
+               E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], fwd_step=fwd_step,
+               obs=net.cnt["obs"], pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],
+               calls=net.cnt["calls"], ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"],
+               obs_syn=net.cnt["obs_syn"], pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
+               syn_ops=net.cnt["syn_ops"].tolist(),
+               leak_mean=float(net.a[net.alive].mean()), n_in=int(net.inp(net.alive).sum()))
+    _gate_out(net, out)
+    if test:
+        out.update(acc_test=ev["acc_test"], majority_test=ev["majority_test"])
     return out

@@ -966,3 +966,88 @@ def test_invec_cut_and_edit_one_input_synapse():
     assert net.wu[i, 0] == w0[0] and net.wu[i, 3] == w0[3]
     net.apply_syn(i, np.array([cfg.FI + 2]), np.array([-1]), np.array([0.5]), np.array([1]))
     assert net.wu[i, 2] == 0.0                         # cut synapse is never re-created
+
+
+# ---- bounded Dyck: --task dyck ----
+def test_dyck_generator_depth_bound_and_target_by_stack():
+    from evo_devo_net.tasks2 import dyck as D
+    for k, m, T in ((4, 8, 40), (2, 4, 30), (3, 2, 7)):
+        U, Y, Dp = D.episodes(300, 11, k, m, T, with_depth=True)
+        assert U.shape == (300, T, 2 * k) and (U.sum(-1) == 1).all()
+        assert Dp.min() >= 0 and Dp.max() <= m and (Dp[:, -1] >= 1).all()
+        for u, y, dp in zip(U, Y, Dp):                     # replay with an explicit stack
+            st = []
+            for t, c in enumerate(u.argmax(-1)):
+                if c < k:
+                    st.append(c)
+                else:
+                    assert st and st.pop() == c - k          # close matches the top
+                assert len(st) == dp[t] <= m
+            assert st and st[-1] == y
+        assert Dp.max() == m                               # bound is reached
+        assert set(np.unique(Y)) == set(range(k))
+    assert np.array_equal(D.episodes(5, 3)[0], D.episodes(5, 3)[0])
+    assert not np.array_equal(D.episodes(5, 3)[0], D.episodes(5, 4)[0])
+    u, st = D.dev_stream(100, 5, 2, 4, 30, with_starts=True)
+    assert u.shape == (100, 4) and st.sum() == 4 and st[0] and st[30]
+    assert G.input_dim_for(G.Cfg(task="dyck", dyck_k=3)) == 6
+
+
+def test_dyck_readout_perfect_feature_and_noise():
+    from evo_devo_net.tasks2 import dyck as D
+    n = D.N_FIT + D.N_VAL + D.N_TEST
+    U, Y = D.episodes(n, 1)
+    r = D.ridge_acc(np.eye(4)[Y], Y, 4)
+    assert r["acc_val"] == 1.0 and r["acc_test"] == 1.0
+    r = D.ridge_acc(np.random.default_rng(0).normal(size=(n, 5)), Y, 4)
+    assert r["acc_test"] < 0.35
+    r = D.evaluate_dyck(lambda u: u[:, -1], seed=2, test=False, fit_alpha=1e-3)
+    assert 0 <= r["acc_val"] <= 1 and r["T"] == (D.N_FIT + D.N_VAL) * 40 and r["readout_flops"] > 0
+
+
+def test_dyck_frozen_query_matches_frozen_stream_and_episode():
+    from evo_devo_net.tasks2 import dyck as D
+    cfg = G.Cfg(H=16, W=16, in_cols=2, T_d=300, K=25, WIN=10, syn_head=1, gate=1, gate_syn=1,
+                in_vec=1, task="dyck", dyck_k=2, dyck_m=4, dyck_T=12, fit_alpha=1e-2)
+    spec = G.spec_for(cfg)
+    net = G.Net(cfg, 3)
+    net.develop(3 * spec.init(1), spec, D.dev_stream(cfg.T_d, 5, 2, 4, 12))
+    assert net.edges() > 0
+    U, _ = D.episodes(5, 9, 2, 4, 12)
+    q, fs = net.frozen_query(chunk=2)
+    f, fs2 = net.frozen()
+    assert fs == fs2 and np.allclose(q(U), np.stack([f(u)[-1] for u in U]))
+    th = 3 * spec.init(1)
+    r = G.episode_dyck(th, spec, cfg, 3)
+    assert r["score"] == r["acc_val"] and r["alpha"] == 1e-2 and r["readout"] > 0
+    assert r["fwd"] > r["fwd_dev"] > 0 and r["learn"] > 0
+    t = G.episode_dyck(th, spec, cfg, 0, test=True)
+    assert 0 <= t["acc_test"] <= 1 and 0 <= t["step0_acc_test"] <= 1 and t["alpha"] in list(D.ALPHAS)
+    assert t == G.episode_dyck(th, spec, cfg, 0, test=True)
+
+
+def test_dyck_train_and_deploy_config_roundtrip(tmp_path):
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log = str(tmp_path / "dyck.log")
+    subprocess.run([sys.executable, os.path.join(root, "train_devnet.py"), "--task", "dyck",
+                    "--dyck-k", "3", "--dyck-m", "5", "--dyck-T", "20",
+                    "--H", "16", "--W", "16", "--in-cols", "2", "--K", "100", "--T-d", "600",
+                    "--WIN", "10", "--hidden", "8", "--syn-head", "1", "--gate", "1",
+                    "--fit-alpha", "1e-2", "--iters", "2", "--rs-init", "2", "--pairs", "2",
+                    "--eval-seeds", "1", "--workers", "1", "--log", log],
+                   check=True, cwd=root, capture_output=True)
+    lines = open(log).read().splitlines()
+    assert '"game": "DYCK-G1syn+gate"' in lines[0]
+    assert sum(s.startswith("it ") for s in lines) == 2
+    test = [s for s in lines if s.startswith("TEST")][0]
+    sys.path.insert(0, os.path.join(root, "scripts"))
+    import deploy_genome as Dp
+    cfg, spec, r, path = Dp.deploy(log)
+    assert cfg.task == "dyck" and (cfg.dyck_k, cfg.dyck_m, cfg.dyck_T) == (3, 5, 20)
+    assert cfg.fit_alpha == 0.0 and G.input_dim_for(cfg) == 6
+    assert f"acc_test {r['acc_test']:.4f} acc_val {r['acc_val']:.4f}" in test
+    assert f"step0 (seed net, readout only) acc_test {r['step0_acc_test']:.4f}" in test
+    assert f"| N {r['N']} E {r['E']} " in test

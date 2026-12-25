@@ -47,6 +47,8 @@ def deploy(log, theta="", **over):
     assert th.shape == (spec.P,), f"theta has {th.shape}, spec P {spec.P}"
     if cfg.task == "iclreg":
         r = G.episode_icl(th, spec, cfg, 0, test=True)
+    elif cfg.task == "dyck":
+        r = G.episode_dyck(th, spec, cfg, 0, test=True)
     elif cfg.task.startswith("pop"):
         r = G.episode_pop(th, spec, cfg, 0, test=True)
     elif cfg.task == "mg":
@@ -73,7 +75,7 @@ def main():
     if cfg.task == "iclreg":
         res = (f"nmse_val {r['nmse_val']:.4f} nmse_test {r['nmse_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 nmse_test {r['step0_nmse_test']:.4f}")
-    elif cfg.task.startswith("pop"):
+    elif cfg.task.startswith("pop") or cfg.task == "dyck":
         res = (f"acc_val {r['acc_val']:.4f} acc_test {r['acc_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 acc_test {r['step0_acc_test']:.4f}")
     elif cfg.task == "mg":

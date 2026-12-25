@@ -4,7 +4,9 @@ parents re-scored each generation on that generation's shared data seeds.
 Example: python train_devnet.py --iters 15 --rs-init 32 --pairs 16 --ga-mu 4 --sigma 0.05 \
   --eval-seeds 2 --seed 0 --log runs/devnet/g1_s0.log
 --task iclreg (in-context regression, tasks2/icl.py): fitness -NMSE val; TEST line: nmse_test,
-nmse_val, step0 nmse_test, N, E, P, N/P, learn/fwd_dev breakdown."""
+nmse_val, step0 nmse_test, N, E, P, N/P, learn/fwd_dev breakdown.
+--task dyck (bounded Dyck, tasks2/dyck.py): fitness val accuracy; TEST line: acc_test, acc_val,
+step0 acc_test, same breakdown."""
 import argparse
 import json
 import os
@@ -30,6 +32,8 @@ def _work(job):
         return G.episode_mg(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "iclreg":
         return G.episode_icl(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task == "dyck":
+        return G.episode_dyck(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task.startswith("pop"):
         return G.episode_pop(th, _C["spec"], _C["cfg"], s, test=test)
     return G.episode(th, _C["spec"], _C["cfg"], s, test=test, mc=test)
@@ -70,7 +74,8 @@ def main():
 
     log("config " + json.dumps({**vars(a), "P": spec.P, "cap": cfg.H * cfg.W, "obs_dim": G.obs_dim_for(cfg),
                                 "game": ("AMG" if cfg.task == "mg" else "ICL-" + ("G1syn" if cfg.syn_head else "G1")
-                                         if cfg.task == "iclreg" else "G1syn" if cfg.syn_head
+                                         if cfg.task == "iclreg" else "DYCK-" + ("G1syn" if cfg.syn_head else "G1")
+                                         if cfg.task == "dyck" else "G1syn" if cfg.syn_head
                                          else "G1") + ("+gate" if cfg.gate else "")
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
                                 + ("+birthorder" if cfg.birth_order else "")
@@ -166,7 +171,7 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
-        if cfg.task.startswith("pop"):
+        if cfg.task.startswith("pop") or cfg.task == "dyck":
             log(f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median "
                 f"{np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
@@ -216,6 +221,31 @@ def main():
             f"{r['nmse_test']:.4f} nmse_val {r['nmse_val']:.4f} alpha {r['alpha']:.0e} | step0 (seed "
             f"net, readout only) nmse_test {r['step0_nmse_test']:.4f} N0 {r['step0_N']} | N {r['N']} "
             f"E {r['E']} " + (f"E_in {r['E_in']} " if cfg.in_vec else "") + f"P {spec.P} N/P "
+            f"{r['N'] / spec.P:.2f} | learn/fwd_dev "
+            f"{r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
+            f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "
+            f"{ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g} calls {r['calls']} n_syn "
+            f"{r['n_syn']} syn_ops {r['syn_ops']}) learn/fwd(dev+readout) {r['learn'] / r['fwd']:.3f} "
+            f"readout_flops {r['readout']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step "
+            f"{r['fwd_step']}{gstr([r])} | depth_strong(|w|>=0.5) {r['depth_strong']} lineage_max "
+            f"{r['lineage_max']} "
+            + (f"| gate-syn: gating synapses {r['n_gate_syn']} of E {r['E']} (wired as gating "
+               f"{r['n_gate_wired']}) " if cfg.gate_syn else "")
+            + f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task == "dyck":
+        from evo_devo_net.tasks2 import dyck as D
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        log(f"TEST top parent (dev seed {G.DYCK_DEV_TEST_SEED}, fixed episodes seed {D.DYCK_SEED}, k "
+            f"{cfg.dyck_k} m {cfg.dyck_m} T {cfg.dyck_T}, fit/val/test {D.N_FIT}/{D.N_VAL}/{D.N_TEST}): "
+            f"acc_test {r['acc_test']:.4f} acc_val {r['acc_val']:.4f} majority_test "
+            f"{r['majority_test']:.4f} alpha {r['alpha']:.0e} | step0 (seed net, readout only) acc_test "
+            f"{r['step0_acc_test']:.4f} N0 {r['step0_N']} | N {r['N']} E {r['E']} "
+            + (f"E_in {r['E_in']} " if cfg.in_vec else "") + f"P {spec.P} N/P "
             f"{r['N'] / spec.P:.2f} | learn/fwd_dev "
             f"{r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
             f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "
