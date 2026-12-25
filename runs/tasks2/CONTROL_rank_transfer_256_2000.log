@@ -1,0 +1,13 @@
+set 0 rho 1.3 in 0.3 leak 0.3 bias 0.1 | N256 val 0.3529 test 0.3615 | N2000 val 0.3904 test 0.3814 | 5s
+set 1 rho 0.8 in 0.03 leak 1.0 bias 0.0 | N256 val 0.3115 test 0.3077 | N2000 val 0.3317 test 0.3378 | 9s
+set 2 rho 0.8 in 1.0 leak 0.3 bias 1.0 | N256 val 0.3298 test 0.3071 | N2000 val 0.3481 test 0.3340 | 12s
+set 3 rho 1.0 in 0.3 leak U bias 0.3 | N256 val 0.3346 test 0.3519 | N2000 val 0.3712 test 0.3776 | 16s
+set 4 rho 1.0 in 0.3 leak 0.3 bias 1.0 | N256 val 0.3452 test 0.3295 | N2000 val 0.3750 test 0.3660 | 21s
+set 5 rho 0.8 in 1.0 leak 0.3 bias 0.0 | N256 val 0.3346 test 0.3058 | N2000 val 0.3625 test 0.3359 | 26s
+set 6 rho 0.9 in 1.0 leak 0.3 bias 0.0 | N256 val 0.3500 test 0.3096 | N2000 val 0.3606 test 0.3532 | 31s
+set 7 rho 1.1 in 0.3 leak U bias 0.0 | N256 val 0.3404 test 0.3506 | N2000 val 0.3856 test 0.3846 | 35s
+set 8 rho 0.7 in 1.0 leak 1.0 bias 0.3 | N256 val 0.3010 test 0.2897 | N2000 val 0.3010 test 0.3013 | 39s
+set 9 rho 0.7 in 0.1 leak 0.5 bias 0.1 | N256 val 0.3183 test 0.3212 | N2000 val 0.3327 test 0.3404 | 43s
+set 10 rho 0.9 in 0.03 leak 1.0 bias 0.0 | N256 val 0.3163 test 0.2897 | N2000 val 0.3471 test 0.3487 | 47s
+set 11 rho 0.7 in 0.3 leak 0.3 bias 0.3 | N256 val 0.3442 test 0.3308 | N2000 val 0.3673 test 0.3564 | 52s
+RESULT spearman(acc_val N256, acc_val N2000) = 0.848 over 12 settings
