@@ -800,3 +800,169 @@ def test_icl_small_grid_train_and_deploy_reproduces_test(tmp_path):
     assert f"nmse_test {r['nmse_test']:.4f} nmse_val {r['nmse_val']:.4f}" in test
     assert f"step0 (seed net, readout only) nmse_test {r['step0_nmse_test']:.4f}" in test
     assert f"| N {r['N']} E {r['E']} " in test
+
+
+# ---- --in-vec: one input synapse per channel ----
+def vec_cfg(**kw):
+    base = dict(H=16, W=16, T_d=300, K=25, WIN=10, syn_head=1, task="iclreg", icl_d=2, icl_k=6,
+                in_cols=2, in_vec=1)
+    base.update(kw)
+    return G.Cfg(**base)
+
+
+def test_invec_default_off_and_init():
+    assert G.Cfg().in_vec == 0 and G.Net(G.Cfg(task="iclreg", icl_d=2, H=16, W=16), 1).wu.ndim == 1
+    cfg = vec_cfg()
+    net = G.Net(cfg, 3)
+    A = np.flatnonzero(net.alive)
+    inr = net.pos[A, 1] < cfg.in_cols
+    assert net.wu.shape == (net.cap, 4)
+    assert (net.wu[A[inr]] != 0).all() and (net.wu[A[~inr]] == 0).all()
+    assert np.abs(net.wu).max() <= cfg.IN0 / 2 + 1e-12                  # IN0 / sqrt(din)
+    nb = G.Net(vec_cfg(w_budget=0.3), 3)
+    assert (np.abs(nb.wu).sum(1) <= 0.3 + 1e-12).all()
+
+
+def test_invec_equals_scalar_when_one_channel():
+    from evo_devo_net.tasks2 import icl as I
+    for kw in ({}, dict(gate_syn=1), dict(stf=1)):
+        c0, c1 = vec_cfg(in_vec=0, **kw), vec_cfg(**kw)
+        s0 = G.spec_for(c0)
+        n0 = G.Net(c0, 4)
+        st = I.dev_stream(300, 5, 2, 6, with_starts=True)
+        n0.develop(3 * s0.init(1), s0, st[0], starts=st[1] if c0.stf else None)
+        n1 = G.Net(c1, 4)
+        for k in STRUCT + ("ch",) + (("gt",) if c0.gate_syn else ()) + (("Uf", "tf") if c0.stf else ()):
+            if k != "wu":
+                setattr(n1, k, getattr(n0, k).copy())
+        n1.wu[:] = 0.0
+        A = np.flatnonzero(n0.alive)
+        n1.wu[A, n0.ch[A]] = n0.wu[A]
+        U, _ = I.episodes(5, 9, 2, 6)
+        assert np.allclose(n0.frozen_query()[0](U), n1.frozen_query()[0](U))
+        assert np.allclose(n0.frozen()[0](U[0]), n1.frozen()[0](U[0]))
+
+
+def test_invec_step_forward_matches_manual_and_counts():
+    cfg = vec_cfg()
+    net = G.Net(cfg, 3)
+    A = np.flatnonzero(net.alive)
+    rng = np.random.default_rng(0)
+    for i in A:                                       # some recurrent synapses
+        net.src[i, :2] = rng.choice(A[A != i], 2, replace=False)
+        net.w[i, :2] = rng.normal(size=2)
+    net.x[A] = rng.normal(size=len(A)) * 0.5
+    u = rng.normal(size=4)
+    x0, f0 = net.x.copy(), net.cnt["fwd"]
+    pre = (net.w[A] * x0[net.src[A]]).sum(1) + net.b[A] + net.wu[A] @ u
+    exp = (1 - net.a[A]) * x0[A] + net.a[A] * np.tanh(pre)
+    net.step(u)
+    assert np.allclose(net.x[A], exp)
+    nin = int((net.wu[A] != 0).sum())
+    assert nin > 0 and net.cnt["fwd"] - f0 == 2 * net.edges() + 8 * len(A) + 2 * nin
+
+
+def test_invec_frozen_query_matches_step_loop_and_flops():
+    import copy
+    from evo_devo_net.tasks2 import icl as I
+    for kw in ({}, dict(gate=1, gate_syn=1), dict(stf=1)):
+        cfg = vec_cfg(**kw)
+        spec = G.spec_for(cfg)
+        net = G.Net(cfg, 3)
+        st = I.dev_stream(cfg.T_d, 5, 2, 6, with_starts=True)
+        net.develop(3 * spec.init(1), spec, st[0], starts=st[1] if cfg.stf else None)
+        net.frozen_flag = True
+        A = np.flatnonzero(net.alive)
+        U, _ = I.episodes(5, 9, 2, 6)
+        q, fs = net.frozen_query(chunk=2)
+        f, fs2 = net.frozen()
+        nin = int((net.wu[A] != 0).sum())
+        exp = 2 * net.edges() + 8 * len(A) + 2 * nin
+        if cfg.gate_syn:
+            exp += 5 * int(((net.gt[A] == 1) & (net.src[A] < net.cap)).sum())
+        if cfg.stf:
+            exp += 10 * net.edges()
+        assert nin > 0 and fs == fs2 == exp
+        X = q(U)
+        assert np.allclose(X, np.stack([f(u)[-1] for u in U]))
+        n2 = copy.deepcopy(net)                       # step loop (dev forward) on episode 0
+        n2.x[:] = 0.0
+        if cfg.stf:
+            n2.uf[:] = n2.Uf
+        for t in range(U.shape[1]):
+            n2.step(U[0, t])
+        assert np.allclose(X[0], n2.x[A])
+
+
+def test_invec_syn_head_per_input_synapse_only_in_policy_calls():
+    from evo_devo_net.tasks2 import icl as I
+    cfg = vec_cfg(w_budget=2.0)
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(2)
+    th[-3:] = [0.0, 2.0, 0.5]                         # edit / cut likely
+    net = G.Net(cfg, 11)
+    prev = [snap(net)]
+    seen = {"n_in_syn": 0}
+    orig = net.apply_syn
+
+    def wrapped(i, slots, *a, **k):
+        seen["n_in_syn"] += int((np.asarray(slots) >= cfg.FI).sum())
+        return orig(i, slots, *a, **k)
+
+    net.apply_syn = wrapped
+
+    def hook(n, t, ncall):
+        cur = snap(n)
+        if ncall == 0:
+            assert same(prev[0], cur), f"changed without a policy call at t={t}"
+        A = np.flatnonzero(n.alive)
+        assert (np.abs(n.w[A]).sum(1) + np.abs(n.wu[A]).sum(1) <= cfg.w_budget + 1e-9).all()
+        assert (np.abs(n.wu) <= cfg.WMAX).all()
+        prev[0] = cur
+
+    w0 = net.wu.copy()
+    net.develop(th, spec, I.dev_stream(cfg.T_d, 5, 2, 6), hook=hook)
+    assert seen["n_in_syn"] > 0
+    A = np.flatnonzero(net.alive)
+    assert (net.wu[A] != w0[A]).any()
+    assert net.cnt["syn_ops"][1:].sum() > 0
+    # cost: syn feature flops for one input HN = per own nonzero channel (fresh net)
+    net = G.Net(cfg, 11)
+    u = I.dev_stream(40, 5, 2, 6)
+    for t in range(40):
+        net.step(u[t])
+    A = np.flatnonzero(net.alive)
+    i = int(A[net.inp(A)][0])
+    nc = int((net.wu[i] != 0).sum())
+    net.frozen_flag = False
+    _, fl1 = net.observe(np.array([i]))
+    sfl1 = net._syn[1]
+    saved = net.wu[i].copy()
+    net.wu[i] = 0.0
+    _, fl0 = net.observe(np.array([i]))
+    sfl0 = net._syn[1]
+    net.wu[i] = saved
+    W = cfg.WIN
+    assert fl1 - fl0 == nc * (8 * W + 2) + 4 * nc + 1
+    assert sfl1 - sfl0 == nc * (2 * (W - 1) + 1 + 1)
+    # n_syn counts input synapses: one non-gated call on HN i
+    n_syn0 = net.cnt["n_syn"]
+    nf = int((net.src[i] < net.cap).sum())
+    m = np.zeros(N_OPS, bool)
+    m[NOOP] = True
+    net.policy_call(np.array([i]), th, spec, net.t, op_mask=m)
+    assert net.cnt["n_syn"] - n_syn0 == nf + nc
+
+
+def test_invec_cut_and_edit_one_input_synapse():
+    cfg = vec_cfg()
+    net = G.Net(cfg, 3)
+    A = np.flatnonzero(net.alive)
+    i = int(A[net.inp(A)][0])
+    w0 = net.wu[i].copy()
+    net.apply_syn(i, np.array([cfg.FI + 1, cfg.FI + 2]), np.array([-1, -1]), np.array([0.5, 0.0]),
+                  np.array([1, 2]))
+    assert np.isclose(net.wu[i, 1], w0[1] + cfg.DW * 0.5) and net.wu[i, 2] == 0.0
+    assert net.wu[i, 0] == w0[0] and net.wu[i, 3] == w0[3]
+    net.apply_syn(i, np.array([cfg.FI + 2]), np.array([-1]), np.array([0.5]), np.array([1]))
+    assert net.wu[i, 2] == 0.0                         # cut synapse is never re-created
