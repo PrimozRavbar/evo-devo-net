@@ -5,3 +5,6 @@ DEPLOY task mg (transfer, genome unchanged) G1synGgsIGall s0: N 681 vpt_inst_val
 # 64x64 deploys, IGall s0 ckpt at it 15, genome unchanged
 DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IGall_s0_it15.npz | H 64 W 64 in_cols 16 T_d 2000 K 100 task iclreg | N 740 E 1772 P 321 N/P 2.31 | nmse_val 0.3444 nmse_test 0.4121 alpha 1e-07 step0 nmse_test 1.0152 | learn/fwd_dev 0.454 readout/fwd 15.37 | 16s
 DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IGall_s0_it15.npz | H 64 W 64 in_cols 16 T_d 8000 K 100 task iclreg | N 3590 E 19522 P 321 N/P 11.18 | nmse_val 0.3500 nmse_test 0.3451 alpha 1e-04 step0 nmse_test 1.0152 | learn/fwd_dev 0.314 readout/fwd 141.01 | 189s
+# 64x64 in_cols 64 (input on every column), IGall s0 it 15, genome unchanged
+DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IGall_s0_it15.npz | H 64 W 64 in_cols 64 T_d 2000 K 100 task iclreg | N 1165 E 2472 P 321 N/P 3.63 | nmse_val 0.3725 nmse_test 0.3590 alpha 1e-05 step0 nmse_test 1.0163 | learn/fwd_dev 0.459 readout/fwd 29.46 | 37s
+DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IGall_s0_it15.npz | H 64 W 64 in_cols 64 T_d 8000 K 100 task iclreg | N 4095 E 37653 P 321 N/P 12.76 | nmse_val 0.3635 nmse_test 0.3566 alpha 1e-03 step0 nmse_test 1.0163 | learn/fwd_dev 0.305 readout/fwd 77.03 | 257s
