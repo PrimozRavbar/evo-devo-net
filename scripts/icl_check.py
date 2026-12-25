@@ -20,6 +20,7 @@ p.add_argument("--ntrain", type=int, default=50000)
 p.add_argument("--ntest", type=int, default=5000)
 p.add_argument("--steps", type=int, default=10000)
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--one-ch", type=float, default=0.0, help="CONTROL layout: if >0, only this fraction of neurons get input, each from ONE channel (as in the devnet game)")
 a = p.parse_args()
 torch.set_num_threads(1)
 
@@ -48,6 +49,11 @@ if a.model == "esn":
         W = sp.csr_matrix(((rng.standard_normal(N * kk) / np.sqrt(kk) * rho).astype(np.float32),
                            (rows, rng.integers(0, N, N * kk))), (N, N))
         Win = rng.uniform(-ins, ins, (N, D)).astype(np.float32)
+        if a.one_ch > 0:
+            keep = np.zeros((N, D), np.float32)
+            hit = rng.random(N) < a.one_ch
+            keep[np.flatnonzero(hit), rng.integers(0, D, hit.sum())] = 1
+            Win *= keep * np.sqrt(D)
         b = rng.uniform(-0.2, 0.2, (N, 1)).astype(np.float32)
 
         def final(U):

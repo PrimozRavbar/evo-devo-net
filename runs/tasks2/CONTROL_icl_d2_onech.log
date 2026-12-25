@@ -1,0 +1,15 @@
+  esn N 200 d 2 k 10 rho 0.9 in 0.5 leak 0.5 nmse_test 1.0205 alpha 1 | 0s
+  esn N 200 d 2 k 10 rho 0.95 in 0.2 leak 0.3 nmse_test 1.0157 alpha 1 | 0s
+  esn N 200 d 2 k 10 rho 0.8 in 1.0 leak 1.0 nmse_test 1.0468 alpha 1 | 0s
+  esn N 200 d 2 k 10 rho 1.0 in 0.3 leak 0.2 nmse_test 1.0158 alpha 1 | 1s
+RESULT esn N 200 d 2 k 10 best nmse_test 1.0157 (rho 0.95 in 0.2 leak 0.3) | 1s
+  esn N 200 d 2 k 10 rho 0.9 in 0.5 leak 0.5 nmse_test 0.9172 alpha 0.01 | 0s
+  esn N 200 d 2 k 10 rho 0.95 in 0.2 leak 0.3 nmse_test 1.0094 alpha 0.01 | 0s
+  esn N 200 d 2 k 10 rho 0.8 in 1.0 leak 1.0 nmse_test 0.8592 alpha 0.01 | 0s
+  esn N 200 d 2 k 10 rho 1.0 in 0.3 leak 0.2 nmse_test 0.9685 alpha 0.0001 | 0s
+RESULT esn N 200 d 2 k 10 best nmse_test 0.8592 (rho 0.8 in 1.0 leak 1.0) | 0s
+  esn N 200 d 2 k 10 rho 0.9 in 0.5 leak 0.5 nmse_test 0.7942 alpha 0.01 | 0s
+  esn N 200 d 2 k 10 rho 0.95 in 0.2 leak 0.3 nmse_test 0.8873 alpha 0.0001 | 0s
+  esn N 200 d 2 k 10 rho 0.8 in 1.0 leak 1.0 nmse_test 0.8798 alpha 1 | 0s
+  esn N 200 d 2 k 10 rho 1.0 in 0.3 leak 0.2 nmse_test 0.8800 alpha 0.0001 | 0s
+RESULT esn N 200 d 2 k 10 best nmse_test 0.7942 (rho 0.9 in 0.5 leak 0.5) | 0s
