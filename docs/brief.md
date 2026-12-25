@@ -196,3 +196,7 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-25 ICL d2 (cap 256) best val so far: IVall 0.510/0.421, IGall 0.514/0.518, SSIGall 0.562/0.597 (random N256 ref 0.760, N512 0.593, N2000 0.285; GRU 0.018). Top parents 0.53-0.85 (noisy).
 - 2026-12-25 CONTROL MG17 free-run GRU-64 BPTT (20k steps, 12.9k params): test vpt_inst 236.1 (vpt 438.6). Grown AMGG smoke15 (full 15 it) test vpt_inst 1007.5 at N 713 (learn/fwd_dev 0.56) > GRU-64; random ESN N300 1110, N1000 1563 still above grown. GRU-256 running.
 - 2026-12-25 Forage sanity check (eeec323, CONTROL): multi world unsolved by all (teacher +0.54, ESN/GRU/genomes ~0). Poison mode: teacher +0.452, GRU-32 +0.494, ESN N256 +0.431, ICL genomes replayed unchanged IVall_s1 +0.451 (N254), IGall_s0 +0.438 -> transfer works at random-net level, not better (SE ~0.024).
+- 2026-12-25 16:15 MG GRU-256 CONTROL (8000 steps): test vpt_inst 146.9 (GRU-64 236.1). Grown AMGG 1007.5.
+- Cheetah-cmd b5i1rs screen, 200 it, held-out 16 eps: s0 312.4 (N35, axons 19), s1 312.3 (N40, axons 0, all QUIESCE). FAILED: degenerate (s1 has no connections, same score), below blind ceiling ~375 and PPO h8 +384.8.
+- SUITE_IGall screen cut: ~4000 s/it, too slow.
+- ICL d2 screens at it 12-19, best val at N256: IVall 0.43/0.39, IGall 0.39/0.41, SSIGall 0.50/0.40. Random ESN N256 0.760, N512 0.593, GRU-32 0.018.
