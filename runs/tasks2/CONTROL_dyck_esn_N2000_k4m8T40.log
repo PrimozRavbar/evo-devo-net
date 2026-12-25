@@ -1,0 +1,9 @@
+  esn N 2000 k 4 m 8 T 40 rho 0.9 in 0.5 leak 0.3 acc_val 0.8920 acc_test 0.9010 alpha 1e-04 | 18s
+  esn N 2000 k 4 m 8 T 40 rho 0.9 in 0.5 leak 1.0 acc_val 0.8720 acc_test 0.8780 alpha 1e-01 | 33s
+  esn N 2000 k 4 m 8 T 40 rho 0.9 in 1.5 leak 0.3 acc_val 0.8980 acc_test 0.8980 alpha 1e-02 | 49s
+  esn N 2000 k 4 m 8 T 40 rho 0.9 in 1.5 leak 1.0 acc_val 0.8400 acc_test 0.8530 alpha 1e-03 | 63s
+  esn N 2000 k 4 m 8 T 40 rho 1.1 in 0.5 leak 0.3 acc_val 0.8840 acc_test 0.8920 alpha 1e-03 | 81s
+  esn N 2000 k 4 m 8 T 40 rho 1.1 in 0.5 leak 1.0 acc_val 0.8680 acc_test 0.8850 alpha 1e-01 | 98s
+  esn N 2000 k 4 m 8 T 40 rho 1.1 in 1.5 leak 0.3 acc_val 0.8920 acc_test 0.9100 alpha 1e-03 | 116s
+  esn N 2000 k 4 m 8 T 40 rho 1.1 in 1.5 leak 1.0 acc_val 0.8500 acc_test 0.8630 alpha 1e-01 | 131s
+RESULT CONTROL esn N 2000 k 4 m 8 T 40 (dense input) best-by-val acc_val 0.8980 acc_test 0.8980 majority_test 0.2550 (rho 0.9 in 1.5 leak 0.3) | 131s
