@@ -204,3 +204,5 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - ICL genomes deployed unchanged on 32x32 (random ESN at matched N, CONTROL_icl_d2_matchedN.log): IGall s0 N677 test 0.344 vs random 0.598 (beats); IVall s1 N952 test 0.604 vs random 0.435 (loses, val 0.366: unstable).
 - Transfer: IGall s0 genome unchanged on MG free-run, N681 vpt_inst test 723.9. GRU-64 236.1, GRU-256 146.9, random ESN ~1100-1500 at this N. Beats backprop 3x, below random.
 - game.py: frozen_stepper routes --in-vec nets to frozen_batch (eval path only).
+- 19:03 second container restart (reclaimed when idle); screens resumed again; a background watcher now keeps the session alive.
+- IGall s0 genome (it 15) unchanged on 64x64: T_d 2000 -> N 740 test 0.412 (random 0.526); T_d 8000 -> N 3590, N/P 11, test 0.345 (random 0.403). Beats random at matched N at every size, but its own score plateaus at ~0.34 from N 677 up.
