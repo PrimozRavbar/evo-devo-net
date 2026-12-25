@@ -1,0 +1,5 @@
+  esn N 2000 d 10 k 20 rho 0.9 in 0.5 leak 0.5 nmse_test 1.0225 alpha 1 | 130s
+  esn N 2000 d 10 k 20 rho 0.95 in 0.2 leak 0.3 nmse_test 1.0224 alpha 1 | 217s
+  esn N 2000 d 10 k 20 rho 0.8 in 1.0 leak 1.0 nmse_test 1.0219 alpha 1 | 266s
+  esn N 2000 d 10 k 20 rho 1.0 in 0.3 leak 0.2 nmse_test 1.0251 alpha 1 | 319s
+RESULT esn N 2000 d 10 k 20 best nmse_test 1.0219 (rho 0.8 in 1.0 leak 1.0) | 319s

@@ -1,0 +1,7 @@
+  gru H 32 d 10 k 20 step 0 loss 10.303 nmse_test 1.0031 | 4s
+  gru H 32 d 10 k 20 step 2000 loss 8.472 nmse_test 0.8798 | 62s
+  gru H 32 d 10 k 20 step 4000 loss 6.991 nmse_test 0.7447 | 94s
+  gru H 32 d 10 k 20 step 6000 loss 7.986 nmse_test 0.6764 | 127s
+  gru H 32 d 10 k 20 step 8000 loss 5.731 nmse_test 0.6150 | 178s
+  gru H 32 d 10 k 20 step 9999 loss 4.985 nmse_test 0.5676 | 217s
+RESULT gru H 32 d 10 k 20 steps 10000 nmse_test 0.5676 params 4449 | 217s
