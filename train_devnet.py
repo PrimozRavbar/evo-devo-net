@@ -50,6 +50,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--log", default="")
+    p.add_argument("--resume", type=int, default=1)
     a = p.parse_args()
     cfg = G.Cfg(**{k: getattr(a, k) for k in G.Cfg().dict()})
     spec = G.spec_for(cfg)
@@ -93,7 +94,17 @@ def main():
         cum["eps"] += len(res)
 
     t0 = time.time()
-    if a.rs_init:
+    ck = a.log.replace(".log", "_ckpt.npz") if a.log else ""
+    start = 0
+    if a.resume and ck and os.path.exists(ck):
+        z = np.load(ck)
+        es = EliteGA(z["parents"][0], a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
+        es.parents = [x.copy() for x in z["parents"]]
+        start = int(z["it"]) + 1
+        cum.update({k: float(z["cum_" + k]) for k in cum})
+        cum["eps"] = int(cum["eps"])
+        log(f"resume from {ck} at it {start}")
+    elif a.rs_init:
         ths = [a.init_scale * spec.init(a.seed * 1000 + j) for j in range(a.rs_init)]
         sh = [ep_seed(a.seed, 10 ** 6, 1000 + k) for k in range(2)]
         res = run(pool, [(th, s, False) for th in ths for s in sh])
@@ -106,9 +117,14 @@ def main():
             f"| {time.time() - t0:.0f}s")
     else:
         theta = a.init_scale * spec.init(a.seed * 1000)
-    es = EliteGA(theta, a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
+    if not start:
+        es = EliteGA(theta, a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
     K = a.eval_seeds
-    for it in range(a.iters):
+    for it in range(start, a.iters):
+        if ck and it > start:
+            np.savez(ck + ".tmp.npz", parents=np.array(es.parents), it=it - 1,
+                     **{"cum_" + k: v for k, v in cum.items()})
+            os.replace(ck + ".tmp.npz", ck)
         t1 = time.time()
         sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
         cands = es.ask(it)
