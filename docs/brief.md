@@ -210,3 +210,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - Cut IVall and SSIGall ICL screens (CPU to scale-fit). IGall screen continues.
 - 20:28 SFIG screen (scale-fit 16,32; 2 ES continuations of parent IGall s0 at it 33, frozen ckpt) launched, 60 it. Audit PASS (conditions: report as continuations; include parent's ES cost; compare vs parent's own continued run).
 - 21:00 IGall screen improving: best val s0 0.261 (it 38), s1 0.246 (it 41) at N256. Deployed unchanged (test): s1 N256 0.256, N1023 0.279, N4091 0.281; s0 0.321 / 0.306 / 0.378. Random at matched N: N256 0.760, N~1000 ~0.44-0.53, N3590 0.403. Grown N256 beats random N3590 by ~1.5x, but grown score still flat in N.
+- 22:45 SFIG cut (1 h/it). SFIG2 launched: scale-fit 16,32, pairs 8, eval-seeds 1, 40 it, 2 ES continuations of IGall s0 at it 58 (frozen). IGall s0 best val 0.175 at it 58.
