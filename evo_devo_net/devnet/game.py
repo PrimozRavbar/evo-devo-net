@@ -60,6 +60,19 @@ flip with prob sigmoid(logit) (own CRN stream) when the synapse is kept or edite
 its last feature (as for recurrent gate-syn synapses). Forward: pre = (sum_drive w x + sum_drive_in
 w_c u_c) * prod_gate sigmoid(w x) * prod_gate_in sigmoid(w_c u_c) + b; 5 flops per gate input
 synapse per step (sigmoid 4 + product 1) on top of the 2 per input synapse.
+--sel-stab 1 (game D1 SEL-STAB, docs/dev_genome_study_2026-12-25.md): WIRE (policy op) still takes its
+count n from the count output (1 + (cnt+1)/2*7.999, <= free slots) and its scale from the amount
+output, g = 1 + amt in (0, 2). Each of the n new synapses gets a source drawn over the WHOLE grid
+with P(source = j) ~ exp(-d(i, j) / wire_lam), d = Chebyshev distance (fixed game rule), over alive
+HNs j != i that are not already sources of i: rejection sampling of grid cells (distance d >= 1
+with P(d) ~ 8d exp(-d/lam), d <= max(H, W) - 1, then a uniform cell of the 8d-cell ring; reject if
+off-grid / empty / self / duplicate), at most wire_tries attempts per requested synapse (fewer
+synapses if they run out; each accepted source is exactly ~ exp(-d/lam) over the valid HNs). Each
+new synapse gets an independent weight w = g * N(0,1) / sqrt(FI) (Box-Muller), clipped to +-WMAX
+(and budget-clipped in slot order if --w-budget). Uniforms come from the game's per-(seed, t, id)
+hash stream. Then the synapse head keeps / edits / cuts (/ flips) each synapse as without the flag.
+Cost (in pol, also cnt wire_fl): per attempt hash 12 + ceil(log2 dmax) + 12 + FI flops, per created
+synapse hash 2*12 + 30 flops (Box-Muller, scale, clip).
 Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
@@ -125,6 +138,9 @@ class Cfg:
     par_tau: int = 10                 # parity: the n bits end tau steps before the episode end
     par_T: int = 30                   # parity: episode length
     suite: str = "iclreg,dyck,parity"  # suite: member tasks (union of input channels)
+    sel_stab: int = 0                 # 1: WIRE draws sources ~exp(-d/wire_lam) over the grid, random w
+    wire_lam: float = 4.0             # sel_stab: length constant (Chebyshev cells) of the source draw
+    wire_tries: int = 16              # sel_stab: max rejection-sampling attempts per requested synapse
 
     def dict(self):
         return asdict(self)
@@ -244,6 +260,13 @@ class Net:
             self.exu = np.zeros(n)                          # EMA x(t) u(t)    (input-wired)
             self.exu1 = np.zeros(n)                         # EMA x(t) u(t-1)  (input-wired)
             self.emu = self.equ = self.u_prev = 0.0
+        if c.sel_stab:
+            dmax = max(c.H, c.W) - 1
+            dd = np.arange(1, dmax + 1)
+            pd = 8 * dd * np.exp(-dd / c.wire_lam)
+            self.wcdf = np.cumsum(pd) / pd.sum()            # game constant: P(d) of the source draw
+            self.wlog = int(np.ceil(np.log2(max(dmax, 2))))
+            self.cnt.update(wire_fl=0.0, wire_try=0, wire_made=0, wire_far=0)
         self.t = 0
         self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
@@ -731,6 +754,8 @@ class Net:
                 k = self._new(y0 + fy[j], x0 + fx[j], t)
                 self.depth[k] = self.depth[i] + 1           # lineage counter (obs only)
                 self.parent[k] = i
+        elif op == WIRE and c.sel_stab:
+            ok = self._wire_sel(i, amt, cnt, t, typ)
         elif op == WIRE:
             free = np.flatnonzero(self.src[i] == self.cap)
             box = self._box(i)[0]
@@ -813,6 +838,71 @@ class Net:
         self.cnt["ops"][op] += 1
         self.cnt["fail"] += int(not ok)
         return ok
+
+    def _wire_sel(self, i, amt, cnt, t, typ):
+        """--sel-stab WIRE of HN i (only from apply_op): sources ~ exp(-d/lam) over the grid by
+        rejection sampling, weights g N(0,1)/sqrt(FI), g = 1 + amt. Cost counted in pol."""
+        c = self.cfg
+        free = np.flatnonzero(self.src[i] == self.cap)
+        n = min(1 + int((cnt + 1) / 2 * 7.999), len(free))
+        if n <= 0:
+            return False
+        g = 1.0 + amt
+        M = n * c.wire_tries
+        u = self._u(t, 30_000_000 + i, 2 * M).reshape(M, 2)
+        y, xx = self.pos[i]
+        have = set(self.src[i][self.src[i] < self.cap].tolist())
+        pick, far, tries = [], 0, 0
+        for a in range(M):
+            if len(pick) >= n:
+                break
+            tries += 1
+            d = int(np.searchsorted(self.wcdf, u[a, 0], side="right")) + 1
+            d = min(d, len(self.wcdf))
+            k = min(int(u[a, 1] * 8 * d), 8 * d - 1)
+            side, off = divmod(k, 2 * d)
+            if side == 0:
+                yy, xc = y - d, xx - d + off
+            elif side == 1:
+                yy, xc = y - d + off, xx + d
+            elif side == 2:
+                yy, xc = y + d, xx + d - off
+            else:
+                yy, xc = y + d - off, xx - d
+            if not (0 <= yy < c.H and 0 <= xc < c.W):
+                continue
+            j = int(self.occ[yy, xc])
+            if j < 0 or j == i or j in have:
+                continue
+            have.add(j)
+            pick.append(j)
+            far += int(d > c.R)
+        m = len(pick)
+        fl = tries * (12 + self.wlog + 12 + c.FI) + m * (24 + 30)
+        self.cnt["wire_fl"] += fl
+        self.cnt["pol"] += fl
+        self.cnt["wire_try"] += tries
+        self.cnt["wire_made"] += m
+        self.cnt["wire_far"] += far
+        if m == 0:
+            return False
+        sl = free[:m]
+        pick = np.array(pick, np.int64)
+        uw = self._u(t, 40_000_000 + i, 2 * m).reshape(m, 2)
+        z = np.sqrt(-2 * np.log(uw[:, 0])) * np.cos(2 * np.pi * uw[:, 1])
+        wv = np.clip(g * z / np.sqrt(c.FI), -c.WMAX, c.WMAX)
+        self.src[i, sl] = pick
+        if c.delay > 0:
+            self.d[i, sl] = 1
+        if c.stf:
+            self.Uf[i, sl] = self.tf[i, sl] = self.uf[i, sl] = 1.0
+        if c.gate_syn:
+            self.gt[i, sl] = typ
+            self.cnt["n_gate_syn_wired"] += m * typ
+        for f, v in zip(sl, wv):                            # budget clip in slot order
+            self.w[i, f] = self._budget(i, 0.0, v)[0] if c.w_budget > 0 else v
+        np.add.at(self.fo, pick, 1)
+        return True
 
     def apply_syn(self, i, slots, srcs, dz, act, dd=None, stf=None, flip=None):
         """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
@@ -1238,6 +1328,9 @@ def _gate_out(net, out):
     if net.cfg.gate:
         out.update(gate_evals=net.cnt["gate_evals"], gate_fires=net.cnt["gate_fires"],
                    gate_fl=net.cnt["gate_fl"], hn_steps=net.cnt["hn_steps"])
+    if net.cfg.sel_stab:
+        out.update(wire_fl=net.cnt["wire_fl"], wire_try=net.cnt["wire_try"],
+                   wire_made=net.cnt["wire_made"], wire_far=net.cnt["wire_far"])
 
 
 def data_seeds(ep_seed):

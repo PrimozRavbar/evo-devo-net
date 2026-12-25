@@ -1309,3 +1309,105 @@ def test_suite_train_logs_per_task_and_test(tmp_path):
     assert "iclreg L " in it and "parity L " in it and "s_val" in it
     test = [s for s in lines if s.startswith("TEST")][0]
     assert "iclreg L_test" in test and "parity L_test" in test and "step0 s_test" in test
+
+
+# ---------------------------------------------------------------- --sel-stab (game D1 SEL-STAB)
+def ss_cfg(**kw):
+    return vec_cfg(gate=1, gate_syn=1, in_gate=1, sel_stab=1, **kw)
+
+
+def test_selstab_default_off_identical():
+    from evo_devo_net.tasks2 import icl as I
+    assert G.Cfg().sel_stab == 0
+    c0, c1 = ig_cfg(), ig_cfg(wire_lam=9.0, wire_tries=3)   # lam/tries unused without sel_stab
+    spec = G.spec_for(c0)
+    assert G.spec_for(c1).P == spec.P == G.spec_for(ss_cfg()).P
+    th = 3 * spec.init(1)
+    nets = [G.Net(c, 3) for c in (c0, c1)]
+    for n in nets:
+        n.develop(th, spec, I.dev_stream(300, 5, 2, 6))
+    assert same(snap(nets[0]), snap(nets[1])) and "wire_fl" not in nets[0].cnt
+
+
+def _wire_net(H=16, W=16, lam=4.0, seed=1):
+    cfg = G.Cfg(H=H, W=W, task="iclreg", icl_d=2, icl_k=6, in_cols=2, sel_stab=1, wire_lam=lam,
+                FI=16, R=2)
+    net = G.Net(cfg, seed)
+    for y in range(H):                                       # fill the grid (DIVIDE path)
+        for x in range(W):
+            if net.occ[y, x] < 0:
+                net._new(y, x, 0)
+    return cfg, net
+
+
+def test_selstab_weights_random_signmixed_and_far_sources():
+    cfg, net = _wire_net()
+    i = int(net.occ[8, 8])
+    ws, far = [], 0
+    for t in range(1, 40):
+        net.src[i] = net.cap
+        net.w[i] = 0.0
+        ok = net.apply_op(i, WIRE, 0, 0.0, 1.0, t)          # g = 1, n = 8
+        assert ok
+        f = net.src[i] < net.cap
+        assert f.sum() == 8 and len(set(net.src[i, f])) == 8 and i not in net.src[i, f]
+        d = np.abs(net.pos[net.src[i, f]] - net.pos[i]).max(1)
+        far += int((d > cfg.R).sum())
+        ws += net.w[i, f].tolist()
+    ws = np.array(ws)
+    assert (ws > 0).mean() > 0.3 and (ws < 0).mean() > 0.3
+    assert len(np.unique(np.round(ws, 9))) == len(ws)
+    assert abs(ws.std() * np.sqrt(cfg.FI) - 1.0) < 0.2       # w = g N(0,1)/sqrt(FI), g = 1
+    assert far > 0
+    # scale g = 1 + amt
+    net.src[i] = net.cap
+    net.w[i] = 0.0
+    net.apply_op(i, WIRE, 0, -0.5, 1.0, 5)
+    w05 = net.w[i, net.src[i] < net.cap].copy()
+    net.src[i] = net.cap
+    net.w[i] = 0.0
+    net.apply_op(i, WIRE, 0, 0.0, 1.0, 5)
+    assert np.allclose(w05, 0.5 * net.w[i, net.src[i] < net.cap])
+
+
+def test_selstab_distance_law():
+    cfg, net = _wire_net(H=32, W=32, lam=3.0)
+    i = int(net.occ[16, 16])
+    ds = []
+    for t in range(1, 300):
+        net.src[i] = net.cap
+        net.apply_op(i, WIRE, 0, 0.0, -1.0, t)               # n = 1
+        ds.append(np.abs(net.pos[net.src[i, 0]] - net.pos[i]).max())
+    ds = np.array(ds)
+    # full grid: P(d) ~ 8d exp(-d/3), mean ~ 5.5 for d <= 15
+    dd = np.arange(1, 16)
+    p = 8 * dd * np.exp(-dd / 3.0)
+    assert abs(ds.mean() - (dd * p).sum() / p.sum()) < 0.6
+
+
+def test_selstab_cost_counted_and_only_in_policy_calls():
+    from evo_devo_net.tasks2 import icl as I
+    cfg = ss_cfg()
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    net = G.Net(cfg, 3)
+    keys = STRUCT + ("gt",)
+    prev = [{k: getattr(net, k).copy() for k in keys}]
+
+    def hook(n, t, ncall):
+        cur = {k: getattr(n, k).copy() for k in keys}
+        if ncall == 0:
+            assert all(np.array_equal(prev[0][k], cur[k]) for k in keys)
+        prev[0] = cur
+
+    net.develop(th, spec, I.dev_stream(cfg.T_d, 5, 2, 6), hook=hook)
+    assert net.cnt["ops"][WIRE] > 0 and net.cnt["wire_made"] > 0
+    assert net.cnt["wire_fl"] >= net.cnt["wire_try"] * (24 + cfg.FI)
+    # wire_fl is part of pol (learn): pol - wire_fl == policy flops counted per call
+    assert net.cnt["pol"] > net.cnt["wire_fl"] > 0
+    # no WIRE allowed -> no recurrent synapse ever created
+    m = np.ones(N_OPS, bool)
+    m[WIRE] = False
+    n2 = G.Net(cfg, 3)
+    n2.develop(th, spec, I.dev_stream(cfg.T_d, 5, 2, 6), op_mask=m)
+    assert (n2.src[n2.alive] == n2.cap).all() and n2.cnt["wire_fl"] == 0

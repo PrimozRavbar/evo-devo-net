@@ -96,10 +96,15 @@ def main():
 
     def gstr(rs):
         """gate stats (pop): full calls/HN/step, fire rate, gate share of learn."""
+        ss = ""
+        if cfg.sel_stab:
+            ss = (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
+                  f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
+                  f"wire_fl/fwd_dev {sum(r.get('wire_fl', 0) for r in rs) / sum(r['fwd_dev'] for r in rs):.4f}")
         if not cfg.gate:
-            return ""
+            return ss
         ev = sum(r["gate_evals"] for r in rs)
-        return (f" | gate calls/HN/step {sum(r['calls'] for r in rs) / sum(r['hn_steps'] for r in rs):.5f}"
+        return ss + (f" | gate calls/HN/step {sum(r['calls'] for r in rs) / sum(r['hn_steps'] for r in rs):.5f}"
                 f" fire {sum(r['gate_fires'] for r in rs) / max(ev, 1):.3f} evals/HN/step "
                 f"{ev / sum(r['hn_steps'] for r in rs):.5f} gate_fl/fwd_dev "
                 f"{sum(r['gate_fl'] for r in rs) / sum(r['fwd_dev'] for r in rs):.3f}")

@@ -1,0 +1,6 @@
+seed 0 rho 0.9 in 0.5 leak 0.5 | full val 0.5406 test 0.6003 | small|w| val 0.5430 test 0.5933 | low|corr| val 0.6306 test 0.6835 | high|corr| val 0.5364 test 0.6458 | random(3) val 0.5636 test 0.6402 | 19s
+seed 1 rho 1.0 in 0.3 leak 0.2 | full val 0.6720 test 0.7652 | small|w| val 0.6697 test 0.7490 | low|corr| val 0.6945 test 0.7229 | high|corr| val 0.6187 test 0.7259 | random(3) val 0.6067 test 0.7202 | 38s
+seed 2 rho 0.9 in 0.5 leak 0.5 | full val 0.6133 test 0.6561 | small|w| val 0.6141 test 0.6551 | low|corr| val 0.7110 test 0.7004 | high|corr| val 0.5973 test 0.6226 | random(3) val 0.6283 test 0.6607 | 58s
+seed 3 rho 0.9 in 0.5 leak 0.5 | full val 0.6295 test 0.6710 | small|w| val 0.6242 test 0.6592 | low|corr| val 0.6300 test 0.6790 | high|corr| val 0.6471 test 0.7094 | random(3) val 0.6200 test 0.6744 | 78s
+seed 4 rho 1.0 in 0.3 leak 0.2 | full val 0.6076 test 0.7481 | small|w| val 0.6195 test 0.7177 | low|corr| val 0.5315 test 0.6536 | high|corr| val 0.5732 test 0.6899 | random(3) val 0.6234 test 0.6840 | 98s
+RESULT CONTROL selstab ESN N 500 fi 16 ICL d 2 k 10 prune 30% seeds 5 mean nmse_test: full 0.6881 small|w| 0.6749 low|corr| 0.6879 high|corr| 0.6787 random 0.6759 | rel. to random: small|w| -0.002 low|corr| +0.018 high|corr| +0.004 | 98s
