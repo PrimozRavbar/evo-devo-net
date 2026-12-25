@@ -1,0 +1,8 @@
+  gru H 128 step 0 loss 2.297 acc_test 0.1040 | 36s
+  gru H 128 step 250 loss 1.850 acc_test 0.2872 | 532s
+  gru H 128 step 500 loss 1.782 acc_test 0.3242 | 867s
+  gru H 128 step 750 loss 1.772 acc_test 0.4054 | 1112s
+  gru H 128 step 1000 loss 1.385 acc_test 0.4542 | 1289s
+  gru H 128 step 1250 loss 1.497 acc_test 0.4694 | 1520s
+  gru H 128 step 1499 loss 1.562 acc_test 0.5090 | 1807s
+RESULT gru H 128 steps 1500 acc_test 0.5090 params 51594 | 1807s

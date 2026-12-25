@@ -1,0 +1,4 @@
+  esn N 2000 rho 0.95 in 1.0 leak 0.1 acc_test 0.5956 alpha 0.001 | 1169s
+  esn N 2000 rho 0.99 in 0.5 leak 0.03 acc_test 0.4958 alpha 0.1 | 1981s
+  esn N 2000 rho 0.9 in 1.0 leak 0.3 acc_test 0.5644 alpha 0.1 | 2611s
+RESULT esn N 2000 best acc_test 0.5956 (rho 0.95 in 1.0 leak 0.1) ntrain 20000 | 2611s
