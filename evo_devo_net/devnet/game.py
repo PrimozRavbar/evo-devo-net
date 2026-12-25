@@ -22,6 +22,9 @@ the owner; the head observes its own d/D. w_u (input) has no delay.
 --task mg: development under teacher-forced Mackey-Glass input from a dev segment disjoint from
 the free-run train/val/test segments (tasks2/freerun.py); then the frozen net runs closed loop
 (input = its own prediction) and is scored by mean vpt_inst on val windows (episode_mg).
+--task iclreg: in-context linear regression (tasks2/icl.py): development on a concatenated stream
+of episodes (own seed, d + 2 input channels, HN channel = row % (d + 2)); then the frozen net runs
+each readout episode from x = 0 (frozen_query) and a ridge readout reads the query-step state.
 --obs-ema 1: HN obs from O(1) running stats instead of the WIN window: per HN EMA of x, x^2 and
 x(t)x(t-1) (rate 2/(WIN+1)), for input-wired HNs EMA of x u and x(t) u(t-1); global EMA of u, u^2.
 Updated every ema_stride steps (counted in obs). Per-synapse corr = product of the two HNs'
@@ -70,7 +73,7 @@ class Cfg:
     syn_hidden: int = 4
     w_budget: float = 0.0             # >0: per-HN in-weight budget C (fixed, no ramp)
     delay: int = 0                    # >0: per-synapse delays in {1..delay}, edited by syn head
-    task: str = "narma"               # narma | mg | popauto | popcount
+    task: str = "narma"               # narma | mg | popauto | popcount | iclreg
     mg_horizon: int = 1500            # mg, ES fitness: closed-loop horizon (fixed)
     mg_nval: int = 10                 # mg, ES fitness: number of val windows (first k, fixed)
     obs_ema: int = 0                  # 1: O(1) running-EMA obs instead of the WIN window
@@ -85,14 +88,18 @@ class Cfg:
     auto_L: int = 52                  # popauto: Autoencode length for development + fitness
     auto_L_test: int = 0              # 1: TEST also on auto_L (else AutoencodeEasy, L = 52)
     birth_order: int = 0              # 1: lineage depth obs (4-dim), observation only
-    fit_alpha: float = 0.0            # pop: >0 = ES fitness uses one fixed-alpha ridge fit (TEST: full)
+    fit_alpha: float = 0.0            # pop/iclreg: >0 = ES fitness uses one fixed-alpha ridge fit (TEST: full)
+    icl_d: int = 10                   # iclreg: input dimension d of x (input channels d + 2)
+    icl_k: int = 20                   # iclreg: context pairs per episode (episode length k + 1)
 
     def dict(self):
         return asdict(self)
 
 
 def input_dim_for(cfg):
-    """Input channels: 1 (narma, mg) or the one-hot obs size of the POPGym task."""
+    """Input channels: 1 (narma, mg), the one-hot obs size of the POPGym task, or d + 2 (iclreg)."""
+    if cfg.task == "iclreg":
+        return cfg.icl_d + 2
     if cfg.task.startswith("pop"):
         from evo_devo_net.tasks2.popgym_tasks import input_dim
         return input_dim(cfg.task)
@@ -886,6 +893,60 @@ class Net:
 
         return states_fn, 2 * E + 8 * n + 5 * Eg
 
+    def frozen_query(self, chunk=256):
+        """query_fn(U (B, T, din)) -> X (B, n): the frozen net run on B independent episodes, each
+        from x = 0 (stf: u = U), state after the last step; and fwd flops per copy-step (same
+        counts as frozen()). Plain, --gate-syn and --stf neurons; no delays."""
+        assert self.cfg.delay == 0 and not self.cfg.obs_ema, "frozen_query: no delay / obs-ema"
+        A = np.flatnonzero(self.alive)
+        n = len(A)
+        idx = np.full(self.cap + 1, -1)
+        idx[A] = np.arange(n)
+        S = idx[self.src[A]]
+        fill = S >= 0
+        Sg = np.where(fill, S, n)                           # n = zero source
+        W = np.where(fill, self.w[A], 0.0)
+        E = int(fill.sum())
+        a, b, wu, chA = self.a[A].copy(), self.b[A].copy(), self.wu[A].copy(), self.ch[A].copy()
+        G = (self.gt[A] == 1) & fill if self.cfg.gate_syn else None
+        stf = bool(self.cfg.stf)
+        if stf:
+            Uf, tf = self.Uf[A].copy(), self.tf[A].copy()
+        import scipy.sparse as sp
+        rr, cc = np.nonzero(fill)
+        Mt = sp.csr_matrix((W[rr, cc], (S[rr, cc], rr)), shape=(n, n))  # x @ Mt = (M x')'
+
+        def run(Uc):
+            B = Uc.shape[0]
+            x = np.zeros((B, n + 1))
+            uin = Uc[:, :, chA]                             # own channel per HN
+            if stf:
+                uf = np.broadcast_to(Uf, (B,) + Uf.shape).copy()
+            for t in range(Uc.shape[1]):
+                if G is not None:
+                    wx = W * x[:, Sg]
+                    dr = np.where(G, 0.0, wx).sum(2) + wu * uin[:, t]
+                    pre = dr * np.prod(np.where(G, 1 / (1 + np.exp(-wx)), 1.0), 2) + b
+                elif stf:
+                    xs = x[:, Sg]
+                    uf = np.clip(uf + (Uf - uf) / tf + Uf * (1 - uf) * np.abs(xs), 0.0, 1.0)
+                    pre = (W * uf * xs).sum(2) + b + wu * uin[:, t]
+                else:
+                    pre = x[:, :n] @ Mt + b + wu * uin[:, t]
+                x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
+            return x[:, :n]
+
+        def query_fn(U):
+            U = np.asarray(U, np.float64)
+            return np.concatenate([run(U[i:i + chunk]) for i in range(0, len(U), chunk)], 0)
+
+        fs = 2 * E + 8 * n
+        if G is not None:
+            fs += 5 * int(G.sum())
+        if stf:
+            fs += 10 * E
+        return query_fn, fs
+
     def frozen_stepper(self):
         """make_states_fn(B) of the frozen net for the free-run harness (B independent copies
         from x = 0; per-synapse delays via a ring buffer) and fwd flops per copy-step."""
@@ -1103,4 +1164,52 @@ def episode_pop(theta, spec, cfg, ep_seed, test=False):
     if test:
         out.update(acc_test=ev["acc_test"], reward_test=ev["reward_test"],
                    majority_test=ev["majority_test"])
+    return out
+
+
+# ---------------------------------------------------------------- task: in-context regression
+ICL_DEV_TEST_SEED = 2026              # fixed development stream for the reported test
+
+
+def episode_icl(theta, spec, cfg, ep_seed, test=False):
+    """Develop on a stream of in-context-regression episodes (own dev seed, concatenated, targets
+    unused; stf: u resets at episode starts), freeze, run every readout episode from x = 0 and fit
+    a ridge readout on the state at the query step. Training: episodes from the episode's data
+    seed, score = -NMSE on val. test=True: fixed dev stream ICL_DEV_TEST_SEED, fixed episodes
+    I.ICL_SEED; reports test NMSE and the step-0 (seed net, readout only) test NMSE."""
+    from evo_devo_net.tasks2 import icl as I
+    dseed, rseed = (ICL_DEV_TEST_SEED, I.ICL_SEED) if test else data_seeds(ep_seed)
+    d, k = cfg.icl_d, cfg.icl_k
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        q0, _ = net.frozen_query()
+        r0 = I.evaluate_icl(q0, seed=rseed, test=True, d=d, k=k)
+        out.update(step0_nmse_test=r0["nmse_test"], step0_nmse_val=r0["nmse_val"], step0_N=net.N)
+    if cfg.stf:
+        u_dev, st_dev = I.dev_stream(cfg.T_d, dseed, d, k, with_starts=True)
+        net.develop(theta, spec, u_dev, starts=st_dev)
+    else:
+        net.develop(theta, spec, I.dev_stream(cfg.T_d, dseed, d, k))
+    net.frozen_flag = True                          # scoring: any write asserts
+    q, fwd_step = net.frozen_query()
+    ev = I.evaluate_icl(q, seed=rseed, test=test, d=d, k=k,
+                        fit_alpha=0.0 if test else cfg.fit_alpha)
+    fwd = net.cnt["fwd"] + fwd_step * ev["T"]
+    learn = net.cnt["obs"] + net.cnt["pol"]
+    out["depth_strong"] = strong_depth(net)
+    out["lineage_max"] = int(net.depth[net.alive].max())
+    if cfg.gate_syn:
+        Af = net.alive[:, None] & (net.src < net.cap)
+        out.update(n_gate_syn=int((net.gt[Af] == 1).sum()), n_gate_wired=net.cnt["n_gate_syn_wired"])
+    out.update(score=-ev["nmse_val"], nmse_val=ev["nmse_val"], alpha=ev["alpha"], N=net.N,
+               E=net.edges(), fwd=fwd, fwd_dev=net.cnt["fwd"], fwd_step=fwd_step,
+               obs=net.cnt["obs"], pol=net.cnt["pol"], learn=learn, readout=ev["readout_flops"],
+               calls=net.cnt["calls"], ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"],
+               obs_syn=net.cnt["obs_syn"], pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],
+               syn_ops=net.cnt["syn_ops"].tolist(),
+               leak_mean=float(net.a[net.alive].mean()), n_in=int((net.wu[net.alive] != 0).sum()))
+    _gate_out(net, out)
+    if test:
+        out["nmse_test"] = ev["nmse_test"]
     return out

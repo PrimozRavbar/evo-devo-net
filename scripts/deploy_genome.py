@@ -45,7 +45,9 @@ def deploy(log, theta="", **over):
     spec = G.spec_for(cfg)
     th, path = load_theta(log, theta)
     assert th.shape == (spec.P,), f"theta has {th.shape}, spec P {spec.P}"
-    if cfg.task.startswith("pop"):
+    if cfg.task == "iclreg":
+        r = G.episode_icl(th, spec, cfg, 0, test=True)
+    elif cfg.task.startswith("pop"):
         r = G.episode_pop(th, spec, cfg, 0, test=True)
     elif cfg.task == "mg":
         r = G.episode_mg(th, spec, cfg, 0, test=True)
@@ -68,7 +70,10 @@ def main():
     cfg, spec, r, path = deploy(a.log, a.theta, H=a.H, W=a.W, in_cols=a.in_cols, T_d=a.T_d, K=a.K)
     head = (f"DEPLOY theta {path} | H {cfg.H} W {cfg.W} in_cols {cfg.in_cols} T_d {cfg.T_d} "
             f"K {cfg.K} task {cfg.task} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}")
-    if cfg.task.startswith("pop"):
+    if cfg.task == "iclreg":
+        res = (f"nmse_val {r['nmse_val']:.4f} nmse_test {r['nmse_test']:.4f} alpha {r['alpha']:.0e} "
+               f"step0 nmse_test {r['step0_nmse_test']:.4f}")
+    elif cfg.task.startswith("pop"):
         res = (f"acc_val {r['acc_val']:.4f} acc_test {r['acc_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 acc_test {r['step0_acc_test']:.4f}")
     elif cfg.task == "mg":

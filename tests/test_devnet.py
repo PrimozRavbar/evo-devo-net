@@ -716,3 +716,87 @@ def test_small_grid_train_and_deploy_reproduces_test(tmp_path):
     assert f"| N {r['N']} E {r['E']} " in test
     cfg2, _, r2, _ = D.deploy(log, theta=log.replace(".log", "_ckpt.npz"), H=32, W=32, in_cols=4)
     assert (cfg2.H, cfg2.W, cfg2.in_cols, cfg2.K) == (32, 32, 4, 100) and 0 <= r2["acc_test"] <= 1
+
+
+# ---- in-context regression: --task iclreg ----
+def test_icl_stream_shapes_and_masking():
+    from evo_devo_net.tasks2 import icl as I
+    U, Y = I.episodes(7, 3, d=4, k=6)
+    assert U.shape == (7, 7, 6) and Y.shape == (7,)
+    X, y, m = U[..., :4], U[..., 4], U[..., 5]
+    assert (m[:, :-1] == 1).all() and (m[:, -1] == 0).all() and (y[:, -1] == 0).all()
+    w = np.linalg.lstsq(X[0, :-1], y[0, :-1], rcond=None)[0]     # pairs are y = w.x
+    assert np.allclose(X[0, :-1] @ w, y[0, :-1]) and np.isclose(X[0, -1] @ w, Y[0])
+    assert np.array_equal(I.episodes(7, 3, 4, 6)[0], U) and not np.array_equal(I.episodes(7, 4, 4, 6)[0], U)
+    u, st = I.dev_stream(50, 5, d=4, k=6, with_starts=True)
+    assert u.shape == (50, 6) and st.sum() == 8 and st[0] and st[7] and (u[st.nonzero()[0][1:] - 1, 5] == 0).all()
+    assert G.input_dim_for(G.Cfg(task="iclreg", icl_d=4)) == 6
+
+
+def test_icl_nmse_perfect_zero_and_mean_one():
+    from evo_devo_net.tasks2 import icl as I
+    U, Y = I.episodes(I.N_FIT + I.N_VAL + I.N_TEST, 1)
+    assert I.nmse(Y, Y) == 0.0
+    assert abs(I.nmse(np.full_like(Y, Y.mean()), Y) - 1.0) < 1e-9
+    lsq = np.array([np.linalg.lstsq(u[:-1, :-2], u[:-1, -2], rcond=None)[0] @ u[-1, :-2] for u in U])
+    r = I.ridge_nmse(lsq[:, None], Y)                        # readout of a perfect feature
+    assert r["nmse_val"] < 1e-6 and r["nmse_test"] < 1e-6
+    r = I.ridge_nmse(np.random.default_rng(0).normal(size=(len(Y), 5)), Y)  # noise features
+    assert 0.98 < r["nmse_test"] < 1.05
+    r = I.evaluate_icl(lambda u: u[:, -1, :-2], seed=2, test=False, fit_alpha=1e-3)
+    assert 0.9 < r["nmse_val"] < 1.1 and r["T"] == (I.N_FIT + I.N_VAL) * 21
+
+
+def test_icl_frozen_query_matches_frozen_stream():
+    from evo_devo_net.tasks2 import icl as I
+    for kw in ({}, dict(syn_head=1, gate=1, gate_syn=1), dict(syn_head=1, stf=1)):
+        cfg = G.Cfg(H=16, W=16, T_d=300, K=25, WIN=10, task="iclreg", icl_d=4, icl_k=6, **kw)
+        spec = G.spec_for(cfg)
+        net = G.Net(cfg, 3)
+        st = I.dev_stream(cfg.T_d, 5, 4, 6, with_starts=True)
+        net.develop(3 * spec.init(1), spec, st[0], starts=st[1] if cfg.stf else None)
+        assert net.edges() > 0
+        U, _ = I.episodes(5, 9, 4, 6)
+        q, fs = net.frozen_query(chunk=2)
+        f, fs2 = net.frozen()
+        assert fs == fs2
+        ref = np.stack([f(u)[-1] for u in U])
+        assert np.allclose(q(U), ref)
+
+
+def test_icl_no_writes_after_freeze_and_episode():
+    cfg = G.Cfg(H=16, W=16, in_cols=2, T_d=300, K=50, WIN=10, syn_head=1, gate=1, task="iclreg",
+                icl_d=4, icl_k=6, fit_alpha=1e-2)
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(1)
+    r = G.episode_icl(th, spec, cfg, 3)
+    assert r["score"] == -r["nmse_val"] and r["alpha"] == 1e-2 and r["readout"] > 0
+    assert r["fwd"] > r["fwd_dev"] > 0 and r["learn"] > 0
+    t = G.episode_icl(th, spec, cfg, 0, test=True)
+    assert t["alpha"] in list(__import__("evo_devo_net.tasks2.icl", fromlist=["x"]).ALPHAS)
+    assert np.isfinite(t["nmse_test"]) and np.isfinite(t["step0_nmse_test"])
+    assert t == G.episode_icl(th, spec, cfg, 0, test=True)    # deterministic
+
+
+def test_icl_small_grid_train_and_deploy_reproduces_test(tmp_path):
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log = str(tmp_path / "icl.log")
+    subprocess.run([sys.executable, os.path.join(root, "train_devnet.py"), "--task", "iclreg",
+                    "--H", "16", "--W", "16", "--in-cols", "2", "--K", "100", "--T-d", "600",
+                    "--WIN", "10", "--hidden", "8", "--syn-head", "1", "--gate", "1",
+                    "--fit-alpha", "1e-2", "--iters", "2", "--rs-init", "2", "--pairs", "2",
+                    "--eval-seeds", "1", "--workers", "1", "--log", log],
+                   check=True, cwd=root, capture_output=True)
+    lines = open(log).read().splitlines()
+    assert sum(s.startswith("it ") for s in lines) == 2
+    test = [s for s in lines if s.startswith("TEST")][0]
+    sys.path.insert(0, os.path.join(root, "scripts"))
+    import deploy_genome as D
+    cfg, spec, r, path = D.deploy(log)
+    assert cfg.task == "iclreg" and cfg.fit_alpha == 0.0 and path.endswith("_theta.npy")
+    assert f"nmse_test {r['nmse_test']:.4f} nmse_val {r['nmse_val']:.4f}" in test
+    assert f"step0 (seed net, readout only) nmse_test {r['step0_nmse_test']:.4f}" in test
+    assert f"| N {r['N']} E {r['E']} " in test
