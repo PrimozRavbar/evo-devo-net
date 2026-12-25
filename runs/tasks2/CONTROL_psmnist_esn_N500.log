@@ -1,0 +1,4 @@
+  esn N 500 rho 0.95 in 1.0 leak 0.1 acc_test 0.5682 alpha 0.001 | 298s
+  esn N 500 rho 0.99 in 0.5 leak 0.03 acc_test 0.5068 alpha 0.001 | 593s
+  esn N 500 rho 0.9 in 1.0 leak 0.3 acc_test 0.5462 alpha 0.001 | 892s
+RESULT esn N 500 best acc_test 0.5682 (rho 0.95 in 1.0 leak 0.1) ntrain 20000 | 892s
