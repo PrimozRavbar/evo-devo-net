@@ -1,0 +1,12 @@
+DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IVall_s1_ckpt.npz | H 16 W 16 in_cols 16 T_d 2000 K 100 task forage poison | N 254 E 1333 P 316 N/P 0.80 | score_val +0.4976 score_test +0.4510 (sd 0.340) r2_val 0.3487 r2_cl_test 0.3080 alpha 1e-08 teacher_test +0.4519 blind_test -0.0298 step0 score_test -0.0018 step0 r2_val -0.0008 | learn/fwd_dev 0.447 readout/fwd 7.16 | 22s
+DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IGall_s0_ckpt.npz | H 16 W 16 in_cols 16 T_d 2000 K 100 task forage poison | N 256 E 992 P 321 N/P 0.80 | score_val +0.4635 score_test +0.4377 (sd 0.348) r2_val 0.2920 r2_cl_test 0.3501 alpha 1e-08 teacher_test +0.4519 blind_test -0.0298 step0 score_test -0.0018 step0 r2_val -0.0008 | learn/fwd_dev 0.348 readout/fwd 5.66 | 37s
+forage mode poison din 19
+  esn N 256 rho 0.9 in 0.2 leak 0.3 score_val +0.4468 score_test +0.4305 (sd 0.345) r2_val 0.2384 r2_cl_test 0.2975 alpha 1e-04 | teacher_test +0.4519 blind_test -0.0298 | 1s
+  esn N 256 rho 0.9 in 0.2 leak 1.0 score_val +0.3726 score_test +0.3868 (sd 0.349) r2_val 0.3501 r2_cl_test 0.3520 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 3s
+  esn N 256 rho 0.9 in 0.6 leak 0.3 score_val +0.3582 score_test +0.3179 (sd 0.332) r2_val 0.2682 r2_cl_test 0.2912 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 5s
+  esn N 256 rho 0.9 in 0.6 leak 1.0 score_val +0.2847 score_test +0.3037 (sd 0.331) r2_val 0.3528 r2_cl_test 0.2662 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 6s
+  esn N 256 rho 1.1 in 0.2 leak 0.3 score_val +0.2508 score_test +0.2722 (sd 0.298) r2_val 0.1775 r2_cl_test 0.1930 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 8s
+  esn N 256 rho 1.1 in 0.2 leak 1.0 score_val +0.3754 score_test +0.3385 (sd 0.329) r2_val 0.2536 r2_cl_test 0.2952 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 10s
+  esn N 256 rho 1.1 in 0.6 leak 0.3 score_val +0.2196 score_test +0.2116 (sd 0.323) r2_val 0.1933 r2_cl_test 0.2219 alpha 1e-02 | teacher_test +0.4519 blind_test -0.0298 | 11s
+  esn N 256 rho 1.1 in 0.6 leak 1.0 score_val +0.2213 score_test +0.2845 (sd 0.342) r2_val 0.3158 r2_cl_test 0.2495 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 13s
+RESULT CONTROL esn N 256 (dense) best-by-val score_val +0.4468 score_test +0.4305 (sd 0.345) r2_val 0.2384 r2_cl_test 0.2975 alpha 1e-04 | teacher_test +0.4519 blind_test -0.0298 (rho 0.9 in 0.2 leak 0.3) | 13s

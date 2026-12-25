@@ -143,6 +143,7 @@ class Cfg:
     par_tau: int = 10                 # parity: the n bits end tau steps before the episode end
     par_T: int = 30                   # parity: episode length
     suite: str = "iclreg,dyck,parity"  # suite: member tasks (union of input channels)
+    forage_mode: str = "multi"        # forage: multi (worth_odd teacher world) | poison (2 patches, 1 cue)
     sel_stab: int = 0                 # 1: WIRE draws sources ~exp(-d/wire_lam) over the grid, random w
     wire_lam: float = 4.0             # sel_stab: length constant (Chebyshev cells) of the source draw
     wire_tries: int = 16              # sel_stab: max rejection-sampling attempts per requested synapse
@@ -161,7 +162,7 @@ def input_dim_for(cfg):
         return 1
     if cfg.task == "forage":
         from evo_devo_net.tasks2.forage import input_dim
-        return input_dim()
+        return input_dim(cfg.forage_mode)
     if cfg.task == "suite":
         return sum(suite_dims(cfg))
     if cfg.task.startswith("pop"):
@@ -1729,14 +1730,15 @@ def episode_forage(theta, spec, cfg, ep_seed, test=False):
     out = {}
     if test:
         ms0, _ = net.frozen_batch()
-        r0 = FO.evaluate_forage(ms0, rseed, True)
+        r0 = FO.evaluate_forage(ms0, rseed, True, mode=cfg.forage_mode)
         out.update(step0_score_test=r0["score_test"], step0_score_val=r0["score_val"],
                    step0_r2_val=r0["r2_val"], step0_N=net.N)
-    u_dev, st_dev = FO.dev_stream(cfg.T_d, dseed, with_starts=True)
+    u_dev, st_dev = FO.dev_stream(cfg.T_d, dseed, with_starts=True, mode=cfg.forage_mode)
     net.develop(theta, spec, u_dev, starts=st_dev if cfg.stf else None)
     net.frozen_flag = True                          # scoring: any write asserts
     ms, fwd_step = net.frozen_batch()
-    ev = FO.evaluate_forage(ms, rseed, test, fit_alpha=0.0 if test else cfg.fit_alpha)
+    ev = FO.evaluate_forage(ms, rseed, test, fit_alpha=0.0 if test else cfg.fit_alpha,
+                            mode=cfg.forage_mode)
     _common_out(net, cfg, out)
     out.update(score=ev["score_val"], score_val=ev["score_val"], r2_val=ev["r2_val"],
                r2_cl_val=ev["r2_cl_val"], teacher_val=ev["teacher_val"], blind_val=ev["blind_val"],

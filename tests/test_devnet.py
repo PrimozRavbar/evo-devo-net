@@ -1499,3 +1499,18 @@ def test_forage_train_and_deploy_roundtrip(tmp_path):
     assert '"game": "FORAGE-G1syn+gate"' in lines[0]
     assert any(s.startswith("it 0 top_parent score_val") for s in lines)
     assert any(s.startswith("TEST top parent") and "score_test" in s for s in lines)
+
+
+def test_forage_poison_mode():
+    from evo_devo_net.tasks2 import forage as FO
+    assert FO.input_dim("poison") == 19 and G.input_dim_for(G.Cfg(task="forage", forage_mode="poison")) == 19
+    tr = FO.Trials(50, 1, 0, "poison")
+    assert np.array_equal(tr.w[:, 0], tr.cue[:, 0]) and np.array_equal(tr.w[:, 1], -tr.cue[:, 0])
+    assert tr.sense().shape == (50, 19)
+    assert FO.run_policy(100, 1, 4, "teacher", "poison").mean() > 0.3
+    cfg = G.Cfg(H=8, W=8, in_cols=2, T_d=200, K=50, WIN=10, syn_head=1, gate=1, task="forage",
+                forage_mode="poison", fit_alpha=1e-2, in_vec=1)
+    spec = G.spec_for(cfg)
+    assert spec.P == G.spec_for(G.Cfg(**{**cfg.dict(), "forage_mode": "multi"})).P
+    r = G.episode_forage(3 * spec.init(1), spec, cfg, 2)
+    assert -1 < r["score"] < 1 and r["teacher_val"] > 0.3

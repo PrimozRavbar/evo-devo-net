@@ -74,12 +74,14 @@ def main():
     p.add_argument("--wire-lam", dest="wire_lam", type=float, default=None,
                    help="--sel-stab source length constant (default: source run's)")
     p.add_argument("--task", default=None, help="score on another task (genome unchanged)")
+    p.add_argument("--forage-mode", dest="forage_mode", default=None, help="forage: multi | poison")
     a = p.parse_args()
     t0 = time.time()
     cfg, spec, r, path = deploy(a.log, a.theta, H=a.H, W=a.W, in_cols=a.in_cols, T_d=a.T_d, K=a.K,
-                            wire_lam=a.wire_lam, task=a.task)
+                            wire_lam=a.wire_lam, task=a.task,
+                            forage_mode=a.forage_mode)
     head = (f"DEPLOY theta {path} | H {cfg.H} W {cfg.W} in_cols {cfg.in_cols} T_d {cfg.T_d} "
-            f"K {cfg.K} task {cfg.task} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}")
+            f"K {cfg.K} task {cfg.task}{' ' + cfg.forage_mode if cfg.task == 'forage' else ''} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}")
     if cfg.task == "iclreg":
         res = (f"nmse_val {r['nmse_val']:.4f} nmse_test {r['nmse_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 nmse_test {r['step0_nmse_test']:.4f}")

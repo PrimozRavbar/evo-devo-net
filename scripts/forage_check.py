@@ -26,9 +26,13 @@ p.add_argument("--N", type=int, default=200)
 p.add_argument("--grid", default="full", help="full | rho,in,leak (one point)")
 p.add_argument("--steps", type=int, default=3000)
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--mode", default="multi", help="multi | poison")
 a = p.parse_args()
 t0 = time.time()
 S = F.FORAGE_SEED
+M = a.mode
+DIN = F.input_dim(M)
+print(f"forage mode {M} din {DIN}", flush=True)
 
 
 def fmt(r):
@@ -38,8 +42,8 @@ def fmt(r):
 
 
 if a.model == "ref":
-    r = F.evaluate_forage(lambda B: (lambda u: u), S, True)
-    print(f"RESULT CONTROL sensors-only ridge (N {F.DIN}) {fmt(r)} | {time.time() - t0:.0f}s", flush=True)
+    r = F.evaluate_forage(lambda B: (lambda u: u), S, True, mode=M)
+    print(f"RESULT CONTROL sensors-only ridge (N {DIN}) {fmt(r)} | {time.time() - t0:.0f}s", flush=True)
     print(f"RESULT CONTROL teacher-gradient controller score_val {r['teacher_val']:+.4f} score_test "
           f"{r['teacher_test']:+.4f} | blind controller score_val {r['blind_val']:+.4f} score_test "
           f"{r['blind_test']:+.4f} | trials val {F.N_VAL} test {F.N_TEST} T {F.T_TRIAL}", flush=True)
@@ -51,7 +55,7 @@ elif a.model == "esn":
     for gi, (rho, ins, leak) in enumerate(grid):
         rng = np.random.default_rng([a.seed, gi, N])
         Wt = (rng.standard_normal((N, N)) / np.sqrt(N) * rho).T.copy()
-        Win = rng.uniform(-ins, ins, (F.DIN, N))
+        Win = rng.uniform(-ins, ins, (DIN, N))
         b = rng.uniform(-0.2, 0.2, N)
 
         def make_step(B):
@@ -62,7 +66,7 @@ elif a.model == "esn":
                 return st[0]
             return step
 
-        r = F.evaluate_forage(make_step, S, True)
+        r = F.evaluate_forage(make_step, S, True, mode=M)
         print(f"  esn N {N} rho {rho} in {ins} leak {leak} {fmt(r)} | {time.time() - t0:.0f}s", flush=True)
         if best is None or r["score_val"] > best[0]["score_val"]:
             best = (r, rho, ins, leak)
@@ -74,11 +78,11 @@ else:
     torch.set_num_threads(1)
     torch.manual_seed(a.seed)
     H = a.N
-    rnn = torch.nn.GRU(F.DIN, H, batch_first=True)
+    rnn = torch.nn.GRU(DIN, H, batch_first=True)
     head = torch.nn.Linear(H, 2)
     params = list(rnn.parameters()) + list(head.parameters())
     opt = torch.optim.Adam(params, 1e-3)
-    cell = torch.nn.GRUCell(F.DIN, H)
+    cell = torch.nn.GRUCell(DIN, H)
 
     def sync():
         with torch.no_grad():
@@ -102,11 +106,11 @@ else:
 
     def closed(n, stream):
         sync()
-        return F.run_closed(make_step, readout, n, S, stream)
+        return F.run_closed(make_step, readout, n, S, stream, M)
 
     best = (-np.inf, 0, None)
     for s in range(a.steps):
-        _, U, Y, _ = F.run_open(None, 64, 10 ** 7 + 1000 * a.seed + s, 0)
+        _, U, Y, _ = F.run_open(None, 64, 10 ** 7 + 1000 * a.seed + s, 0, mode=M)
         pred = head(rnn(torch.tensor(U, dtype=torch.float32))[0])
         loss = ((pred - torch.tensor(Y.reshape(64, F.T_TRIAL, 2), dtype=torch.float32)) ** 2).mean()
         opt.zero_grad()
@@ -124,5 +128,5 @@ else:
     st, r2t = closed(F.N_TEST, 4)
     print(f"RESULT CONTROL gru H {H} BPTT steps {a.steps} (fresh exploration trials, batch 64) best-val "
           f"step {best[1]} score_val {best[0]:+.4f} score_test {st.mean():+.4f} (sd {st.std():.3f}) "
-          f"r2_cl_test {r2t:.4f} teacher_test {F.run_policy(F.N_TEST, S, 4, 'teacher').mean():+.4f} params "
+          f"r2_cl_test {r2t:.4f} teacher_test {F.run_policy(F.N_TEST, S, 4, 'teacher', M).mean():+.4f} params "
           f"{sum(q.numel() for q in params)} | {time.time() - t0:.0f}s", flush=True)

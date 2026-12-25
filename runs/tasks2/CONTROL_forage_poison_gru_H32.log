@@ -1,0 +1,14 @@
+forage mode poison din 19
+  gru H 32 step 250 loss 0.2163 cl score_val +0.5273 r2_cl_val 0.3557 | 38s
+  gru H 32 step 500 loss 0.2024 cl score_val +0.5460 r2_cl_val 0.4230 | 60s
+  gru H 32 step 750 loss 0.1609 cl score_val +0.5131 r2_cl_val 0.4582 | 83s
+  gru H 32 step 1000 loss 0.1222 cl score_val +0.5274 r2_cl_val 0.4479 | 108s
+  gru H 32 step 1250 loss 0.0816 cl score_val +0.5110 r2_cl_val 0.4827 | 136s
+  gru H 32 step 1500 loss 0.0696 cl score_val +0.4912 r2_cl_val 0.5077 | 164s
+  gru H 32 step 1750 loss 0.0631 cl score_val +0.4973 r2_cl_val 0.5264 | 194s
+  gru H 32 step 2000 loss 0.0644 cl score_val +0.4813 r2_cl_val 0.5692 | 221s
+  gru H 32 step 2250 loss 0.0585 cl score_val +0.4802 r2_cl_val 0.6185 | 243s
+  gru H 32 step 2500 loss 0.0762 cl score_val +0.4865 r2_cl_val 0.6434 | 268s
+  gru H 32 step 2750 loss 0.0729 cl score_val +0.4898 r2_cl_val 0.6485 | 298s
+  gru H 32 step 3000 loss 0.0710 cl score_val +0.4740 r2_cl_val 0.6617 | 325s
+RESULT CONTROL gru H 32 BPTT steps 3000 (fresh exploration trials, batch 64) best-val step 500 score_val +0.5460 score_test +0.4935 (sd 0.362) r2_cl_test 0.4349 teacher_test +0.4519 params 5154 | 325s

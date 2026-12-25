@@ -27,6 +27,9 @@ B copies from x = 0, i.e. reset per trial):
      fixed seed FORAGE_SEED.
 Reference controllers on the same trials: teacher (v = STEP * ghat, upper bound) and blind
 (cue-free: climbs the summed odor contrast, approaches food and poison alike).
+mode "poison" (simpler, the old env.py poison mode; known-solvable calibration case): 2 patches,
+2 odors, patch A smells only of odor 0 and B only of odor 1; one cue bit: worth A = cue, B = -cue
+(din = 2R + 2 + 1 = 19). Same dynamics, sensors, teacher and pipeline.
 """
 import math
 
@@ -48,8 +51,17 @@ DIN = R * F + F + C
 RING = np.stack([np.cos(2 * np.pi * np.arange(R) / R), np.sin(2 * np.pi * np.arange(R) / R)], -1)
 
 
-def input_dim():
-    return DIN
+MODES = {"multi": (PN, F, C), "poison": (2, 2, 1)}
+
+
+def dims(mode="multi"):
+    """(patches, odors, cue bits, din) of a mode."""
+    pn, f, c = MODES[mode]
+    return pn, f, c, R * f + f + c
+
+
+def input_dim(mode="multi"):
+    return dims(mode)[3]
 
 
 class Teacher:
@@ -93,15 +105,24 @@ def teacher():
 class Trials:
     """B independent trials (numpy state)."""
 
-    def __init__(self, B, seed, stream):
-        g = np.random.default_rng([int(seed) & ((1 << 62) - 1), 6262, int(stream)])
+    def __init__(self, B, seed, stream, mode="multi"):
+        self.mode = mode
+        pn, nf, nc, _ = dims(mode)
+        self.PN = pn
+        g = np.random.default_rng([int(seed) & ((1 << 62) - 1), 6262, int(stream)]
+                                  + ([] if mode == "multi" else [7]))
         self.g = g
-        self.c = g.random((B, PN, 2))
-        ang = 2 * np.pi * g.random((B, PN))
+        self.c = g.random((B, pn, 2))
+        ang = 2 * np.pi * g.random((B, pn))
         self.v = PATCH_SPEED * np.stack([np.cos(ang), np.sin(ang)], -1)
-        self.f = g.random((B, PN, F))
-        self.cue = np.where(g.random((B, C)) < 0.5, -1.0, 1.0)
-        self.w = teacher().worth(self.f, np.broadcast_to(self.cue[:, None, :], (B, PN, C)))
+        if mode == "multi":
+            self.f = g.random((B, pn, nf))
+            self.cue = np.where(g.random((B, nc)) < 0.5, -1.0, 1.0)
+            self.w = teacher().worth(self.f, np.broadcast_to(self.cue[:, None, :], (B, pn, nc)))
+        else:                                                           # poison: A odor 0, B odor 1
+            self.f = np.broadcast_to(np.eye(2), (B, 2, 2)).copy()
+            self.cue = np.where(g.random((B, 1)) < 0.5, -1.0, 1.0)
+            self.w = np.concatenate([self.cue, -self.cue], 1)
         self.a = g.random((B, 2))
         self.a0 = self.a.copy()
         self.xi = g.standard_normal((T_TRIAL, B, 2))     # exploration noise (used only by explore)
@@ -110,7 +131,7 @@ class Trials:
 
     def conc(self, p):
         """p (B, ..., 2) -> (B, ..., PN)."""
-        sh = (p.shape[0],) + (1,) * (p.ndim - 2) + (PN, 2)
+        sh = (p.shape[0],) + (1,) * (p.ndim - 2) + (self.PN, 2)
         d2 = ((p[..., None, :] - self.c.reshape(sh)) ** 2).sum(-1)
         return np.exp(-d2 / (2 * PATCH_SIGMA ** 2))
 
@@ -150,17 +171,17 @@ def explore_action(tr):
     return tr.ghat() + EXPLORE_NOISE * tr.xi[tr.t]
 
 
-def blind_action(u):
+def blind_action(u, nf=F):
     """Cue-free controller: steer up the summed odor contrast (food and poison alike)."""
-    con = u[:, :R * F].reshape(len(u), R, F).sum(-1)                   # (B, R)
+    con = u[:, :R * nf].reshape(len(u), R, nf).sum(-1)                 # (B, R)
     d = con @ RING
     return 3.0 * d
 
 
-def run_open(make_step, B, seed, stream, controller=explore_action):
+def run_open(make_step, B, seed, stream, controller=explore_action, mode="multi"):
     """Trials driven by a net-independent controller. Returns X (B*T, n) states (None if
     make_step is None), U (B, T, din) sensors, Y (B*T, 2) targets, scores (B,)."""
-    tr = Trials(B, seed, stream)
+    tr = Trials(B, seed, stream, mode)
     step = make_step(B) if make_step is not None else None
     Xs, Us, Ys = [], [], []
     for _ in range(T_TRIAL):
@@ -174,10 +195,10 @@ def run_open(make_step, B, seed, stream, controller=explore_action):
     return X, np.stack(Us, 1), np.stack(Ys, 1).reshape(B * T_TRIAL, 2), tr.score()
 
 
-def run_closed(make_step, readout, B, seed, stream):
+def run_closed(make_step, readout, B, seed, stream, mode="multi"):
     """Closed loop: the animal moves by readout(state). Returns (scores (B,), r2 of readout vs
     ghat on the visited states)."""
-    tr = Trials(B, seed, stream)
+    tr = Trials(B, seed, stream, mode)
     step = make_step(B)
     P, Y = [], []
     for _ in range(T_TRIAL):
@@ -189,12 +210,12 @@ def run_closed(make_step, readout, B, seed, stream):
     return tr.score(), r2(np.concatenate(P), np.concatenate(Y))
 
 
-def run_policy(B, seed, stream, kind):
+def run_policy(B, seed, stream, kind, mode="multi"):
     """Reference controllers: 'teacher' (STEP * ghat) or 'blind'."""
-    tr = Trials(B, seed, stream)
+    tr = Trials(B, seed, stream, mode)
     for _ in range(T_TRIAL):
         u = tr.sense()
-        tr.move(tr.ghat() if kind == "teacher" else blind_action(u))
+        tr.move(tr.ghat() if kind == "teacher" else blind_action(u, tr.f.shape[-1]))
     return tr.score()
 
 
@@ -202,11 +223,11 @@ def r2(P, Y):
     return float(1 - ((P - Y) ** 2).sum() / ((Y - Y.mean(0)) ** 2).sum())
 
 
-def dev_stream(Td, seed, with_starts=False):
+def dev_stream(Td, seed, with_starts=False, mode="multi"):
     """Development input: Td steps of concatenated exploration-driven trials (own seed)."""
     n = Td // T_TRIAL + 1
-    _, U, _, _ = run_open(None, n, seed, 99)
-    U = U.reshape(-1, DIN)[:Td]
+    _, U, _, _ = run_open(None, n, seed, 99, mode=mode)
+    U = U.reshape(-1, U.shape[-1])[:Td]
     st = np.zeros((n, T_TRIAL), bool)
     st[:, 0] = True
     st = st.reshape(-1)[:Td]
@@ -220,14 +241,14 @@ def _fit(X, Y, fl):
     return e, proj, Cf, lam0, ym
 
 
-def evaluate_forage(make_step, seed=FORAGE_SEED, test=True, fit_alpha=0.0):
+def evaluate_forage(make_step, seed=FORAGE_SEED, test=True, fit_alpha=0.0, mode="multi"):
     """make_step(B) -> step(u (B, din)) -> x (B, n) (B copies from x = 0). Returns dict(score_val,
     [score_test], r2_val, r2_cl_val, alpha, teacher_val, blind_val, [teacher_test, blind_test],
     readout_flops, T = net copy-steps run). fit_alpha > 0: ES fitness uses that fixed alpha
     (no selection) - TEST always selects."""
     fl = Flops()
-    Xf, _, Yf, _ = run_open(make_step, N_FIT, seed, 1)
-    Xv, _, Yv, _ = run_open(make_step, N_VALX, seed, 2)
+    Xf, _, Yf, _ = run_open(make_step, N_FIT, seed, 1, mode=mode)
+    Xv, _, Yv, _ = run_open(make_step, N_VALX, seed, 2, mode=mode)
     n = Xf.shape[1]
     e, proj, Cf, lam0, ym = _fit(Xf, Yf, fl)
     Z = proj(Xv)
@@ -257,17 +278,17 @@ def evaluate_forage(make_step, seed=FORAGE_SEED, test=True, fit_alpha=0.0):
 
     # closed-loop readout on val = the fit-only model
     ro_val = make_readout(e, proj, Cf, lam0, ym)
-    sv, r2cl = run_closed(make_step, ro_val, N_VAL, seed, 3)
+    sv, r2cl = run_closed(make_step, ro_val, N_VAL, seed, 3, mode)
     out.update(score_val=float(sv.mean()), r2_cl_val=r2cl,
-               teacher_val=float(run_policy(N_VAL, seed, 3, "teacher").mean()),
-               blind_val=float(run_policy(N_VAL, seed, 3, "blind").mean()))
+               teacher_val=float(run_policy(N_VAL, seed, 3, "teacher", mode).mean()),
+               blind_val=float(run_policy(N_VAL, seed, 3, "blind", mode).mean()))
     T = (N_FIT + N_VALX + N_VAL) * T_TRIAL
     if test:
         e2, proj2, C2, lam2, ym2 = _fit(np.concatenate([Xf, Xv]), np.concatenate([Yf, Yv]), fl)
-        st, r2t = run_closed(make_step, make_readout(e2, proj2, C2, lam2, ym2), N_TEST, seed, 4)
+        st, r2t = run_closed(make_step, make_readout(e2, proj2, C2, lam2, ym2), N_TEST, seed, 4, mode)
         out.update(score_test=float(st.mean()), score_test_sd=float(st.std()), r2_cl_test=r2t,
-                   teacher_test=float(run_policy(N_TEST, seed, 4, "teacher").mean()),
-                   blind_test=float(run_policy(N_TEST, seed, 4, "blind").mean()))
+                   teacher_test=float(run_policy(N_TEST, seed, 4, "teacher", mode).mean()),
+                   blind_test=float(run_policy(N_TEST, seed, 4, "blind", mode).mean()))
         T += N_TEST * T_TRIAL
     out["readout_flops"] = fl.n
     out["T"] = T

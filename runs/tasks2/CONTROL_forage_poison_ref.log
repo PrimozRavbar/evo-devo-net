@@ -1,0 +1,3 @@
+forage mode poison din 19
+RESULT CONTROL sensors-only ridge (N 19) score_val +0.0003 score_test -0.0006 (sd 0.008) r2_val -0.0008 r2_cl_test -0.0014 alpha 1e+02 | teacher_test +0.4519 blind_test -0.0298 | 0s
+RESULT CONTROL teacher-gradient controller score_val +0.4729 score_test +0.4519 | blind controller score_val -0.0109 score_test -0.0298 | trials val 50 test 200 T 100

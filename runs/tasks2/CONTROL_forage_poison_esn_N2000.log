@@ -1,0 +1,3 @@
+forage mode poison din 19
+  esn N 2000 rho 0.9 in 0.2 leak 0.3 score_val +0.4479 score_test +0.4345 (sd 0.344) r2_val 0.4199 r2_cl_test 0.3687 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 | 75s
+RESULT CONTROL esn N 2000 (dense) best-by-val score_val +0.4479 score_test +0.4345 (sd 0.344) r2_val 0.4199 r2_cl_test 0.3687 alpha 1e-03 | teacher_test +0.4519 blind_test -0.0298 (rho 0.9 in 0.2 leak 0.3) | 75s
