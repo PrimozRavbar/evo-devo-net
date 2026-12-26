@@ -19,3 +19,4 @@ upd 75 steps 155648 ret20 773.2 eps 1381 std 0.649 pl -0.0077 vl 0.0021 roll 54s
 upd 80 steps 165888 ret20 592.5 eps 1427 std 0.654 pl -0.0251 vl 0.0068 roll 58s train 757s
 upd 85 steps 176128 ret20 789.1 eps 1469 std 0.636 pl -0.0103 vl 0.0175 roll 62s train 807s
 upd 90 steps 186368 ret20 868.5 eps 1505 std 0.614 pl 0.0020 vl 0.0022 roll 65s train 856s
+upd 95 steps 196608 ret20 1036.8 eps 1536 std 0.595 pl -0.0377 vl 0.0098 roll 69s train 902s
