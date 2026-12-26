@@ -1,0 +1,12 @@
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm dev --grid 32 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 0 --log runs/devppo/screen_Hopper-v5_devgrid32_s0.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm rand --grid 32 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 0 --log runs/devppo/screen_CONTROL_Hopper-v5_randgrid32_s0.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm dev --grid 32 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 1 --log runs/devppo/screen_Hopper-v5_devgrid32_s1.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm rand --grid 32 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 1 --log runs/devppo/screen_CONTROL_Hopper-v5_randgrid32_s1.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm dev --grid 16 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 0 --log runs/devppo/screen_Hopper-v5_devgrid16_s0.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm rand --grid 16 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 0 --log runs/devppo/screen_CONTROL_Hopper-v5_randgrid16_s0.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm mlp --hidden 64 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 0 --log runs/devppo/screen_CONTROL_Hopper-v5_mlphidden64_s0.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm mlp --hidden 256 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 0 --log runs/devppo/screen_CONTROL_Hopper-v5_mlphidden256_s0.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm dev --grid 16 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 1 --log runs/devppo/screen_Hopper-v5_devgrid16_s1.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm rand --grid 16 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 1 --log runs/devppo/screen_CONTROL_Hopper-v5_randgrid16_s1.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm mlp --hidden 64 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 1 --log runs/devppo/screen_CONTROL_Hopper-v5_mlphidden64_s1.log
+OMP_NUM_THREADS=1 python scripts/devppo_check.py --env Hopper-v5 --arm mlp --hidden 256 --steps 501760 --epochs 10 --minibatches 32 --chunk 16 --seed 1 --log runs/devppo/screen_CONTROL_Hopper-v5_mlphidden256_s1.log
