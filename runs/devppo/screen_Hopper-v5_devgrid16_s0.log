@@ -1,0 +1,26 @@
+config {"env": "Hopper-v5", "arm": "dev", "grid": 16, "hidden": 64, "steps": 501760, "seed": 0, "num_envs": 8, "rollout": 256, "chunk": 16, "epochs": 10, "minibatches": 32, "lr": 0.0003, "gamma": 0.99, "lam": 0.95, "clip": 0.2, "vf": 0.5, "thresholds": "0,500,1000,2000", "eval_eps": 5, "log_every": 5, "log": "runs/devppo/screen_Hopper-v5_devgrid16_s0.log", "label": "DEV", "dev_stream": "iid (time-shuffled)", "note": "time-ordered dev stream (not used): Hopper N/E 26/11 (16x16), 89/17 (32x32)", "ES_COST": 21765606000000.0}
+HEAD {"N": 256, "E": 424, "P": 321, "E_in": 2815, "fwd_dev": 14687762.0, "learn_dev": 8823821.0, "dev_s": 0.8, "ops": [1, 608, 426, 0, 0, 4, 433, 0, 819], "T_d": 2000, "E_in_gate": 854, "E_gate": 409, "export_err": 2.220446049250313e-16, "fwd_net": 14841, "n_core": 3751, "step0_det_ret": 114.66535824023488, "fwd_per_step": 16889, "arm": "DEV dev16"}
+upd 0 steps 2048 ret20 18.3 eps 104 std 0.991 pl -0.0180 vl 0.1373 roll 1s train 12s
+upd 5 steps 12288 ret20 73.2 eps 366 std 0.966 pl -0.0536 vl 0.3017 roll 4s train 59s
+upd 10 steps 22528 ret20 172.1 eps 495 std 0.972 pl -0.0145 vl 0.0434 roll 7s train 105s
+upd 15 steps 32768 ret20 264.4 eps 577 std 0.932 pl -0.0111 vl 0.0113 roll 9s train 137s
+upd 20 steps 43008 ret20 321.5 eps 651 std 0.897 pl -0.0378 vl 0.0260 roll 12s train 171s
+upd 25 steps 53248 ret20 438.6 eps 713 std 0.858 pl -0.0424 vl 0.0216 roll 14s train 211s
+upd 30 steps 63488 ret20 591.8 eps 770 std 0.821 pl -0.0323 vl 0.0086 roll 17s train 252s
+upd 35 steps 73728 ret20 580.9 eps 820 std 0.795 pl -0.0178 vl 0.0079 roll 20s train 289s
+upd 40 steps 83968 ret20 690.2 eps 864 std 0.764 pl -0.0266 vl 0.0104 roll 23s train 326s
+upd 45 steps 94208 ret20 767.1 eps 901 std 0.745 pl -0.0125 vl 0.0158 roll 26s train 366s
+upd 50 steps 104448 ret20 857.7 eps 938 std 0.733 pl 0.0010 vl 0.1607 roll 29s train 405s
+upd 55 steps 114688 ret20 699.7 eps 980 std 0.710 pl -0.0092 vl 0.4092 roll 33s train 459s
+upd 60 steps 124928 ret20 579.5 eps 1019 std 0.693 pl -0.0098 vl 0.1512 roll 37s train 512s
+upd 65 steps 135168 ret20 726.0 eps 1057 std 0.679 pl -0.0030 vl 0.0069 roll 41s train 561s
+upd 70 steps 145408 ret20 874.3 eps 1088 std 0.666 pl -0.0110 vl 0.0153 roll 44s train 611s
+upd 75 steps 155648 ret20 919.3 eps 1118 std 0.650 pl -0.0146 vl 0.0017 roll 48s train 661s
+upd 80 steps 165888 ret20 885.2 eps 1153 std 0.629 pl 0.0058 vl 0.0032 roll 51s train 700s
+upd 85 steps 176128 ret20 917.3 eps 1188 std 0.618 pl -0.0174 vl 0.0027 roll 54s train 743s
+upd 90 steps 186368 ret20 908.4 eps 1223 std 0.608 pl 0.0024 vl 0.0080 roll 57s train 798s
+upd 95 steps 196608 ret20 806.1 eps 1260 std 0.600 pl 0.0076 vl 0.0198 roll 61s train 844s
+upd 100 steps 206848 ret20 903.0 eps 1297 std 0.591 pl 0.0119 vl 0.0017 roll 63s train 878s
+upd 105 steps 217088 ret20 780.4 eps 1333 std 0.580 pl -0.0063 vl 0.0042 roll 68s train 943s
+upd 110 steps 227328 ret20 845.8 eps 1374 std 0.566 pl -0.0066 vl 0.0038 roll 72s train 1004s
+upd 115 steps 237568 ret20 729.8 eps 1417 std 0.560 pl -0.0257 vl 0.0316 roll 75s train 1054s

@@ -1,0 +1,14 @@
+config {"env": "Hopper-v5", "arm": "rand", "grid": 32, "hidden": 64, "steps": 501760, "seed": 1, "num_envs": 8, "rollout": 256, "chunk": 16, "epochs": 10, "minibatches": 32, "lr": 0.0003, "gamma": 0.99, "lam": 0.95, "clip": 0.2, "vf": 0.5, "thresholds": "0,500,1000,2000", "eval_eps": 5, "log_every": 5, "log": "runs/devppo/screen_CONTROL_Hopper-v5_randgrid32_s1.log", "label": "CONTROL", "dev_stream": "iid (time-shuffled)", "note": "time-ordered dev stream (not used): Hopper N/E 26/11 (16x16), 89/17 (32x32)", "ES_COST": 21765606000000.0}
+HEAD {"N": 1024, "E": 5379, "P": 321, "E_in": 11238, "fwd_dev": 452073229.0, "learn_dev": 213756855.0, "dev_s": 13.6, "ops": [6, 20576, 5419, 0, 0, 97, 9678, 1, 16229], "T_d": 8000, "E_in_gate": 3248, "E_gate": 5174, "export_err": 2.220446049250313e-16, "fwd_net": 83536, "n_core": 18665, "step0_det_ret": 136.24532519628764, "fwd_per_step": 91728, "arm": "CONTROL rand32", "note": "CONTROL: inherits in-degree multiset, #gate syn, input mask from development"}
+upd 0 steps 2048 ret20 16.7 eps 108 std 0.995 pl -0.0402 vl 0.1234 roll 1s train 19s
+upd 5 steps 12288 ret20 102.6 eps 338 std 0.970 pl -0.0047 vl 0.0424 roll 6s train 124s
+upd 10 steps 22528 ret20 163.3 eps 474 std 0.941 pl -0.0008 vl 0.0177 roll 11s train 241s
+upd 15 steps 32768 ret20 230.8 eps 581 std 0.905 pl -0.0026 vl 0.0053 roll 16s train 349s
+upd 20 steps 43008 ret20 287.9 eps 674 std 0.866 pl -0.0110 vl 0.0374 roll 22s train 483s
+upd 25 steps 53248 ret20 344.7 eps 755 std 0.836 pl -0.0065 vl 0.0682 roll 29s train 608s
+upd 30 steps 63488 ret20 399.8 eps 826 std 0.811 pl 0.0045 vl 0.0201 roll 34s train 708s
+upd 35 steps 73728 ret20 451.4 eps 893 std 0.783 pl 0.0070 vl 0.0107 roll 39s train 803s
+upd 40 steps 83968 ret20 537.0 eps 954 std 0.757 pl -0.0115 vl 0.0079 roll 44s train 892s
+upd 45 steps 94208 ret20 695.4 eps 1004 std 0.751 pl 0.0028 vl 0.0037 roll 50s train 989s
+upd 50 steps 104448 ret20 546.5 eps 1055 std 0.725 pl 0.0032 vl 0.0361 roll 55s train 1117s
+upd 55 steps 114688 ret20 782.3 eps 1095 std 0.707 pl 0.0115 vl 0.0134 roll 62s train 1264s

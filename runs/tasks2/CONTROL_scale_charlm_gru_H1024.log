@@ -3,3 +3,8 @@
   gru H 1024 step 1000 bpc_val 2.155 acc_val 0.5628 | 1548s
   gru H 1024 step 1500 bpc_val 2.154 acc_val 0.5666 | 2141s
   gru H 1024 step 2000 bpc_val 2.167 acc_val 0.5693 | 2642s
+  gru H 1024 step 2500 bpc_val 2.213 acc_val 0.5633 | 3157s
+  gru H 1024 step 3000 bpc_val 2.249 acc_val 0.5648 | 3731s
+  gru H 1024 step 3500 bpc_val 2.256 acc_val 0.5593 | 4258s
+  gru H 1024 step 4000 bpc_val 2.269 acc_val 0.5617 | 4760s
+RESULT CONTROL charlm gru H 1024 steps 4000 best-val step 1500 bpc_test 2.034 acc_test 0.5795 params 3318881 | 4760s
