@@ -65,6 +65,13 @@ flip with prob sigmoid(logit) (own CRN stream) when the synapse is kept or edite
 its last feature (as for recurrent gate-syn synapses). Forward: pre = (sum_drive w x + sum_drive_in
 w_c u_c) * prod_gate sigmoid(w x) * prod_gate_in sigmoid(w_c u_c) + b; 5 flops per gate input
 synapse per step (sigmoid 4 + product 1) on top of the 2 per input synapse.
+--in-layout retino --in-C C (needs --in-vec; motivation: with full in-vec input the reused ICL genome
+stalls at din 400-600, MinAtar N 18-48): obs = C planes of n_pix = din / C pixels. An input-wired HN
+(same rule: born at xx < in_cols) gets input synapses only on the C channels of pixel
+p = (y * in_cols + xx) % n_pix (I/O layout rule, like row % din; also for newborns; nothing inherited),
+init ~U[-1,1]*IN0/sqrt(C). The other entries are 0 and never created (only the syn head edits / cuts
+the existing ones). WIRE/CUT/DIVIDE/DIE unchanged; no pixel or coordinate feature in any obs.
+Forward cost is 2 per nonzero input synapse (2C per input HN) as before.
 --sel-stab 1 (game D1 SEL-STAB, docs/dev_genome_study_2026-12-25.md): WIRE (policy op) still takes its
 count n from the count output (1 + (cnt+1)/2*7.999, <= free slots) and its scale from the amount
 output, g = 1 + amt in (0, 2). Each of the n new synapses gets a source drawn over the WHOLE grid
@@ -136,6 +143,8 @@ class Cfg:
     icl_k: int = 20                   # iclreg: context pairs per episode (episode length k + 1)
     in_vec: int = 0                   # 1: input HNs have one input synapse per channel (vector w_u)
     in_gate: int = 0                  # 1: input synapses have a drive / gate type bit (syn head)
+    in_layout: str = "full"           # in_vec: full (every channel) | retino (C channels of one pixel)
+    in_C: int = 1                     # in_layout retino: channels per pixel (obs = C planes of din/C pixels)
     dyck_k: int = 4                   # dyck: bracket types (input channels 2k, k classes)
     dyck_m: int = 8                   # dyck: max nesting depth
     dyck_T: int = 40                  # dyck: episode length
@@ -220,6 +229,10 @@ class Net:
         self.vec = bool(c.in_vec)
         if self.vec:
             assert c.syn_head and c.delay == 0 and not c.obs_ema, "--in-vec: syn head, no delay/ema"
+        assert c.in_layout in ("full", "retino"), c.in_layout
+        if c.in_layout == "retino":
+            assert self.vec and c.in_C >= 1 and self.din % c.in_C == 0 and c.w_budget <= 0, \
+                "--in-layout retino: in_vec, din % in_C, no w_budget"
         self.wu = np.zeros((n, self.din)) if self.vec else np.zeros(n)
         self.ig = bool(c.in_gate)
         if self.ig:
@@ -320,7 +333,12 @@ class Net:
             self.gtu[i] = 0                                 # input synapses start as drive
         if self.vec:                                        # one input synapse per channel
             self.wu[i] = 0.0
-            if xx < c.in_cols:
+            if xx < c.in_cols and c.in_layout == "retino":    # C channels of pixel(y, xx)
+                C = c.in_C
+                v = np.zeros(self.din)
+                v[self.retino_idx(y, xx)] = (2 * self._u(t, 20_000_000 + i, C) - 1) * c.IN0 / np.sqrt(C)
+                self.wu[i] = v
+            elif xx < c.in_cols:
                 v = (2 * self._u(t, 20_000_000 + i, self.din) - 1) * c.IN0 / np.sqrt(self.din)
                 room = c.w_budget
                 for q in range(self.din):                   # budget clip in channel order
@@ -341,6 +359,23 @@ class Net:
         self.depth[i] = 0
         self.parent[i] = -1
         return i
+
+    def retino_idx(self, y, xx):
+        """--in-layout retino (I/O layout rule): input cell (y, xx), xx < in_cols, reads the in_C
+        channels of pixel p = (y * in_cols + xx) % n_pix of an obs laid out as in_C planes of n_pix
+        pixels (channel index ch * n_pix + p). Decides only which channels exist; values are the
+        newborn's random init and later policy edits."""
+        c = self.cfg
+        npix = self.din // c.in_C
+        p = (int(y) * c.in_cols + int(xx)) % npix
+        return np.arange(c.in_C) * npix + p
+
+    def retino_coverage(self):
+        """Distinct pixels read by alive input-wired HNs (retino layout)."""
+        A = np.flatnonzero(self.alive & (self.pos[:, 1] < self.cfg.in_cols))
+        npix = self.din // self.cfg.in_C
+        nz = self.wu[A] != 0
+        return len({int(np.flatnonzero(r)[0]) % npix for r in nz if r.any()})
 
     def _box(self, i):
         c = self.cfg

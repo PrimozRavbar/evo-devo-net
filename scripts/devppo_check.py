@@ -35,7 +35,8 @@ c = PPO flops per env step, D_dev = development flops per developed net.
 channels (din 600 / 400), 6 discrete actions (categorical head), sticky 0.1, cap 1000; --arm cnn is
 the CONTROL net of baselines/ppo_minatar.py. Measured: with din >= 50 the genome barely divides
 (SI 16x16 N 18, 32x32 N 42-48, raw or standardised obs; Gaussian iid din 50/100/600 -> N 47/20/18 vs
-din 4/11/27 -> 256/256/248).
+din 4/11/27 -> 256/256/248). --in-layout retino (game rule, see game.py): each input HN reads the C
+channels of one pixel (C = 6 SI, 4 Asterix); the rand CONTROL keeps the same rows (permuted).
 Example: python scripts/devppo_check.py --env Ant-v5 --arm dev --grid 16 --steps 20480 --seed 0
 """
 import argparse
@@ -57,6 +58,8 @@ OBS_PRIOR = 8000                      # obs-normaliser prior stream length / cou
 EP_COST = {16: 1.038e9, 32: 2.058e10}  # measured ICL episode cost of the genome (fwd + learn + readout)
 ES_COST = (4306 + 64) * EP_COST[16] + 797 * EP_COST[16] + 797 * EP_COST[32]
 TIME_ORDER_NOTE = "time-ordered dev stream (not used): Hopper N/E 26/11 (16x16), 89/17 (32x32)"
+MINATAR_NOTE = ("in-layout full on MinAtar (not used): genome stalls, SI N 18 (16x16) / 42-48 (32x32), "
+                "Asterix 18 / 48; Gaussian din 50/100/600 -> N 47/20/18")
 
 
 MINATAR_CAP = 1000                    # episode cap (truncation), as baselines/ppo_minatar.py
@@ -136,14 +139,15 @@ def random_obs_stream(env_id, T, seed):
     return np.asarray(O, np.float64), np.asarray(st)
 
 
-def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA, obs_norm=True):
+def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA, obs_norm=True,
+            in_layout="full", in_C=1):
     """Returns (net, info dict, obs mean, obs std). Fixed iid dev stream (random time order)."""
     with open(log) as fh:
         conf = next(json.loads(ln[7:]) for ln in fh if ln.startswith("config "))
     keys = G.Cfg().dict()
     kw = {k: type(keys[k])(conf[k]) for k in keys if k in conf}
     kw.update(GRIDS[grid])
-    kw["fit_alpha"] = 0.0
+    kw.update(fit_alpha=0.0, in_layout=in_layout, in_C=in_C)
     cfg = G.Cfg(**kw)
     spec = G.spec_for(cfg)
     theta = np.load(theta_path)
@@ -166,6 +170,9 @@ def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA, obs_nor
     info = dict(N=net.N, E=net.edges(), P=spec.P, E_in=int((net.wu[net.alive] != 0).sum()),
                 fwd_dev=c["fwd"], learn_dev=c["obs"] + c["pol"], dev_s=round(time.time() - t0, 1),
                 ops=c["ops"].tolist(), T_d=cfg.T_d)
+    if in_layout == "retino":
+        info["retino_coverage"] = net.retino_coverage()
+        info["n_pix"] = din // in_C
     if net.ig:
         info["E_in_gate"] = int(((net.gtu[net.alive] == 1) & (net.wu[net.alive] != 0)).sum())
     if cfg.gate_syn:
@@ -191,7 +198,8 @@ def export(net):
 
 
 def random_like(ex, seed, rho=0.9, IN0=0.5):
-    """CONTROL random net: same n, in-degree multiset, #gate synapses, input mask rows permuted."""
+    """CONTROL random net: same n, in-degree multiset, #gate synapses, input mask rows permuted
+    (retino: the same per-pixel C-channel rows, same coverage), values ~U[-1,1]*IN0/sqrt(row nnz)."""
     rng = np.random.default_rng(1000 + seed)
     n, FI = ex["W"].shape
     din = ex["wu"].shape[1]
@@ -213,7 +221,8 @@ def random_like(ex, seed, rho=0.9, IN0=0.5):
     G.ravel()[rng.choice(fi, int(ex["G"].sum()), replace=False)] = True
     perm = rng.permutation(n)
     mask = ex["wu"][perm] != 0
-    wu = np.where(mask, rng.uniform(-1, 1, (n, din)) * IN0 / np.sqrt(din), 0.0)
+    k = np.maximum(mask.sum(1, keepdims=True), 1)
+    wu = np.where(mask, rng.uniform(-1, 1, (n, din)) * IN0 / np.sqrt(k), 0.0)
     gim = np.flatnonzero(mask.ravel())
     GI = np.zeros((n, din), bool)
     GI.ravel()[rng.choice(gim, int(ex["GI"].sum()), replace=False)] = True
@@ -292,6 +301,11 @@ def torch_modules():
             self.actor = ortho(nn.Linear(n, nact), 0.01)
             self.critic = ortho(nn.Linear(n, 1), 1.0)
             self.logstd = nn.Parameter(torch.zeros(nact))
+
+        def n_eff(self):
+            """Trainable parameters (masked-out input/recurrent entries not counted)."""
+            return self.core.n_params() + sum(q.numel() for q in (*self.actor.parameters(),
+                                                                   *self.critic.parameters(), self.logstd))
 
         def init_state(self, B):
             return self.core.init_state(B)
@@ -411,7 +425,7 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
     ep_ret, rets = np.zeros(ne), []
     tstep, marks, t0 = 0, {}, time.time()
     thr = [float(v) for v in a.thresholds.split(",")]
-    nP = sum(p.numel() for p in agent.parameters())
+    nP = agent.n_eff() if hasattr(agent, "n_eff") else sum(p.numel() for p in agent.parameters())
     t_roll = t_train = 0.0
     for upd in range(n_upd):
         for g in opt.param_groups:
@@ -537,6 +551,8 @@ def main():
     p.add_argument("--arm", choices=["dev", "rand", "mlp", "cnn"], required=True)
     p.add_argument("--grid", type=int, default=16, choices=[16, 32])
     p.add_argument("--hidden", type=int, default=64, help="mlp arm width (size check)")
+    p.add_argument("--in-layout", dest="in_layout", default="full", choices=["full", "retino"],
+                   help="dev/rand arms: game input layout (retino: C channels of one pixel per input HN)")
     p.add_argument("--layers", type=int, default=2, help="mlp arm hidden layers")
     p.add_argument("--ent", type=float, default=0.0, help="entropy coefficient")
     p.add_argument("--reward-norm", dest="reward_norm", type=int, default=1)
@@ -568,7 +584,9 @@ def main():
     os.makedirs(os.path.dirname(a.log), exist_ok=True)
     log = open(a.log, "a")
     log.write("config " + json.dumps(dict(vars(a), label=label, dev_stream="iid (time-shuffled)",
-                                          note=TIME_ORDER_NOTE, ES_COST=ES_COST)) + "\n")
+                                          note=TIME_ORDER_NOTE, ES_COST=ES_COST,
+                                          **({"minatar_note": MINATAR_NOTE} if is_minatar(a.env) else {})))
+              + "\n")
     _, RecAgent, MLPAgent, CNNAgent = torch_modules()
     env = make_env(a.env)
     disc = hasattr(env.action_space, "n")
@@ -589,7 +607,8 @@ def main():
         one = 2 * C * 9 * 16 * (Hs - 2) * (Ws - 2) + 2 * 16 * (Hs - 2) * (Ws - 2) * 128 + 16 * (Hs - 2) * (Ws - 2) + 128
         fwd = 2 * one + 2 * 128 * (nact + 1)
     else:
-        net, info, _, _ = develop(a.env, a.grid, a.seed, obs_norm=bool(a.obs_norm))
+        net, info, _, _ = develop(a.env, a.grid, a.seed, obs_norm=bool(a.obs_norm), in_layout=a.in_layout,
+                                  in_C=env.shape[0] if is_minatar(a.env) else 1)
         ex = export(net)
         head.update(info, export_err=check_export(net, ex))
         if a.arm == "rand":
