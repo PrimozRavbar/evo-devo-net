@@ -1,0 +1,3 @@
+  esn N 500 rho 0.9 in 0.1 lam 0.0001 acc_val 0.3269 bpc_val 4.276 | 10s
+  esn N 500 rho 0.9 in 0.1 lam 0.01 acc_val 0.3148 bpc_val 4.353 | 10s
+  esn N 500 rho 0.9 in 0.1 lam 1.0 acc_val 0.3144 bpc_val 4.397 | 10s
