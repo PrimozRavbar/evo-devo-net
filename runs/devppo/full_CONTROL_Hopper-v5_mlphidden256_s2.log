@@ -28,3 +28,26 @@ upd 120 steps 247808 ret20 1067.0 eps 1584 std 0.555 pl -0.0287 vl 0.0006 roll 6
 upd 125 steps 258048 ret20 1076.2 eps 1613 std 0.544 pl -0.0384 vl 0.0007 roll 63s train 528s
 upd 130 steps 268288 ret20 1138.1 eps 1642 std 0.538 pl -0.0217 vl 0.0002 roll 65s train 540s
 upd 135 steps 278528 ret20 1120.4 eps 1672 std 0.538 pl -0.0059 vl 0.0007 roll 67s train 558s
+upd 140 steps 288768 ret20 1093.4 eps 1702 std 0.532 pl -0.0056 vl 0.0014 roll 69s train 577s
+upd 145 steps 299008 ret20 1048.5 eps 1733 std 0.525 pl 0.0047 vl 0.0003 roll 71s train 593s
+upd 150 steps 309248 ret20 1074.2 eps 1764 std 0.517 pl -0.0701 vl 0.0025 roll 74s train 618s
+upd 155 steps 319488 ret20 1070.7 eps 1795 std 0.511 pl 0.0062 vl 0.0001 roll 77s train 643s
+upd 160 steps 329728 ret20 1106.3 eps 1826 std 0.506 pl -0.0181 vl 0.0002 roll 80s train 670s
+upd 165 steps 339968 ret20 1055.9 eps 1858 std 0.506 pl -0.0431 vl 0.0002 roll 83s train 697s
+upd 170 steps 350208 ret20 1046.7 eps 1891 std 0.500 pl -0.0187 vl 0.0001 roll 85s train 722s
+upd 175 steps 360448 ret20 1149.5 eps 1923 std 0.495 pl -0.0258 vl 0.0007 roll 88s train 750s
+upd 180 steps 370688 ret20 1141.4 eps 1954 std 0.490 pl -0.0096 vl 0.0012 roll 92s train 778s
+upd 185 steps 380928 ret20 1227.0 eps 1981 std 0.489 pl 0.0041 vl 0.0003 roll 95s train 805s
+upd 190 steps 391168 ret20 1172.6 eps 2010 std 0.488 pl -0.0263 vl 0.0003 roll 97s train 830s
+upd 195 steps 401408 ret20 1288.2 eps 2039 std 0.484 pl -0.0372 vl 0.0000 roll 100s train 853s
+upd 200 steps 411648 ret20 1498.2 eps 2063 std 0.479 pl -0.0269 vl 0.0005 roll 102s train 873s
+upd 205 steps 421888 ret20 1232.8 eps 2090 std 0.477 pl -0.0187 vl 0.0007 roll 105s train 899s
+upd 210 steps 432128 ret20 1286.6 eps 2116 std 0.473 pl -0.0045 vl 0.0006 roll 108s train 926s
+upd 215 steps 442368 ret20 1257.8 eps 2141 std 0.469 pl 0.0040 vl 0.0005 roll 111s train 952s
+upd 220 steps 452608 ret20 1349.8 eps 2164 std 0.467 pl -0.0023 vl 0.0007 roll 114s train 977s
+upd 225 steps 462848 ret20 1742.5 eps 2181 std 0.467 pl -0.0255 vl 0.0008 roll 117s train 1001s
+upd 230 steps 473088 ret20 2191.7 eps 2198 std 0.467 pl -0.0244 vl 0.0033 roll 119s train 1017s
+upd 235 steps 483328 ret20 2127.5 eps 2212 std 0.466 pl 0.0128 vl 0.0002 roll 121s train 1035s
+upd 240 steps 493568 ret20 1721.9 eps 2236 std 0.466 pl -0.0026 vl 0.0003 roll 124s train 1062s
+upd 244 steps 501760 ret20 1525.5 eps 2251 std 0.466 pl -0.0049 vl 0.0003 roll 126s train 1082s
+RESULT {"final_ret20": 1525.4700170980632, "marks": {"0.0": 2048, "500.0": 133120, "1000.0": 196608, "2000.0": 464896}, "eps": 2251, "steps": 501760, "wall": 1208.0, "roll_s": 126.4, "train_s": 1081.6, "ppo_flops_per_step": 9009898.9375, "n_params": 138759, "final_det_ret": 2842.6116864876035, "arm": "CONTROL mlp256"}

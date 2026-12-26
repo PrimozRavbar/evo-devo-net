@@ -43,3 +43,11 @@ upd 195 steps 401408 ret20 1407.7 eps 2499 std 0.408 pl -0.0219 vl 0.0008 roll 1
 upd 200 steps 411648 ret20 1376.5 eps 2521 std 0.406 pl 0.0032 vl 0.0003 roll 108s train 730s
 upd 205 steps 421888 ret20 1436.9 eps 2541 std 0.403 pl -0.0181 vl 0.0013 roll 111s train 749s
 upd 210 steps 432128 ret20 1480.3 eps 2563 std 0.403 pl -0.0150 vl 0.0003 roll 113s train 767s
+upd 215 steps 442368 ret20 1643.0 eps 2581 std 0.401 pl -0.0099 vl 0.0092 roll 116s train 784s
+upd 220 steps 452608 ret20 1620.4 eps 2598 std 0.401 pl -0.0044 vl 0.0011 roll 119s train 803s
+upd 225 steps 462848 ret20 1714.2 eps 2615 std 0.400 pl -0.0227 vl 0.0005 roll 121s train 822s
+upd 230 steps 473088 ret20 2151.8 eps 2631 std 0.400 pl -0.0178 vl 0.0056 roll 124s train 840s
+upd 235 steps 483328 ret20 1629.4 eps 2650 std 0.399 pl -0.0130 vl 0.0046 roll 127s train 859s
+upd 240 steps 493568 ret20 1793.9 eps 2666 std 0.398 pl 0.0025 vl 0.0015 roll 129s train 878s
+upd 244 steps 501760 ret20 1992.3 eps 2677 std 0.398 pl 0.0002 vl 0.0016 roll 132s train 893s
+RESULT {"final_ret20": 1992.331689454612, "marks": {"0.0": 2048, "500.0": 241664, "1000.0": 317440, "2000.0": 473088}, "eps": 2677, "steps": 501760, "wall": 1025.0, "roll_s": 131.6, "train_s": 893.3, "ppo_flops_per_step": 690370.9375, "n_params": 10119, "final_det_ret": 2085.2941398554713, "arm": "CONTROL mlp64"}
