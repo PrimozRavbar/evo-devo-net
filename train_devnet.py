@@ -8,6 +8,9 @@ nmse_val, step0 nmse_test, N, E, P, N/P, learn/fwd_dev breakdown.
 --task dyck (bounded Dyck, tasks2/dyck.py): fitness val accuracy; TEST line: acc_test, acc_val,
 step0 acc_test, same breakdown.
 --task parity (delayed n-bit parity, tasks2/parity.py): as dyck.
+--task charlm (tiny Shakespeare next char, tasks2/charlm.py): fitness val accuracy (ridge on states);
+it lines also log bpc_val, input-group coverage and the input-active fraction; TEST line: acc_test,
+bpc_test, step0 acc_test, same breakdown, CONTROL refs. Use with --in-vec --in-layout group --in-C 5.
 --task suite (--suite iclreg,dyck,parity): one development per evaluation on the interleaved member
 streams; fitness = mean normalised s over the members (tasks2/suite_ref.py); it lines log per-task
 val loss and s of the top parent; TEST scores every member on its fixed test seed.
@@ -61,9 +64,17 @@ def load_init_theta(path, P):
 def test_score(cfg, r):
     """(name, value) of the task's main TEST score."""
     k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
-         "suite": "s_test", "mg": "vpt_inst_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
+         "suite": "s_test", "mg": "vpt_inst_test", "charlm": "acc_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
                                                        else "nrmse_test")
     return k, r[k]
+
+
+def charlm_conf():
+    from evo_devo_net.tasks2 import charlm as CL
+    return {"charlm_vocab_perm_seed": CL.VOCAB_PERM_SEED, "charlm_vocab_perm": CL.data()[4].tolist(),
+            "charlm_split": f"fit {CL.N_FIT} val {CL.N_VAL} test {CL.N_TEST} wash {CL.WASH}",
+            "charlm_refs": CL.REFS,
+            "charlm_note": "in-layout full (not used): genome stalls at din 65, N 18-20 (16x16) / 50-58 (32x32)"}
 
 
 def _init(cfgs):
@@ -83,6 +94,8 @@ def _work(job):
         return G.episode_icl(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "dyck":
         return G.episode_dyck(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task == "charlm":
+        return G.episode_charlm(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "forage":
@@ -148,7 +161,8 @@ def main():
                                 + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else ""), "es": "elite_ga",
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
-                                "init_theta_src": a.init_theta or None}))
+                                "init_theta_src": a.init_theta or None,
+                                **(charlm_conf() if cfg.task == "charlm" else {})}))
     pool = Pool(a.workers, _init, (cfgs,)) if a.workers > 1 else None
     if pool is None:
         _init(cfgs)
@@ -294,9 +308,12 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
-        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity"):
+        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm"):
+            cl = (f"| top bpc_val {np.mean([r['bpc_val'] for r in top]):.3f} coverage "
+                  f"{np.mean([r.get('coverage', 0) for r in top]):.1f} in_active "
+                  f"{np.mean([r['in_active'] for r in top]):.3f} " if cfg.task == "charlm" else "")
             logit(f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median "
-                f"{np.median(sc):.4f} | top N {np.mean([r['N'] for r in top]):.0f} E "
+                f"{np.median(sc):.4f} {cl}| top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
                 f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
                 f"{top[0]['fail']} syn_ops {top[0]['syn_ops']} | pop N mean "
@@ -410,6 +427,25 @@ def main():
             f"readout_flops {r['readout']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step "
             f"{r['fwd_step']}{gstr([r])} | depth_strong(|w|>=0.5) {r['depth_strong']} lineage_max "
             f"{r['lineage_max']} | total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task == "charlm":
+        from evo_devo_net.tasks2 import charlm as CL
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        log(f"TEST top parent (dev seed {G.CHARLM_DEV_TEST_SEED}, fixed segments seed {CL.CHARLM_SEED}, "
+            f"fit/val/test {CL.N_FIT}/{CL.N_VAL}/{CL.N_TEST}): acc_test {r['acc_test']:.4f} bpc_test "
+            f"{r['bpc_test']:.3f} acc_val {r['acc_val']:.4f} alpha {r['alpha']:.0e} temp {r['temp']} | step0 "
+            f"(seed net, readout only) acc_test {r['step0_acc_test']:.4f} N0 {r['step0_N']} | N {r['N']} "
+            f"E {r['E']} E_in {r.get('E_in', 0)} coverage {r.get('coverage', 0)} in_active "
+            f"{r['in_active']:.3f} P {spec.P} N/P {r['N'] / spec.P:.2f} | learn/fwd_dev "
+            f"{r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
+            f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "
+            f"{ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) readout_flops {r['readout']:.3g} "
+            f"readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step {r['fwd_step']}{gstr([r])} | {CL.REFS} "
+            f"| total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:

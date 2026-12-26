@@ -72,6 +72,13 @@ p = (y * in_cols + xx) % n_pix (I/O layout rule, like row % din; also for newbor
 init ~U[-1,1]*IN0/sqrt(C). The other entries are 0 and never created (only the syn head edits / cuts
 the existing ones). WIRE/CUT/DIVIDE/DIE unchanged; no pixel or coordinate feature in any obs.
 Forward cost is 2 per nonzero input synapse (2C per input HN) as before.
+--in-layout group --in-C C (same rule, motivation: the genome also stalls at din 65 with full in-vec,
+charlm N 18-58): channels are split into din / C fixed consecutive groups; the input HN reads group
+(y * in_cols + xx) % (din / C). The HN summary o[15] = sum |w_u| costs 2 per own synapse.
+--task charlm (tasks2/charlm.py): develop on one-hot chars (fixed seeded vocab permutation as
+channel order) of tiny Shakespeare from a seeded train offset, freeze, ridge from each state to the
+next char (fit 20k train chars, alpha by val accuracy on 5k val chars); score = val accuracy, bpc
+logged (temperature softmax).
 --sel-stab 1 (game D1 SEL-STAB, docs/dev_genome_study_2026-12-25.md): WIRE (policy op) still takes its
 count n from the count output (1 + (cnt+1)/2*7.999, <= free slots) and its scale from the amount
 output, g = 1 + amt in (0, 2). Each of the n new synapses gets a source drawn over the WHOLE grid
@@ -143,8 +150,8 @@ class Cfg:
     icl_k: int = 20                   # iclreg: context pairs per episode (episode length k + 1)
     in_vec: int = 0                   # 1: input HNs have one input synapse per channel (vector w_u)
     in_gate: int = 0                  # 1: input synapses have a drive / gate type bit (syn head)
-    in_layout: str = "full"           # in_vec: full (every channel) | retino (C channels of one pixel)
-    in_C: int = 1                     # in_layout retino: channels per pixel (obs = C planes of din/C pixels)
+    in_layout: str = "full"           # in_vec: full (every channel) | retino (C channels of one pixel) | group
+    in_C: int = 1                     # retino: channels per pixel; group: channels per consecutive group
     dyck_k: int = 4                   # dyck: bracket types (input channels 2k, k classes)
     dyck_m: int = 8                   # dyck: max nesting depth
     dyck_T: int = 40                  # dyck: episode length
@@ -169,6 +176,9 @@ def input_dim_for(cfg):
         return 2 * cfg.dyck_k
     if cfg.task == "parity":
         return 1
+    if cfg.task == "charlm":
+        from evo_devo_net.tasks2.charlm import input_dim
+        return input_dim()
     if cfg.task == "forage":
         from evo_devo_net.tasks2.forage import input_dim
         return input_dim(cfg.forage_mode)
@@ -229,10 +239,10 @@ class Net:
         self.vec = bool(c.in_vec)
         if self.vec:
             assert c.syn_head and c.delay == 0 and not c.obs_ema, "--in-vec: syn head, no delay/ema"
-        assert c.in_layout in ("full", "retino"), c.in_layout
-        if c.in_layout == "retino":
+        assert c.in_layout in ("full", "retino", "group"), c.in_layout
+        if c.in_layout != "full":
             assert self.vec and c.in_C >= 1 and self.din % c.in_C == 0 and c.w_budget <= 0, \
-                "--in-layout retino: in_vec, din % in_C, no w_budget"
+                "--in-layout retino/group: in_vec, din % in_C, no w_budget"
         self.wu = np.zeros((n, self.din)) if self.vec else np.zeros(n)
         self.ig = bool(c.in_gate)
         if self.ig:
@@ -333,7 +343,7 @@ class Net:
             self.gtu[i] = 0                                 # input synapses start as drive
         if self.vec:                                        # one input synapse per channel
             self.wu[i] = 0.0
-            if xx < c.in_cols and c.in_layout == "retino":    # C channels of pixel(y, xx)
+            if xx < c.in_cols and c.in_layout != "full":      # C channels of pixel / group (y, xx)
                 C = c.in_C
                 v = np.zeros(self.din)
                 v[self.retino_idx(y, xx)] = (2 * self._u(t, 20_000_000 + i, C) - 1) * c.IN0 / np.sqrt(C)
@@ -361,21 +371,34 @@ class Net:
         return i
 
     def retino_idx(self, y, xx):
-        """--in-layout retino (I/O layout rule): input cell (y, xx), xx < in_cols, reads the in_C
-        channels of pixel p = (y * in_cols + xx) % n_pix of an obs laid out as in_C planes of n_pix
-        pixels (channel index ch * n_pix + p). Decides only which channels exist; values are the
-        newborn's random init and later policy edits."""
+        """--in-layout retino / group (I/O layout rule): input cell (y, xx), xx < in_cols, gets unit
+        k = (y * in_cols + xx) % n_units, n_units = din / in_C. retino: the in_C channels of pixel k
+        of an obs laid out as in_C planes of n_units pixels (channel ch * n_units + k); group: the
+        in_C consecutive channels k * in_C .. k * in_C + in_C - 1. Decides only which channels
+        exist; values are the newborn's random init and later policy edits."""
         c = self.cfg
-        npix = self.din // c.in_C
-        p = (int(y) * c.in_cols + int(xx)) % npix
-        return np.arange(c.in_C) * npix + p
+        nu = self.din // c.in_C
+        k = (int(y) * c.in_cols + int(xx)) % nu
+        if c.in_layout == "group":
+            return k * c.in_C + np.arange(c.in_C)
+        return np.arange(c.in_C) * nu + k
 
     def retino_coverage(self):
-        """Distinct pixels read by alive input-wired HNs (retino layout)."""
+        """Distinct pixels (retino) / groups (group) read by alive input-wired HNs."""
         A = np.flatnonzero(self.alive & (self.pos[:, 1] < self.cfg.in_cols))
-        npix = self.din // self.cfg.in_C
+        nu = self.din // self.cfg.in_C
         nz = self.wu[A] != 0
-        return len({int(np.flatnonzero(r)[0]) % npix for r in nz if r.any()})
+        unit = (lambda j: j // self.cfg.in_C) if self.cfg.in_layout == "group" else (lambda j: j % nu)
+        return len({int(unit(np.flatnonzero(r)[0])) for r in nz if r.any()})
+
+    def input_active_frac(self, U):
+        """Fraction of (step, alive input HN) pairs with a nonzero input on the HN's own channels
+        over the input stream U (T, din) (logging only)."""
+        A = np.flatnonzero(self.alive & self.inp(np.arange(self.cap)))
+        if not len(A):
+            return 0.0
+        M = (self.wu[A] != 0).astype(float)
+        return float(((np.asarray(U) != 0).astype(float) @ M.T > 0).mean())
 
     def _box(self, i):
         c = self.cfg
@@ -680,7 +703,8 @@ class Net:
         o[:, 14] = self.b[ids]
         if self.vec:                                        # per-HN summary sum |w_u|
             o[:, 15] = np.abs(self.wu[ids]).sum(1)
-            fl += len(ids) * 2 * self.din
+            fl += (len(ids) * 2 * self.din if self.cfg.in_layout == "full"
+                   else 2 * int((self.wu[ids] != 0).sum()))         # retino / group: own synapses
         else:
             o[:, 15] = self.wu[ids]
         fl += len(ids) * 10
@@ -1176,11 +1200,20 @@ class Net:
         gi = (self.gtu[A] == 1) & (self.wu[A] != 0)
         if not gi.any():
             return None
-        Wg = self.wu[A].copy()
+        import scipy.sparse as sp
+        rr, cc = np.nonzero(gi)                             # gate input synapses only (sparse)
+        wg = self.wu[A][rr, cc]
+        n = len(A)
+        Sc = sp.csr_matrix((np.ones(len(rr)), (np.arange(len(rr)), rr)), shape=(len(rr), n))
 
-        def gin(U):
-            Z = np.asarray(U, np.float64)[..., None, :] * Wg      # (..., n, din)
-            return np.prod(np.where(gi, 1 / (1 + np.exp(-Z)), 1.0), -1)
+        def gin(U, blk=1024):
+            U = np.asarray(U, np.float64)
+            Uf = U.reshape(-1, U.shape[-1])
+            out = np.empty((len(Uf), n))
+            for i in range(0, len(Uf), blk):                # prod sigmoid = exp(sum log sigmoid)
+                Z = Uf[i:i + blk, cc] * wg
+                out[i:i + blk] = np.exp((-np.logaddexp(0.0, -Z)) @ Sc)
+            return out.reshape(U.shape[:-1] + (n,))
 
         return gin
 
@@ -1695,6 +1728,39 @@ def episode_dyck(theta, spec, cfg, ep_seed, test=False):
     _gate_out(net, out)
     if test:
         out.update(acc_test=ev["acc_test"], majority_test=ev["majority_test"])
+    return out
+
+
+# ---------------------------------------------------------------- task: char-level LM
+CHARLM_DEV_TEST_SEED = 2031           # fixed development stream for the reported test
+
+
+def episode_charlm(theta, spec, cfg, ep_seed, test=False):
+    """Develop on T_d one-hot chars (tasks2/charlm.py, own dev seed), freeze, run the frozen net from
+    x = 0 on the readout segments, ridge to the next char. Training: data from the episode's data
+    seed, score = val accuracy. test=True: fixed dev stream CHARLM_DEV_TEST_SEED, fixed segments
+    CL.CHARLM_SEED; reports test acc / bpc and the step-0 (seed net, readout only) test acc."""
+    from evo_devo_net.tasks2 import charlm as CL
+    dseed, rseed = (CHARLM_DEV_TEST_SEED, CL.CHARLM_SEED) if test else data_seeds(ep_seed)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        s0, _ = net.frozen()
+        r0 = CL.evaluate_charlm(s0, rseed, True)
+        out.update(step0_acc_test=r0["acc_test"], step0_bpc_test=r0["bpc_test"], step0_N=net.N)
+    U = CL.dev_stream(cfg.T_d, dseed)
+    net.develop(theta, spec, U)
+    net.frozen_flag = True                          # scoring: any write asserts
+    sf, fwd_step = net.frozen()
+    ev = CL.evaluate_charlm(sf, rseed, test)
+    _common_out(net, cfg, out)
+    out.update(score=ev["acc_val"], acc_val=ev["acc_val"], bpc_val=ev["bpc_val"], alpha=ev["alpha"],
+               temp=ev["temp"], fwd=net.cnt["fwd"] + fwd_step * ev["T"], fwd_step=fwd_step,
+               readout=ev["readout_flops"], in_active=net.input_active_frac(U))
+    if cfg.in_layout != "full":
+        out["coverage"] = net.retino_coverage()
+    if test:
+        out.update(acc_test=ev["acc_test"], bpc_test=ev["bpc_test"])
     return out
 
 

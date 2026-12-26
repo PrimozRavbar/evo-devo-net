@@ -54,3 +54,27 @@ def test_retino_layout():
         else:
             assert len(nz) == 0
     assert net.retino_coverage() >= 1
+
+
+def test_group_layout_and_charlm():
+    """--in-layout group: input HN reads C consecutive channels of group (y*in_cols+xx) % (din/C);
+    charlm: fixed vocab permutation, episode runs with the layout and logs coverage / in_active."""
+    from evo_devo_net.devnet import game as G
+    from evo_devo_net.tasks2 import charlm as CL
+    perm = CL.data()[4]
+    assert sorted(perm.tolist()) == list(range(65))
+    assert np.array_equal(perm, np.random.default_rng(CL.VOCAB_PERM_SEED).permutation(65))
+    cfg = G.Cfg(H=8, W=8, in_cols=8, K=50, T_d=300, WIN=10, in_vec=1, syn_head=1, gate=1, gate_syn=1,
+                in_gate=1, hidden=8, in_layout="group", in_C=5, task="charlm")
+    net = G.Net(cfg, 0)
+    for i in np.flatnonzero(net.alive):
+        y, xx = net.pos[i]
+        nz = np.flatnonzero(net.wu[i])
+        if xx < cfg.in_cols:
+            g = (y * cfg.in_cols + xx) % 13
+            assert set(nz) <= set(range(5 * g, 5 * g + 5)) and len(nz) >= 4
+    spec = G.spec_for(cfg)
+    th = np.random.default_rng(0).standard_normal(spec.P) * 0.1
+    r = G.episode_charlm(th, spec, cfg, 1)
+    assert 0 <= r["acc_val"] <= 1 and r["coverage"] >= 1 and 0 <= r["in_active"] <= 1
+    assert r["readout"] > 0 and r["learn"] > 0
