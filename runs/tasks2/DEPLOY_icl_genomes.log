@@ -18,3 +18,6 @@ s1 DEPLOY theta /tmp/claude-0/s/020877080016/scratchpad/IG_s1_now.npz | H 64 W 6
 DEPLOY theta runs/devnet/G1synGgsIGall_icld2_screen_s0_ckpt_it58_frozen.npz | H 16 W 16 in_cols 16 T_d 2000 K 100 task iclreg | N 256 E 1051 P 321 N/P 0.80 | nmse_val 0.2128 nmse_test 0.2067 alpha 1e-07 step0 nmse_test 1.0163 | learn/fwd_dev 0.444 re
 DEPLOY theta runs/devnet/G1synGgsIGall_icld2_screen_s0_ckpt_it58_frozen.npz | H 32 W 32 in_cols 32 T_d 8000 K 100 task iclreg | N 1024 E 9414 P 321 N/P 3.19 | nmse_val 0.2309 nmse_test 0.2241 alpha 1e-08 step0 nmse_test 1.0163 | learn/fwd_dev 0.277 r
 DEPLOY theta runs/devnet/G1synGgsIGall_icld2_screen_s0_ckpt_it58_frozen.npz | H 64 W 64 in_cols 64 T_d 8000 K 100 task iclreg | N 4096 E 36917 P 321 N/P 12.76 | nmse_val 0.2787 nmse_test 0.2761 alpha 1e-06 step0 nmse_test 1.0163 | learn/fwd_dev 0.283
+# SFIG2 s0 ckpt at it 6, unchanged
+DEPLOY SFIG2 s0 it6 | H 32 in_cols 32 T_d 8000 | N 1024 | nmse_val 0.1862 nmse_test 0.2025
+DEPLOY SFIG2 s0 it6 | H 64 in_cols 64 T_d 8000 | N 4096 | nmse_val 0.1960 nmse_test 0.2150
