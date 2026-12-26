@@ -145,3 +145,4 @@ upd 705 steps 1445888 ret20 11.1 eps 20296 ent 0.898 pl -0.0010 vl 0.3823 roll 6
 upd 710 steps 1456128 ret20 8.7 eps 20417 ent 0.798 pl -0.0103 vl 1.0275 roll 628s train 5916s
 upd 715 steps 1466368 ret20 10.7 eps 20533 ent 0.856 pl -0.0022 vl 0.4462 roll 632s train 5958s
 upd 720 steps 1476608 ret20 9.4 eps 20643 ent 0.827 pl -0.0015 vl 0.5665 roll 636s train 5997s
+upd 725 steps 1486848 ret20 10.4 eps 20755 ent 0.865 pl -0.0014 vl 0.9382 roll 640s train 6029s
