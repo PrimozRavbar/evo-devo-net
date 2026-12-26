@@ -21,3 +21,4 @@ DEPLOY theta runs/devnet/G1synGgsIGall_icld2_screen_s0_ckpt_it58_frozen.npz | H 
 # SFIG2 s0 ckpt at it 6, unchanged
 DEPLOY SFIG2 s0 it6 | H 32 in_cols 32 T_d 8000 | N 1024 | nmse_val 0.1862 nmse_test 0.2025
 DEPLOY SFIG2 s0 it6 | H 64 in_cols 64 T_d 8000 | N 4096 | nmse_val 0.1960 nmse_test 0.2150
+DEPLOY theta runs/devnet/SFIG2_icld2_screen_s0_theta.npy | H 64 W 64 in_cols 64 T_d 8000 K 100 task iclreg | N 4096 E 34415 P 321 N/P 12.76 | nmse_val 0.1896 nmse_test 0.1861 alpha 1e-08 step0 nmse_test 1.0163 | learn/fwd_dev 0.35
