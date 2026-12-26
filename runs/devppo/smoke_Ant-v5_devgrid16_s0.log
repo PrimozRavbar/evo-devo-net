@@ -1,0 +1,6 @@
+config {"env": "Ant-v5", "arm": "dev", "grid": 16, "dev_stream": "shuffled", "hidden": 64, "steps": 20480, "seed": 0, "num_envs": 8, "rollout": 256, "chunk": 32, "epochs": 4, "minibatches": 4, "lr": 0.0003, "gamma": 0.99, "lam": 0.95, "clip": 0.2, "vf": 0.5, "thresholds": "0,500,1000,2000", "eval_eps": 5, "log_every": 5, "log": "runs/devppo/smoke_Ant-v5_devgrid16_s0.log"}
+HEAD {"N": 176, "E": 66, "P": 321, "E_in": 4751, "fwd_dev": 15302947.0, "learn_dev": 9138315.0, "dev_s": 0.7, "ops": [0, 166, 66, 0, 0, 0, 273, 0, 541], "T_d": 2000, "stream": "shuffled", "E_in_gate": 1759, "E_gate": 60, "export_err": 2.220446049250313e-16, "fwd_net": 20137, "n_core": 5169, "step0_det_ret": 991.679373924183, "fwd_per_step": 23305}
+upd 0 steps 2048 ret20 -61.3 eps 28 std 1.000 pl -0.0034 vl 0.5859 roll 1s train 4s
+upd 5 steps 12288 ret20 -53.0 eps 145 std 0.995 pl 0.0005 vl 0.0567 roll 11s train 24s
+upd 9 steps 20480 ret20 -36.9 eps 254 std 0.994 pl -0.0002 vl 0.0407 roll 20s train 40s
+RESULT {"final_ret20": -36.91693686361793, "marks": {}, "eps": 254, "steps": 20480, "wall": 59.3, "roll_s": 19.5, "train_s": 39.8, "ppo_flops_per_step": 303708.828125, "n_params": 9521, "final_det_ret": 989.1279362652689, "dev_flops_total": 24441262.0, "dev_flops_per_ppo_step": 1193.42099609375}

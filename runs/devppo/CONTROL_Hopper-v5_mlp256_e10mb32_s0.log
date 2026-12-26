@@ -1,0 +1,34 @@
+config {"env": "Hopper-v5", "arm": "mlp", "grid": 16, "dev_stream": "shuffled", "hidden": 256, "steps": 307200, "seed": 0, "num_envs": 8, "rollout": 256, "chunk": 16, "epochs": 10, "minibatches": 32, "lr": 0.0003, "gamma": 0.99, "lam": 0.95, "clip": 0.2, "vf": 0.5, "thresholds": "0,500,1000,2000", "eval_eps": 5, "log_every": 5, "log": "runs/devppo/CONTROL_Hopper-v5_mlp256_e10mb32_s0.log"}
+HEAD {"step0_det_ret": 168.94401960499573, "fwd_per_step": 283648}
+upd 0 steps 2048 ret20 22.0 eps 103 std 0.994 pl -0.0023 vl 0.1200 roll 0s train 3s
+upd 5 steps 12288 ret20 122.0 eps 334 std 0.957 pl -0.0328 vl 0.2768 roll 3s train 25s
+upd 10 steps 22528 ret20 216.3 eps 456 std 0.936 pl -0.0008 vl 0.0175 roll 5s train 41s
+upd 15 steps 32768 ret20 222.1 eps 562 std 0.881 pl -0.0158 vl 0.0019 roll 6s train 55s
+upd 20 steps 43008 ret20 282.2 eps 660 std 0.831 pl 0.0156 vl 0.0015 roll 8s train 66s
+upd 25 steps 53248 ret20 349.0 eps 743 std 0.813 pl -0.0597 vl 0.0050 roll 10s train 81s
+upd 30 steps 63488 ret20 397.6 eps 815 std 0.798 pl 0.0057 vl 0.0026 roll 12s train 100s
+upd 35 steps 73728 ret20 424.4 eps 883 std 0.773 pl -0.0098 vl 0.0016 roll 14s train 115s
+upd 40 steps 83968 ret20 521.4 eps 943 std 0.757 pl -0.0498 vl 0.0136 roll 16s train 136s
+upd 45 steps 94208 ret20 677.6 eps 992 std 0.745 pl 0.0038 vl 0.0027 roll 19s train 156s
+upd 50 steps 104448 ret20 894.4 eps 1028 std 0.732 pl -0.0221 vl 0.0041 roll 21s train 179s
+upd 55 steps 114688 ret20 849.0 eps 1061 std 0.719 pl -0.0279 vl 0.0043 roll 24s train 200s
+upd 60 steps 124928 ret20 1125.1 eps 1091 std 0.707 pl -0.0028 vl 0.0018 roll 26s train 220s
+upd 65 steps 135168 ret20 1352.3 eps 1114 std 0.692 pl -0.0244 vl 0.0014 roll 28s train 235s
+upd 70 steps 145408 ret20 1455.8 eps 1135 std 0.673 pl -0.0008 vl 0.0021 roll 30s train 255s
+upd 75 steps 155648 ret20 1478.0 eps 1156 std 0.657 pl -0.0306 vl 0.0007 roll 32s train 277s
+upd 80 steps 165888 ret20 1607.5 eps 1172 std 0.648 pl -0.0012 vl 0.0008 roll 35s train 301s
+upd 85 steps 176128 ret20 1828.7 eps 1191 std 0.640 pl 0.0045 vl 0.0061 roll 38s train 320s
+upd 90 steps 186368 ret20 1832.1 eps 1209 std 0.635 pl -0.0277 vl 0.0015 roll 40s train 339s
+upd 95 steps 196608 ret20 2065.0 eps 1224 std 0.628 pl -0.0400 vl 0.0015 roll 42s train 362s
+upd 100 steps 206848 ret20 2224.9 eps 1237 std 0.619 pl -0.0102 vl 0.0017 roll 45s train 385s
+upd 105 steps 217088 ret20 2049.8 eps 1252 std 0.605 pl -0.0199 vl 0.0019 roll 48s train 412s
+upd 110 steps 227328 ret20 2461.6 eps 1268 std 0.601 pl -0.0184 vl 0.0026 roll 50s train 433s
+upd 115 steps 237568 ret20 1980.6 eps 1283 std 0.597 pl -0.0221 vl 0.0035 roll 53s train 462s
+upd 120 steps 247808 ret20 1665.6 eps 1303 std 0.589 pl -0.0242 vl 0.0009 roll 56s train 485s
+upd 125 steps 258048 ret20 1995.9 eps 1318 std 0.584 pl -0.0167 vl 0.0016 roll 58s train 500s
+upd 130 steps 268288 ret20 2185.1 eps 1333 std 0.582 pl -0.0083 vl 0.0025 roll 60s train 515s
+upd 135 steps 278528 ret20 2391.6 eps 1350 std 0.580 pl 0.0028 vl 0.0021 roll 62s train 532s
+upd 140 steps 288768 ret20 2315.4 eps 1362 std 0.580 pl -0.0249 vl 0.2684 roll 64s train 550s
+upd 145 steps 299008 ret20 2303.2 eps 1379 std 0.579 pl -0.0065 vl 0.0008 roll 65s train 564s
+upd 149 steps 307200 ret20 1710.4 eps 1390 std 0.578 pl -0.0147 vl 0.0005 roll 67s train 576s
+RESULT {"final_ret20": 1710.3555229862427, "marks": {"0.0": 2048, "500.0": 83968, "1000.0": 122880, "2000.0": 194560}, "eps": 1390, "steps": 307200, "wall": 642.6, "roll_s": 66.9, "train_s": 575.7, "ppo_flops_per_step": 9009898.9375, "n_params": 138759, "final_det_ret": 3319.014474913272}

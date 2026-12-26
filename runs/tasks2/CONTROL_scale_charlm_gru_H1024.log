@@ -1,1 +1,4 @@
   gru H 1024 step 0 bpc_val 6.024 acc_val 0.0368 | 35s
+  gru H 1024 step 500 bpc_val 2.210 acc_val 0.5453 | 734s
+  gru H 1024 step 1000 bpc_val 2.155 acc_val 0.5628 | 1548s
+  gru H 1024 step 1500 bpc_val 2.154 acc_val 0.5666 | 2141s

@@ -1,0 +1,6 @@
+config {"env": "Hopper-v5", "arm": "dev", "grid": 16, "dev_stream": "shuffled", "hidden": 64, "steps": 6144, "seed": 0, "num_envs": 8, "rollout": 256, "chunk": 16, "epochs": 10, "minibatches": 32, "lr": 0.0003, "gamma": 0.99, "lam": 0.95, "clip": 0.2, "vf": 0.5, "thresholds": "0,500,1000,2000", "eval_eps": 5, "log_every": 1, "log": "runs/devppo/smoke_Hopper-v5_dev16_e10mb32_s0.log"}
+HEAD {"N": 256, "E": 424, "P": 321, "E_in": 2815, "fwd_dev": 14687762.0, "learn_dev": 8823821.0, "dev_s": 0.8, "ops": [1, 608, 426, 0, 0, 4, 433, 0, 819], "T_d": 2000, "stream": "shuffled", "E_in_gate": 854, "E_gate": 409, "export_err": 2.220446049250313e-16, "fwd_net": 14841, "n_core": 3751, "step0_det_ret": 99.6683286825946, "fwd_per_step": 16889}
+upd 0 steps 2048 ret20 18.1 eps 104 std 0.990 pl -0.0121 vl 0.1134 roll 0s train 6s
+upd 1 steps 4096 ret20 37.5 eps 175 std 0.985 pl -0.0220 vl 0.6830 roll 1s train 19s
+upd 2 steps 6144 ret20 29.1 eps 237 std 0.983 pl -0.0103 vl 0.3612 roll 2s train 31s
+RESULT {"final_ret20": 29.094657353091737, "marks": {"0.0": 2048}, "eps": 237, "steps": 6144, "wall": 33.2, "roll_s": 2.0, "train_s": 31.2, "ppo_flops_per_step": 536769.9375, "n_params": 8455, "final_det_ret": 99.14703366519414, "dev_flops_total": 23511583.0, "dev_flops_per_ppo_step": 3826.7550455729165}
