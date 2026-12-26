@@ -1,2 +1,10 @@
   gru H 64 step 0 bpc_val 6.019 acc_val 0.0215 | 3s
   gru H 64 step 500 bpc_val 2.884 acc_val 0.4187 | 15s
+  gru H 64 step 1000 bpc_val 2.723 acc_val 0.4467 | 28s
+  gru H 64 step 1500 bpc_val 2.629 acc_val 0.4639 | 41s
+  gru H 64 step 2000 bpc_val 2.584 acc_val 0.4726 | 56s
+  gru H 64 step 2500 bpc_val 2.558 acc_val 0.4799 | 67s
+  gru H 64 step 3000 bpc_val 2.525 acc_val 0.4867 | 81s
+  gru H 64 step 3500 bpc_val 2.509 acc_val 0.4906 | 92s
+  gru H 64 step 4000 bpc_val 2.501 acc_val 0.4912 | 101s
+RESULT CONTROL charlm gru H 64 steps 4000 best-val step 4000 bpc_test 2.390 acc_test 0.5042 params 25121 | 101s

@@ -1,1 +1,5 @@
   gru H 256 step 0 bpc_val 6.018 acc_val 0.0095 | 4s
+  gru H 256 step 500 bpc_val 2.457 acc_val 0.4982 | 50s
+  gru H 256 step 1000 bpc_val 2.300 acc_val 0.5306 | 105s
+  gru H 256 step 1500 bpc_val 2.208 acc_val 0.5474 | 164s
+  gru H 256 step 2000 bpc_val 2.173 acc_val 0.5531 | 228s

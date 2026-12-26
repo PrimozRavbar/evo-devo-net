@@ -1,2 +1,4 @@
   gru H 512 k 8 m 16 T 100 step 250 loss 0.485 acc_val 0.8000 | 307s
   gru H 512 k 8 m 16 T 100 step 500 loss 0.506 acc_val 0.8340 | 583s
+  gru H 512 k 8 m 16 T 100 step 750 loss 0.405 acc_val 0.8660 | 822s
+CUT by main session: trend already flat at smaller H; cores reassigned to genome deploys.
