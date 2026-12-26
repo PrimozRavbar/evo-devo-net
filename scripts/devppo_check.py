@@ -31,6 +31,11 @@ G1synGgsIGall_icld2_screen_s0 up to it 58 (4306 logged episodes + 64 rs-init) + 
 (upper bound: early generations had smaller N). Amortisation: reuses needed
 k >= ES_COST / (S_scratch * c_scratch - (S_dev * c_dev + D_dev)), S = env steps to a threshold,
 c = PPO flops per env step, D_dev = development flops per developed net.
+--env minatar:<game> (space_invaders, asterix): obs = flattened (C,10,10) binary screen as input
+channels (din 600 / 400), 6 discrete actions (categorical head), sticky 0.1, cap 1000; --arm cnn is
+the CONTROL net of baselines/ppo_minatar.py. Measured: with din >= 50 the genome barely divides
+(SI 16x16 N 18, 32x32 N 42-48, raw or standardised obs; Gaussian iid din 50/100/600 -> N 47/20/18 vs
+din 4/11/27 -> 256/256/248).
 Example: python scripts/devppo_check.py --env Ant-v5 --arm dev --grid 16 --steps 20480 --seed 0
 """
 import argparse
@@ -54,11 +59,63 @@ ES_COST = (4306 + 64) * EP_COST[16] + 797 * EP_COST[16] + 797 * EP_COST[32]
 TIME_ORDER_NOTE = "time-ordered dev stream (not used): Hopper N/E 26/11 (16x16), 89/17 (32x32)"
 
 
+MINATAR_CAP = 1000                    # episode cap (truncation), as baselines/ppo_minatar.py
+MINATAR_STICKY = 0.1
+
+
+def _minatar_cls():
+    import gymnasium as gym
+
+    class MinAtarGym(gym.Env):
+        """MinAtar game as a gymnasium env: obs = flattened (C, 10, 10) binary screen (float),
+        6 discrete actions, sticky 0.1, cap 1000 steps (truncation). Same protocol as the CONTROL
+        baselines/ppo_minatar.py runs."""
+
+        def __init__(self, game):
+            from minatar import Environment
+            self.env = Environment(game, sticky_action_prob=MINATAR_STICKY)
+            Hs, Ws, C = self.env.state_shape()
+            self.shape = (C, Hs, Ws)
+            self.observation_space = gym.spaces.Box(0.0, 1.0, (C * Hs * Ws,), np.float64)
+            self.action_space = gym.spaces.Discrete(6)
+            self.n = 0
+
+        def _obs(self):
+            return np.transpose(self.env.state(), (2, 0, 1)).astype(np.float64).ravel()
+
+        def reset(self, seed=None, options=None):
+            if seed is not None:
+                self.env.seed(int(seed))
+            self.env.reset()
+            self.n = 0
+            return self._obs(), {}
+
+        def step(self, act):
+            r, term = self.env.act(int(act))
+            self.n += 1
+            return self._obs(), float(r), bool(term), (not term) and self.n >= MINATAR_CAP, {}
+
+    return MinAtarGym
+
+
+def is_minatar(env_id):
+    return env_id.startswith("minatar:")
+
+
 def make_env(env_id, **kw):
     import gymnasium as gym
+    if is_minatar(env_id):
+        return _minatar_cls()(env_id.split(":", 1)[1])
     if env_id.startswith("Ant"):
         kw.setdefault("include_cfrc_ext_in_observation", False)
     return gym.make(env_id, **kw)
+
+
+def rand_action(env, rng):
+    sp = env.action_space
+    if hasattr(sp, "n"):
+        return int(rng.integers(sp.n))
+    return rng.uniform(-1, 1, sp.shape)
 
 
 # ---------------------------------------------------------------- development
@@ -72,14 +129,14 @@ def random_obs_stream(env_id, T, seed):
     for _ in range(T):
         O.append(o)
         st.append(start)
-        o, _, term, trunc, _ = env.step(rng.uniform(-1, 1, env.action_space.shape))
+        o, _, term, trunc, _ = env.step(rand_action(env, rng))
         start = term or trunc
         if start:
             o, _ = env.reset(seed=int(rng.integers(1 << 30)))
     return np.asarray(O, np.float64), np.asarray(st)
 
 
-def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA):
+def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA, obs_norm=True):
     """Returns (net, info dict, obs mean, obs std). Fixed iid dev stream (random time order)."""
     with open(log) as fh:
         conf = next(json.loads(ln[7:]) for ln in fh if ln.startswith("config "))
@@ -93,7 +150,7 @@ def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA):
     assert theta.shape == (spec.P,), (theta.shape, spec.P)
     O, _ = random_obs_stream(env_id, cfg.T_d, 10_000 + seed)
     mu, sd = O.mean(0), O.std(0) + 1e-8
-    U = np.clip((O - mu) / sd, -OBS_CLIP, OBS_CLIP)
+    U = np.clip((O - mu) / sd, -OBS_CLIP, OBS_CLIP) if obs_norm else O
     U = U[np.random.default_rng(20_000 + seed).permutation(len(U))]
     din = U.shape[1]
     orig = G.input_dim_for
@@ -192,6 +249,10 @@ def torch_modules():
             self.b = nn.Parameter(t(ex["b"]))
             self.a = nn.Parameter(t(ex["a"]))
             self.has_g, self.has_gi = bool(ex["G"].any()), bool(ex["GI"].any())
+            gi_r, gi_c = np.nonzero(ex["GI"])                       # gate input synapses (sparse)
+            self.register_buffer("gi_r", torch.as_tensor(gi_r, dtype=torch.long))
+            self.register_buffer("gi_c", torch.as_tensor(gi_c, dtype=torch.long))
+            self.register_buffer("dmask", t((ex["wu"] != 0) & ~ex["GI"]))
 
         def n_params(self):
             return int(self.fill.sum() + self.umask.sum()) + 2 * self.n
@@ -201,22 +262,19 @@ def torch_modules():
 
         def forward(self, x, u):
             W = self.W * self.fill
-            wu = self.wu * self.umask
             xp = torch.cat([x, torch.zeros_like(x[:, :1])], 1)
             wx = W * xp[:, self.S]                                  # (B, n, FI)
-            if self.has_gi:
-                wuu = wu * u[:, None, :]                            # (B, n, din)
-                dr = torch.where(self.GI, 0.0, wuu).sum(2)
-            else:
-                dr = u @ wu.T
+            dr = u @ (self.wu * self.dmask).T                       # drive-type input synapses
             if self.has_g:
                 dr = dr + torch.where(self.G, 0.0, wx).sum(2)
                 gg = torch.where(self.G, torch.sigmoid(wx), 1.0).prod(2)
             else:
                 dr = dr + wx.sum(2)
                 gg = 1.0
-            if self.has_gi:
-                gg = gg * torch.where(self.GI, torch.sigmoid(wuu), 1.0).prod(2)
+            if self.has_gi:                                         # prod sigmoid over gate inputs
+                z = self.wu[self.gi_r, self.gi_c] * u[:, self.gi_c]  # (B, E_in_gate)
+                lg = torch.zeros_like(x).index_add_(1, self.gi_r, torch.nn.functional.logsigmoid(z))
+                gg = gg * lg.exp()
             a = self.a.clamp(0.01, 1.0)
             return (1 - a) * x + a * torch.tanh(dr * gg + self.b)
 
@@ -226,8 +284,9 @@ def torch_modules():
         return layer
 
     class RecAgent(nn.Module):
-        def __init__(self, ex, nact):
+        def __init__(self, ex, nact, discrete=False):
             super().__init__()
+            self.discrete = discrete
             self.core = RecNet(ex)
             n = self.core.n
             self.actor = ortho(nn.Linear(n, nact), 0.01)
@@ -241,15 +300,19 @@ def torch_modules():
             h = self.core(h, o)
             return self.actor(h), self.critic(h)[:, 0], h
 
+    def mlp(din, H, layers, out, std):
+        mods, d = [], din
+        for _ in range(layers):
+            mods += [ortho(nn.Linear(d, H), 2 ** .5), nn.Tanh()]
+            d = H
+        return nn.Sequential(*mods, ortho(nn.Linear(d, out), std))
+
     class MLPAgent(nn.Module):
-        def __init__(self, din, nact, H=64):
+        def __init__(self, din, nact, H=64, layers=2, discrete=False):
             super().__init__()
-            self.pi = nn.Sequential(ortho(nn.Linear(din, H), 2 ** .5), nn.Tanh(),
-                                    ortho(nn.Linear(H, H), 2 ** .5), nn.Tanh(),
-                                    ortho(nn.Linear(H, nact), 0.01))
-            self.v = nn.Sequential(ortho(nn.Linear(din, H), 2 ** .5), nn.Tanh(),
-                                   ortho(nn.Linear(H, H), 2 ** .5), nn.Tanh(),
-                                   ortho(nn.Linear(H, 1), 1.0))
+            self.discrete = discrete
+            self.pi = mlp(din, H, layers, nact, 0.01)
+            self.v = mlp(din, H, layers, 1, 1.0)
             self.logstd = nn.Parameter(torch.zeros(nact))
 
         def init_state(self, B):
@@ -258,13 +321,29 @@ def torch_modules():
         def step(self, h, o):
             return self.pi(o), self.v(o)[:, 0], h
 
-    return RecNet, RecAgent, MLPAgent
+    class CNNAgent(MLPAgent):
+        """CONTROL: the MinAtar-paper net of baselines/ppo_minatar.py (Conv 3x3 x16, ReLU, FC 128,
+        ReLU, head), separate actor and critic."""
+
+        def __init__(self, shape, nact, discrete=True):
+            nn.Module.__init__(self)
+            self.discrete, self.shape = discrete, shape
+            C, Hs, Ws = shape
+
+            def net(out):
+                return nn.Sequential(nn.Unflatten(1, shape), nn.Conv2d(C, 16, 3, 1), nn.ReLU(),
+                                     nn.Flatten(), nn.Linear(16 * (Hs - 2) * (Ws - 2), 128),
+                                     nn.ReLU(), nn.Linear(128, out))
+            self.pi, self.v = net(nact), net(1)
+            self.logstd = nn.Parameter(torch.zeros(nact))
+
+    return RecNet, RecAgent, MLPAgent, CNNAgent
 
 
 def check_export(net, ex, T=50, B=4, seed=0):
     """max |torch - numpy frozen_batch| over T steps of random inputs (float64)."""
     import torch
-    RecNet, _, _ = torch_modules()
+    RecNet = torch_modules()[0]
     ms, _ = net.frozen_batch()
     step = ms(B)
     m = RecNet(ex, dtype=torch.float64)
@@ -296,6 +375,18 @@ class RunStat:
         self.count = tot
 
 
+def policy_dist(agent, mu):
+    import torch
+    if agent.discrete:
+        return torch.distributions.Categorical(logits=mu)
+    return torch.distributions.Normal(mu, agent.logstd.exp())
+
+
+def logp(dist, act):
+    lp = dist.log_prob(act)
+    return lp if lp.dim() == 1 else lp.sum(1)
+
+
 def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
     import gymnasium as gym
     import torch
@@ -304,10 +395,12 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
     ne, T, L = a.num_envs, a.rollout, a.chunk
     envs = gym.vector.SyncVectorEnv([lambda: make_env(env_id) for _ in range(ne)],
                                     autoreset_mode=gym.vector.AutoresetMode.SAME_STEP)
-    nact = envs.single_action_space.shape[0]
+    disc = hasattr(envs.single_action_space, "n")
+    nact = envs.single_action_space.n if disc else envs.single_action_space.shape[0]
     ostat = RunStat(None, obs_init[0], obs_init[1] ** 2, obs_init[2])
     rstat, ret_acc = RunStat(()), np.zeros(ne)
-    norm = lambda o: np.clip((o - ostat.mean) / np.sqrt(ostat.var + 1e-8), -OBS_CLIP, OBS_CLIP)  # noqa
+    norm = ((lambda o: np.clip((o - ostat.mean) / np.sqrt(ostat.var + 1e-8), -OBS_CLIP, OBS_CLIP))
+            if a.obs_norm else (lambda o: o))
     opt = torch.optim.Adam(agent.parameters(), lr=a.lr, eps=1e-5)
     n_upd = max(1, steps // (ne * T))
     o, _ = envs.reset(seed=seed)
@@ -325,7 +418,8 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
             g["lr"] = a.lr * (1 - upd / n_upd)
         tr0 = time.time()
         bo = torch.zeros(T, ne, on.shape[1])
-        ba, blp, bv = torch.zeros(T, ne, nact), torch.zeros(T, ne), torch.zeros(T, ne)
+        ba = torch.zeros(T, ne, dtype=torch.long) if disc else torch.zeros(T, ne, nact)
+        blp, bv = torch.zeros(T, ne), torch.zeros(T, ne)
         br, bd, bh0 = torch.zeros(T, ne), torch.zeros(T, ne), []
         with torch.no_grad():
             for t in range(T):
@@ -334,14 +428,15 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
                     bh0.append(h.clone())
                 bo[t], bd[t] = on, done_prev
                 mu, v, h = agent.step(h, on)
-                dist = torch.distributions.Normal(mu, agent.logstd.exp())
+                dist = policy_dist(agent, mu)
                 act = dist.sample()
-                ba[t], blp[t], bv[t] = act, dist.log_prob(act).sum(1), v
-                o, r, term, trunc, _ = envs.step(np.clip(act.numpy(), -1, 1))
+                ba[t], blp[t], bv[t] = act, logp(dist, act), v
+                o, r, term, trunc, _ = envs.step(act.numpy() if disc else np.clip(act.numpy(), -1, 1))
                 ep_ret += r
                 ret_acc = ret_acc * a.gamma + r
                 rstat.update(ret_acc)
-                br[t] = torch.as_tensor(np.clip(r / np.sqrt(rstat.var + 1e-8), -10, 10))
+                br[t] = torch.as_tensor(np.clip(r / np.sqrt(rstat.var + 1e-8), -10, 10)
+                                        if a.reward_norm else r)
                 dn = term | trunc
                 for e in np.flatnonzero(dn):
                     rets.append(ep_ret[e])
@@ -372,14 +467,15 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
                 sel = seqs[perm[k * mb:(k + 1) * mb]]
                 cs, es = torch.as_tensor(sel[:, 0]), torch.as_tensor(sel[:, 1])
                 hh = H0[cs, es]
-                lps, vs = [], []
+                lps, vs, ents = [], [], []
                 for t in range(L):
                     tt = cs * L + t
                     if t:
                         hh = hh * (1 - bd[tt, es])[:, None]
                     mu, v, hh = agent.step(hh, bo[tt, es])
-                    dist = torch.distributions.Normal(mu, agent.logstd.exp())
-                    lps.append(dist.log_prob(ba[tt, es]).sum(1))
+                    dist = policy_dist(agent, mu)
+                    lps.append(logp(dist, ba[tt, es]))
+                    ents.append(dist.entropy() if disc else dist.entropy().sum(1))
                     vs.append(v)
                 tt = cs[None] * L + torch.arange(L)[:, None]          # (L, mb)
                 lp, v = torch.stack(lps), torch.stack(vs)
@@ -389,7 +485,7 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
                 pl = torch.max(-A_ * ratio, -A_ * ratio.clamp(1 - a.clip, 1 + a.clip)).mean()
                 vl = 0.5 * ((v - retn[tt, es[None]]) ** 2).mean()
                 opt.zero_grad()
-                (pl + a.vf * vl).backward()
+                (pl + a.vf * vl - a.ent * torch.stack(ents).mean()).backward()
                 torch.nn.utils.clip_grad_norm_(agent.parameters(), 0.5)
                 opt.step()
         t_roll += tr1 - tr0
@@ -400,7 +496,7 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
                 marks[th] = tstep
         if upd % a.log_every == 0 or upd == n_upd - 1:
             line = (f"upd {upd} steps {tstep} ret20 {recent:.1f} eps {len(rets)} "
-                    f"std {agent.logstd.exp().mean().item():.3f} pl {pl.item():.4f} vl {vl.item():.4f} "
+                    f"{'ent' if disc else 'std'} {(torch.stack(ents).mean() if disc else agent.logstd.exp().mean()).item():.3f} pl {pl.item():.4f} vl {vl.item():.4f} "
                     f"roll {t_roll:.0f}s train {t_train:.0f}s")
             print(line, flush=True)
             log.write(line + "\n")
@@ -413,20 +509,22 @@ def ppo(agent, env_id, steps, seed, obs_init, a, log, fwd):
                 ppo_flops_per_step=train_fl, n_params=nP), ostat
 
 
-def eval_det(agent, env_id, ostat, n_ep, seed):
-    """Deterministic (mean action) return of the current policy, n_ep episodes."""
+def eval_det(agent, env_id, ostat, n_ep, seed, obs_norm=True):
+    """Deterministic (mean / argmax action) return of the current policy, n_ep episodes. MinAtar:
+    held-out seeds 10^6 + 1000 seed + k as baselines/ppo_minatar.py's greedy eval."""
     import torch
     env = make_env(env_id)
     rs = []
     for k in range(n_ep):
-        o, _ = env.reset(seed=50_000 + seed * 100 + k)
+        o, _ = env.reset(seed=(10 ** 6 + 1000 * seed + k) if is_minatar(env_id) else 50_000 + seed * 100 + k)
         h = agent.init_state(1)
         R, done = 0.0, False
         while not done:
-            on = np.clip((o - ostat.mean) / np.sqrt(ostat.var + 1e-8), -OBS_CLIP, OBS_CLIP)
+            on = np.clip((o - ostat.mean) / np.sqrt(ostat.var + 1e-8), -OBS_CLIP, OBS_CLIP) if obs_norm else o
             with torch.no_grad():
                 mu, _, h = agent.step(h, torch.as_tensor(on[None], dtype=torch.float32))
-            o, r, term, trunc, _ = env.step(np.clip(mu[0].numpy(), -1, 1))
+            o, r, term, trunc, _ = env.step(int(mu[0].argmax()) if agent.discrete
+                                            else np.clip(mu[0].numpy(), -1, 1))
             R += r
             done = term or trunc
         rs.append(R)
@@ -436,9 +534,14 @@ def eval_det(agent, env_id, ostat, n_ep, seed):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--env", default="Ant-v5")
-    p.add_argument("--arm", choices=["dev", "rand", "mlp"], required=True)
+    p.add_argument("--arm", choices=["dev", "rand", "mlp", "cnn"], required=True)
     p.add_argument("--grid", type=int, default=16, choices=[16, 32])
     p.add_argument("--hidden", type=int, default=64, help="mlp arm width (size check)")
+    p.add_argument("--layers", type=int, default=2, help="mlp arm hidden layers")
+    p.add_argument("--ent", type=float, default=0.0, help="entropy coefficient")
+    p.add_argument("--reward-norm", dest="reward_norm", type=int, default=1)
+    p.add_argument("--obs-norm", dest="obs_norm", type=int, default=1,
+                   help="1: standardise obs (8000-step prior, running); 0: raw obs (dev stream too)")
     p.add_argument("--steps", type=int, default=20480)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--num-envs", dest="num_envs", type=int, default=8)
@@ -458,43 +561,53 @@ def main():
     a = p.parse_args()
     import torch
     torch.set_num_threads(1)
-    tag = f"mlp{a.hidden}" if a.arm == "mlp" else f"{a.arm}{a.grid}"
+    tag = {"mlp": f"mlp{a.hidden}" + (f"L{a.layers}" if a.layers != 2 else ""), "cnn": "cnn"}.get(
+        a.arm, f"{a.arm}{a.grid}")
     label = "DEV" if a.arm == "dev" else "CONTROL"
-    a.log = a.log or f"runs/devppo/{'' if label == 'DEV' else 'CONTROL_'}{a.env}_{tag}_s{a.seed}.log"
+    a.log = a.log or f"runs/devppo/{'' if label == 'DEV' else 'CONTROL_'}{a.env.replace(':', '_')}_{tag}_s{a.seed}.log"
     os.makedirs(os.path.dirname(a.log), exist_ok=True)
     log = open(a.log, "a")
     log.write("config " + json.dumps(dict(vars(a), label=label, dev_stream="iid (time-shuffled)",
                                           note=TIME_ORDER_NOTE, ES_COST=ES_COST)) + "\n")
-    _, RecAgent, MLPAgent = torch_modules()
+    _, RecAgent, MLPAgent, CNNAgent = torch_modules()
     env = make_env(a.env)
-    din, nact = env.observation_space.shape[0], env.action_space.shape[0]
+    disc = hasattr(env.action_space, "n")
+    din = env.observation_space.shape[0]
+    nact = env.action_space.n if disc else env.action_space.shape[0]
     head = {}
     O, _ = random_obs_stream(a.env, OBS_PRIOR, 10_000 + a.seed)
     obs_init = (O.mean(0), O.std(0) + 1e-8, float(OBS_PRIOR))   # same in every arm
     if a.arm == "mlp":
         H = a.hidden
-        agent = MLPAgent(din, nact, H)
-        fwd = 2 * (din * H + H * H + H * nact) + 2 * (din * H + H * H + H) + 4 * 8 * H
+        Ly = a.layers
+        agent = MLPAgent(din, nact, H, Ly, disc)
+        lay = 2 * (din * H + (Ly - 1) * H * H) + 8 * H * Ly            # one net, tanh 8 per unit
+        fwd = 2 * lay + 2 * H * (nact + 1)
+    elif a.arm == "cnn":
+        agent = CNNAgent(env.shape, nact, disc)
+        C, Hs, Ws = env.shape
+        one = 2 * C * 9 * 16 * (Hs - 2) * (Ws - 2) + 2 * 16 * (Hs - 2) * (Ws - 2) * 128 + 16 * (Hs - 2) * (Ws - 2) + 128
+        fwd = 2 * one + 2 * 128 * (nact + 1)
     else:
-        net, info, _, _ = develop(a.env, a.grid, a.seed)
+        net, info, _, _ = develop(a.env, a.grid, a.seed, obs_norm=bool(a.obs_norm))
         ex = export(net)
         head.update(info, export_err=check_export(net, ex))
         if a.arm == "rand":
             ex = random_like(ex, a.seed)
-        agent = RecAgent(ex, nact)
+        agent = RecAgent(ex, nact, disc)
         fwd = fwd_flops(ex) + 2 * ex["W"].shape[0] * (nact + 1)
         head.update(fwd_net=fwd_flops(ex), n_core=agent.core.n_params())
     ostat0 = RunStat(None, obs_init[0], obs_init[1] ** 2, obs_init[2])
-    head["step0_det_ret"] = eval_det(agent, a.env, ostat0, a.eval_eps, a.seed)
+    head["step0_det_ret"] = eval_det(agent, a.env, ostat0, a.eval_eps, a.seed, a.obs_norm)
     head["fwd_per_step"] = fwd
     head["arm"] = f"{label} {tag}"
     if a.arm == "rand":
         head["note"] = "CONTROL: inherits in-degree multiset, #gate syn, input mask from development"
-    line = "HEAD " + json.dumps(head)
+    line = "HEAD " + json.dumps(head, default=float)
     print(line, flush=True)
     log.write(line + "\n")
     res, ostat = ppo(agent, a.env, a.steps, a.seed, obs_init, a, log, fwd)
-    res["final_det_ret"] = eval_det(agent, a.env, ostat, a.eval_eps, a.seed)
+    res["final_det_ret"] = eval_det(agent, a.env, ostat, a.eval_eps, a.seed, a.obs_norm)
     if a.arm == "dev":
         res["dev_flops_total"] = head["fwd_dev"] + head["learn_dev"]
         res["dev_flops_per_ppo_step"] = res["dev_flops_total"] / max(res["steps"], 1)
@@ -502,7 +615,7 @@ def main():
         res["ES_COST"] = ES_COST
         res["amortise"] = "k >= ES_COST / (S_scratch*c_scratch - (S_dev*c_dev + D_dev))"
     res["arm"] = f"{label} {tag}"
-    line = "RESULT " + json.dumps(res)
+    line = "RESULT " + json.dumps(res, default=float)
     print(line, flush=True)
     log.write(line + "\n")
     log.close()
