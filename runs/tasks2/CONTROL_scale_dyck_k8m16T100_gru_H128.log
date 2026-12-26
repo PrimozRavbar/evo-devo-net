@@ -1,0 +1,13 @@
+  gru H 128 k 8 m 16 T 100 step 250 loss 0.608 acc_val 0.7460 | 46s
+  gru H 128 k 8 m 16 T 100 step 500 loss 0.562 acc_val 0.8200 | 89s
+  gru H 128 k 8 m 16 T 100 step 750 loss 0.410 acc_val 0.8540 | 136s
+  gru H 128 k 8 m 16 T 100 step 1000 loss 0.304 acc_val 0.8540 | 189s
+  gru H 128 k 8 m 16 T 100 step 1250 loss 0.343 acc_val 0.8740 | 231s
+  gru H 128 k 8 m 16 T 100 step 1500 loss 0.329 acc_val 0.8820 | 264s
+  gru H 128 k 8 m 16 T 100 step 1750 loss 0.308 acc_val 0.8900 | 313s
+  gru H 128 k 8 m 16 T 100 step 2000 loss 0.330 acc_val 0.8960 | 351s
+  gru H 128 k 8 m 16 T 100 step 2250 loss 0.232 acc_val 0.9180 | 383s
+  gru H 128 k 8 m 16 T 100 step 2500 loss 0.370 acc_val 0.8980 | 416s
+  gru H 128 k 8 m 16 T 100 step 2750 loss 0.305 acc_val 0.9120 | 445s
+  gru H 128 k 8 m 16 T 100 step 3000 loss 0.213 acc_val 0.9040 | 473s
+RESULT CONTROL gru H 128 k 8 m 16 T 100 steps 3000 (fresh data, batch 128) best-val step 2250 acc_val 0.9180 acc_test 0.8990 majority_test 0.1240 params 57096 | 474s

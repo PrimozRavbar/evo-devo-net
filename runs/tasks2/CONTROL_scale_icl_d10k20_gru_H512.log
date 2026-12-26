@@ -1,0 +1,2 @@
+  gru H 512 d 10 k 20 step 0 loss 10.262 nmse_test 1.0006 | 5s
+  gru H 512 d 10 k 20 step 2000 loss 6.145 nmse_test 0.7350 | 429s

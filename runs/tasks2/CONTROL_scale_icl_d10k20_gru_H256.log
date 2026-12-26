@@ -1,0 +1,7 @@
+  gru H 256 d 10 k 20 step 0 loss 10.291 nmse_test 1.0003 | 3s
+  gru H 256 d 10 k 20 step 2000 loss 5.659 nmse_test 0.6730 | 170s
+  gru H 256 d 10 k 20 step 4000 loss 1.754 nmse_test 0.4294 | 287s
+  gru H 256 d 10 k 20 step 6000 loss 0.755 nmse_test 0.4519 | 439s
+  gru H 256 d 10 k 20 step 8000 loss 0.306 nmse_test 0.4719 | 588s
+  gru H 256 d 10 k 20 step 9999 loss 0.252 nmse_test 0.4783 | 690s
+RESULT gru H 256 d 10 k 20 steps 10000 nmse_test 0.4783 params 207617 | 690s
