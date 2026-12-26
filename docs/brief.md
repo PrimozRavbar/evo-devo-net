@@ -215,3 +215,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 00:40 SFIG2 it 6 (~18 min/it): val size16 0.22/0.24, size32 0.209/0.206. SFIG2 s0 it6 deployed: N1024 test 0.203, N4096 0.215 (parent IGall s0 it58: 0.224 / 0.276). Scale-fit flattens the N penalty. IGall screens at it 81/84, best val 0.207/0.199.
 - 02:30 IGall screen DONE (100 it). TEST N256: s0 nmse_test 0.2400, s1 0.2405 (random N256 0.760; GRU-32 0.018); learn/fwd_dev 0.499 / 0.473. SFIG2 it 13-14.
 - 07:40 SFIG2 DONE (40 it, 2 ES continuations of IGall s0 it 58). TEST s0: N256 0.2108, N1024 0.1914; s1: N256 0.2864, N1024 0.2109. learn/fwd_dev 0.351 / 0.238 (+ parent's 58 it).
+- 07:50 SFMG screen launched: MG free-run, scale-fit 16,32, warm start from SFIG2 s0 (ICL) genome, 40 it, pairs 8. Refs: GRU-64 236, GRU-256 147, random ESN N300 ~1110 / N1000 ~1563, AMGG 1007 (N713).
