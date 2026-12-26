@@ -4,12 +4,12 @@
    (evo_devo_net/devnet/game.py) on an H x W grid. Game flags come from the genome's run log config;
    only H, W, in_cols, T_d are set (16x16: in_cols 16, T_d 2000; 32x32: in_cols 32, T_d 8000, the
    genome run's scale-fit grids). The input dimension is the env obs size (the policy never sees
-   din; --in-vec gives each input-wired HN one input synapse per obs channel). Development stream:
-   concatenated random-action episodes of the env, obs standardised with the stats of that stream
-   and clipped to +-5 (own seed; the stats also initialise PPO's obs normaliser in every arm).
-   --dev-stream shuffled (default): the same obs in random time order. Measured: in episode order
-   (lag-1 corr ~0.7-0.85) the genome barely divides (Ant 16x16 N 19 E 0, 32x32 N 49; Hopper 26 / 89);
-   shuffled it fills the grid (Ant 250 / 1024, Hopper 256 / 1024), as on its ICL stream.
+   din; --in-vec gives each input-wired HN one input synapse per obs channel). Development stream
+   (fixed): T_d obs of random-action episodes of the env (own seed), standardised with the stats of
+   that stream, clipped to +-5, presented in a random time order (iid stream). Declared choice: it
+   matches the input distribution the reused genome was trained on (iid ICL stream). Claim limited
+   to: development sees the env's obs statistics, not its dynamics. (Measured, not used: in time
+   order the genome barely divides, Hopper 16x16 N 26 E 11, 32x32 N 89 E 17; Ant N 19 / 49.)
 2. EXPORT: the developed frozen net (W, sources, gate types, w_u, input gate types, b, leak) ->
    torch module with the same forward (checked against Net.frozen_batch, float64).
 3. PPO (post-development learner, allowed in regime A by user direction): recurrent PPO with
@@ -18,10 +18,19 @@
      dev  : developed net, all its weights trainable (topology mask kept, developed values = init)
      rand : CONTROL random net, same N, same in-degree multiset, same #gate synapses, same
             input-synapse mask (rows permuted), ESN init (spectral radius 0.9), newborn leaks/w_u.
+            It inherits these topology statistics (in-degrees, input mask) from development.
      mlp  : CONTROL standard PPO MLP (--hidden, default 64) x2 tanh actor + same-size critic.
 FLOPs (analytic): rollout fwd per env step F, training epochs * 3F per sample (bwd ~ 2x fwd), Adam
 ~10 flops / param / minibatch step; dev arm also reports development fwd and learn (obs + policy).
-ES cost of the genome is NOT included (genome reused unchanged from its ICL run).
+PPO obs normaliser: every arm starts from the stats of the same 8000-step random-action stream
+(prior count 8000).
+ES cost of the genome (reused unchanged, trained on ICL d2; logged as ES_COST): whole chain =
+G1synGgsIGall_icld2_screen_s0 up to it 58 (4306 logged episodes + 64 rs-init) + SFIG2_icld2_screen_s0
+(40 it, 1594 logged episodes, half 16x16 / half 32x32), times the measured per-episode cost
+(fwd + learn + ridge readout) of one ICL episode of the final genome: 16x16 1.038e9, 32x32 2.058e10
+(upper bound: early generations had smaller N). Amortisation: reuses needed
+k >= ES_COST / (S_scratch * c_scratch - (S_dev * c_dev + D_dev)), S = env steps to a threshold,
+c = PPO flops per env step, D_dev = development flops per developed net.
 Example: python scripts/devppo_check.py --env Ant-v5 --arm dev --grid 16 --steps 20480 --seed 0
 """
 import argparse
@@ -39,6 +48,10 @@ GENOME_LOG = "runs/devnet/SFIG2_icld2_screen_s0.log"
 GENOME_THETA = "runs/devnet/SFIG2_icld2_screen_s0_theta.npy"
 GRIDS = {16: dict(H=16, W=16, in_cols=16, T_d=2000), 32: dict(H=32, W=32, in_cols=32, T_d=8000)}
 OBS_CLIP = 5.0
+OBS_PRIOR = 8000                      # obs-normaliser prior stream length / count (every arm)
+EP_COST = {16: 1.038e9, 32: 2.058e10}  # measured ICL episode cost of the genome (fwd + learn + readout)
+ES_COST = (4306 + 64) * EP_COST[16] + 797 * EP_COST[16] + 797 * EP_COST[32]
+TIME_ORDER_NOTE = "time-ordered dev stream (not used): Hopper N/E 26/11 (16x16), 89/17 (32x32)"
 
 
 def make_env(env_id, **kw):
@@ -66,9 +79,8 @@ def random_obs_stream(env_id, T, seed):
     return np.asarray(O, np.float64), np.asarray(st)
 
 
-def develop(env_id, grid, seed, stream="shuffled", log=GENOME_LOG, theta_path=GENOME_THETA):
-    """Returns (net, info dict, obs mean, obs std). stream: 'episodes' (obs in time order) or
-    'shuffled' (the same obs in a random time order, own seed)."""
+def develop(env_id, grid, seed, log=GENOME_LOG, theta_path=GENOME_THETA):
+    """Returns (net, info dict, obs mean, obs std). Fixed iid dev stream (random time order)."""
     with open(log) as fh:
         conf = next(json.loads(ln[7:]) for ln in fh if ln.startswith("config "))
     keys = G.Cfg().dict()
@@ -82,8 +94,7 @@ def develop(env_id, grid, seed, stream="shuffled", log=GENOME_LOG, theta_path=GE
     O, _ = random_obs_stream(env_id, cfg.T_d, 10_000 + seed)
     mu, sd = O.mean(0), O.std(0) + 1e-8
     U = np.clip((O - mu) / sd, -OBS_CLIP, OBS_CLIP)
-    if stream == "shuffled":
-        U = U[np.random.default_rng(20_000 + seed).permutation(len(U))]
+    U = U[np.random.default_rng(20_000 + seed).permutation(len(U))]
     din = U.shape[1]
     orig = G.input_dim_for
     G.input_dim_for = lambda c: din                 # env obs size (I/O layout only)
@@ -97,7 +108,7 @@ def develop(env_id, grid, seed, stream="shuffled", log=GENOME_LOG, theta_path=GE
     c = net.cnt
     info = dict(N=net.N, E=net.edges(), P=spec.P, E_in=int((net.wu[net.alive] != 0).sum()),
                 fwd_dev=c["fwd"], learn_dev=c["obs"] + c["pol"], dev_s=round(time.time() - t0, 1),
-                ops=c["ops"].tolist(), T_d=cfg.T_d, stream=stream)
+                ops=c["ops"].tolist(), T_d=cfg.T_d)
     if net.ig:
         info["E_in_gate"] = int(((net.gtu[net.alive] == 1) & (net.wu[net.alive] != 0)).sum())
     if cfg.gate_syn:
@@ -427,8 +438,6 @@ def main():
     p.add_argument("--env", default="Ant-v5")
     p.add_argument("--arm", choices=["dev", "rand", "mlp"], required=True)
     p.add_argument("--grid", type=int, default=16, choices=[16, 32])
-    p.add_argument("--dev-stream", dest="dev_stream", default="shuffled", choices=["shuffled", "episodes"],
-                   help="development input: random-action obs time-shuffled (default) or in episode order")
     p.add_argument("--hidden", type=int, default=64, help="mlp arm width (size check)")
     p.add_argument("--steps", type=int, default=20480)
     p.add_argument("--seed", type=int, default=0)
@@ -450,22 +459,24 @@ def main():
     import torch
     torch.set_num_threads(1)
     tag = f"mlp{a.hidden}" if a.arm == "mlp" else f"{a.arm}{a.grid}"
-    a.log = a.log or f"runs/devppo/{a.env}_{tag}_s{a.seed}.log"
+    label = "DEV" if a.arm == "dev" else "CONTROL"
+    a.log = a.log or f"runs/devppo/{'' if label == 'DEV' else 'CONTROL_'}{a.env}_{tag}_s{a.seed}.log"
     os.makedirs(os.path.dirname(a.log), exist_ok=True)
     log = open(a.log, "a")
-    log.write("config " + json.dumps(vars(a)) + "\n")
+    log.write("config " + json.dumps(dict(vars(a), label=label, dev_stream="iid (time-shuffled)",
+                                          note=TIME_ORDER_NOTE, ES_COST=ES_COST)) + "\n")
     _, RecAgent, MLPAgent = torch_modules()
     env = make_env(a.env)
     din, nact = env.observation_space.shape[0], env.action_space.shape[0]
     head = {}
-    O, _ = random_obs_stream(a.env, GRIDS[a.grid]["T_d"], 10_000 + a.seed)
-    obs_init = (O.mean(0), O.std(0) + 1e-8, float(len(O)))   # same in every arm
+    O, _ = random_obs_stream(a.env, OBS_PRIOR, 10_000 + a.seed)
+    obs_init = (O.mean(0), O.std(0) + 1e-8, float(OBS_PRIOR))   # same in every arm
     if a.arm == "mlp":
         H = a.hidden
         agent = MLPAgent(din, nact, H)
         fwd = 2 * (din * H + H * H + H * nact) + 2 * (din * H + H * H + H) + 4 * 8 * H
     else:
-        net, info, _, _ = develop(a.env, a.grid, a.seed, a.dev_stream)
+        net, info, _, _ = develop(a.env, a.grid, a.seed)
         ex = export(net)
         head.update(info, export_err=check_export(net, ex))
         if a.arm == "rand":
@@ -476,6 +487,9 @@ def main():
     ostat0 = RunStat(None, obs_init[0], obs_init[1] ** 2, obs_init[2])
     head["step0_det_ret"] = eval_det(agent, a.env, ostat0, a.eval_eps, a.seed)
     head["fwd_per_step"] = fwd
+    head["arm"] = f"{label} {tag}"
+    if a.arm == "rand":
+        head["note"] = "CONTROL: inherits in-degree multiset, #gate syn, input mask from development"
     line = "HEAD " + json.dumps(head)
     print(line, flush=True)
     log.write(line + "\n")
@@ -484,6 +498,10 @@ def main():
     if a.arm == "dev":
         res["dev_flops_total"] = head["fwd_dev"] + head["learn_dev"]
         res["dev_flops_per_ppo_step"] = res["dev_flops_total"] / max(res["steps"], 1)
+        res["learn_dev/fwd_dev"] = head["learn_dev"] / head["fwd_dev"]
+        res["ES_COST"] = ES_COST
+        res["amortise"] = "k >= ES_COST / (S_scratch*c_scratch - (S_dev*c_dev + D_dev))"
+    res["arm"] = f"{label} {tag}"
     line = "RESULT " + json.dumps(res)
     print(line, flush=True)
     log.write(line + "\n")
