@@ -221,3 +221,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-26 USER idea (filed): evolve game settings together with the policy (game gene in the genome). Hard constraints: the game gene cannot touch cost accounting, and no framework rule can be evolved away.
 - 2026-12-26 USER idea (low priority, allowed): add 2-hop circuit-structure obs (reciprocity, triangles, loops, neighbour degrees), updated incrementally on WIRE/CUT; try only if cost is insignificant; archive if it doesn't help.
 - 2026-12-26 backprop scaling check (CONTROL): ICL d10k20 GRU H32/64/128/256 nmse 0.568/0.469/0.461/0.478; Dyck k8m16T100 H32/128 acc 0.885/0.899 -> saturate, don't need big N. Testing char-LM (tiny Shakespeare).
+- 2026-12-26 SFIG2 s0 (ICL genome) on old tasks at N1024: dyck acc_test 0.902 (ESN N2000 0.898, GRU32 0.974); mg vpt_test 177. char-LM GRU H64 acc 0.504 (4000 steps), H256 rising; running H1024 + ESN N500/N2000.

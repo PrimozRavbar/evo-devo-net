@@ -1,0 +1,1 @@
+DEPLOY theta runs/devnet/SFIG2_icld2_screen_s0_theta.npy | H 32 W 32 in_cols 32 T_d 8000 K 100 task dyck | N 1024 E 6900 P 321 N/P 3.19 | acc_val 0.8920 acc_test 0.9020 alpha 1e-08 step0 acc_test 0.7850 | learn/fwd_dev 0.396 readout/fwd 2.29 | 146s
