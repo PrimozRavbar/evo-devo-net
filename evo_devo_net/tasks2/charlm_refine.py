@@ -71,7 +71,7 @@ def refine_charlm(net, S, ep_seed, seq=100, batch=32, lr=2e-3, test=False):
         hs = []
         for t in range(U.shape[1]):
             x = core(x, U[:, t])
-            hs.append(x)
+            hs.append(core.xof(x))                  # readout reads x only (--twocomp)
         return out(torch.stack(hs, 1))
 
     opt = torch.optim.Adam(ps, lr=lr)

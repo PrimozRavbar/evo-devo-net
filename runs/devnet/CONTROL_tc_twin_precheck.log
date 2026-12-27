@@ -1,0 +1,7 @@
+CONTROL tc_twin pre-check (framework broken on purpose, does not gate): genome runs/devnet/CLGRP_charlm_screen_s0_theta.npy, TEST development (dev seed 2031), then c-tags forced on 50% of recurrent drive synapses, r log-uniform [0.005, 0.5] per HN (rng 4000 + size); ridge acc_test vs plain
+size 16 arm plain N 256 E 353 E_drive 21 E_c 0 r mean 0.0500 | acc_test 0.3272 bpc_test 4.881 acc_val 0.3344 fwd_step 7847 | 4s
+size 16 arm twin N 256 E 353 E_drive 21 E_c 15 r mean 0.1128 | acc_test 0.3249 bpc_test 4.539 acc_val 0.3328 fwd_step 7862 | 6s
+size 16 CONTROL twin - plain acc_test -0.0023
+size 32 arm plain N 1024 E 3855 E_drive 229 E_c 0 r mean 0.0500 | acc_test 0.3689 bpc_test 5.171 acc_val 0.3688 fwd_step 48728 | 30s
+size 32 arm twin N 1024 E 3855 E_drive 229 E_c 131 r mean 0.1121 | acc_test 0.3673 bpc_test 5.192 acc_val 0.3684 fwd_step 48859 | 41s
+size 32 CONTROL twin - plain acc_test -0.0016

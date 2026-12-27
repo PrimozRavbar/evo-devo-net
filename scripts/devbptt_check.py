@@ -94,7 +94,7 @@ def run_rec(core, U):
     hs = []
     for t in range(U.shape[1]):
         x = core(x, U[:, t])
-        hs.append(x)
+        hs.append(core.xof(x))                      # readout reads x only (--twocomp)
     return torch.stack(hs, 1)
 
 
@@ -125,6 +125,8 @@ def main():
     p.add_argument("--mi-twin", type=float, default=0.0,
                    help="CONTROL (arm rand): >0 = MI-DEND twin of the random net, tags B w.p. this")
     p.add_argument("--mi-g", type=float, default=1.0, help="g of every HN in the --mi-twin net")
+    p.add_argument("--tc-twin", type=float, default=0.0,
+                   help="CONTROL: >0 = TWO-COMP twin of the net, recurrent syns c-tagged w.p. this, r log-uniform")
     p.add_argument("--eval-L", type=int, default=EVAL_L)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=1)
@@ -176,6 +178,11 @@ def main():
                 a.arm = "randmi"
                 log(f"CONTROL mi_twin: same random net, drive synapses tagged B w.p. {a.mi_twin} "
                     f"(E_B {int(ex['TB'].sum())} E_in_B {int(ex['TBI'].sum())}), g {a.mi_g} every HN")
+        if a.tc_twin > 0:
+            ex = D.tc_twin(ex, a.seed, a.tc_twin)
+            a.arm = a.arm + "tc"
+            log(f"CONTROL tc_twin: same net, recurrent synapses c-tagged w.p. {a.tc_twin} "
+                f"(E_c {int(ex['TC'].sum())}), r log-uniform [0.005, 0.5] per HN")
         r0 = step0(ex)
         log(f"step0 {a.arm} ridge acc_test {r0['acc_test']:.4f} bpc_test {r0['bpc_test']:.3f} "
             f"acc_val {r0['acc_val']:.4f} ridge_flops {r0['readout_flops']:.4g} | {time.time() - t0:.0f}s")

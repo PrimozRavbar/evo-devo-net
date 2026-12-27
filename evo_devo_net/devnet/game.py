@@ -107,6 +107,16 @@ and an initial weight clip(z_w, +-WMAX). Accepted recurrent candidates take the 
 re-create the w_u entry (drive type). The op head's WIRE is played as NOOP (counted offer_wire_noop).
 All draws, tries, trace reads (2 WIN per candidate), features and head evals (refused included) are
 counted as learning cost (obs / pol, also offer_fl). Writes only via apply_op -> _apply_offer.
+--twocomp 1 (game TWO-COMP; needs --syn-head; no --mi / --offer / --stf / --delay / --obs-ema): every HN
+has its fast state x (as before) and a slow trace c, updated after x each step: c += r (x - c) (3 flops
+per HN per step, forward). r is per HN, set only at SET_BIAS (policy call) from an appended HN-head
+output z_r: r = 0.05 * 10**tanh(z_r) in [0.005, 0.5] (fixed range; z_r = 0 -> 0.05). Every recurrent
+synapse (drive or gate type) has a tag: 0 reads presynaptic x, 1 reads presynaptic c (1 flop per
+c-tagged synapse per step, forward). WIRE: each new synapse is c-tagged with the op head's prob
+p = max(0, tanh(z_tag)) (one counted CRN uniform per synapse, TC_TAG_KEY); EDIT_SYN: the syn head
+sees the synapse's own tag (extra feature) and flips it with prob max(0, tanh(z_flip)) (TC_FLIP_KEY),
+kept / edited synapses only. CUT, DIE (both sides), rewired slots: tag x. Newborn: c = 0, r = 0.05, all
+tags x; nothing copied from the parent. Input synapses read u (no tag). Readout reads x only.
 Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
@@ -184,6 +194,7 @@ class Cfg:
     wire_tries: int = 16              # sel_stab: max rejection-sampling attempts per requested synapse
     mi: int = 0                       # 1: MI-DEND branch tags A/B per synapse + per-HN g (policy)
     offer: int = 0                    # 8: OFFER game, M = 8 candidate synapses per full call (WIRE -> NOOP)
+    twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
 
     def dict(self):
         return asdict(self)
@@ -242,7 +253,7 @@ def spec_for(cfg):
                 + int(cfg.gate_syn > 0),
                 delay=cfg.delay > 0, cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate),
                 stf=bool(cfg.stf), gsyn=bool(cfg.gate_syn), ingate=bool(cfg.in_gate),
-                mi=bool(cfg.mi), offer=bool(cfg.offer))
+                mi=bool(cfg.mi), offer=bool(cfg.offer), twocomp=bool(cfg.twocomp))
 
 
 class Net:
@@ -343,6 +354,15 @@ class Net:
             self.cnt.update(offer_fl=0.0, offer_calls=0, offer_cands=0, offer_cand_in=0,
                             offer_tries=0, offer_acc=0, offer_acc_in=0, offer_made=0,
                             offer_made_in=0, offer_refused=0, offer_wire_noop=0)
+        self.tc = bool(c.twocomp)
+        if self.tc:
+            from .policy import TC_R0
+            assert c.syn_head and not c.mi and not c.offer and not c.stf and c.delay == 0 \
+                and not c.obs_ema, "--twocomp: syn head, no mi/offer/stf/delay/ema"
+            self.cv = np.zeros(n + 1)                       # slow trace c; cv[cap] = 0 (empty slot)
+            self.rr = np.full(n, TC_R0)                     # per-HN rate r (policy, SET_BIAS path)
+            self.tct = np.zeros((n, c.FI), np.int64)        # recurrent synapse tag: 0 x, 1 c
+            self.cnt.update(tc_wired_c=0, tc_flips=0, tc_rset=0, fwd_tc=0.0)
         self.t = 0
         self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
@@ -385,6 +405,11 @@ class Net:
         self.b[i] = 0.0
         if self.ig:
             self.gtu[i] = 0                                 # input synapses start as drive
+        if self.tc:                                         # newborn: c = 0, r = 0.05, tags x
+            from .policy import TC_R0
+            self.cv[i] = 0.0
+            self.rr[i] = TC_R0
+            self.tct[i] = 0
         if self.mi:                                         # newborn: all tags A, g = 0
             self.tg[i] = 0
             self.tgu[i] = 0
@@ -504,15 +529,19 @@ class Net:
             s = (self.w[A] * self._stf_u(A, xs, reset) * xs).sum(1)
         elif self.cfg.gate_syn or self.mi:                  # gated / MI input, see _gated
             du = self._drive(A, u)
-            s = self._gated(A, self.w[A] * self.x[self.src[A]], du, u) - du
+            s = self._gated(A, self.w[A] * self._pre(A), du, u) - du
         else:
-            s = (self.w[A] * self.x[self.src[A]]).sum(1)
+            s = (self.w[A] * self._pre(A)).sum(1)
         if self.cfg.obs_ema:
             self._step_ema(A, s, u)
             return
         if not (self.cfg.gate_syn or self.mi):
             du = self._drive(A, u)
         self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + du)
+        if self.tc:                                         # slow trace: c += r (x - c)
+            self.cv[A] += self.rr[A] * (self.x[A] - self.cv[A])
+            self.cnt["fwd"] += 3 * len(A)
+            self.cnt["fwd_tc"] += 3 * len(A)
         if D > 0:
             self.xbuf[self.t % D, A] = self.x[A]
             self.cnt["fwd"] += len(A)                       # buffer writes
@@ -523,6 +552,19 @@ class Net:
         self.cnt["fwd"] += 2 * E + 8 * len(A)
         self.cnt["obs"] += len(A) + self.din                # history writes
         self.t += 1
+
+    def _pre(self, A):
+        """Presynaptic values of HNs A's in-slots (n, FI): x_src, or c_src on c-tagged synapses
+        (--twocomp; 1 flop per c-tagged synapse, counted in fwd)."""
+        xs = self.x[self.src[A]]
+        if self.tc:
+            m = self.tct[A] == 1
+            nc = int(m.sum())
+            if nc:
+                xs = np.where(m, self.cv[self.src[A]], xs)
+                self.cnt["fwd"] += nc
+                self.cnt["fwd_tc"] += nc
+        return xs
 
     def _gated(self, A, wx, du, u=None):
         """Summed input of each HN with gating synapses: (sum_drive w x + w_u u) *
@@ -733,6 +775,9 @@ class Net:
                     if self.mi:                             # own branch tag (last column)
                         f = np.hstack([f, self.tg[i, sl][:, None].astype(float)])
                         sfl += nf
+                    if self.tc:                             # own x/c tag (last column)
+                        f = np.hstack([f, self.tct[i, sl][:, None].astype(float)])
+                        sfl += nf
                     S.append((np.full(nf, r), sl, sr, f))
                     sfl += nf * (2 * (W - 1) + 3 + int(bud))   # lag-1 corr, fo/FI, budget
             if self.vec:
@@ -749,7 +794,8 @@ class Net:
                                                           if bud else [])
                                   + ([0.0] if c.delay > 0 else [])
                                   + ([1.0, 1.0 / c.stf_tau_max] if c.stf else [])
-                                  + ([0.0] if c.gate_syn else [])])
+                                  + ([0.0] if c.gate_syn else [])
+                                  + ([0.0] if self.tc else [])])  # --twocomp: input has no tag
                     S.append((np.array([r]), np.array([c.FI]), np.array([-1]), f))
                     sfl += 2 * (W - 1) + 1 + int(bud)
             box = self._box(i)[0]
@@ -812,6 +858,8 @@ class Net:
             if self.mi:                                     # own branch tag (last column)
                 f = np.hstack([f, self.tgu[i, chs][:, None].astype(float)])
                 sfl += nc
+            if self.tc:                                     # input synapses read u: tag column 0
+                f = np.hstack([f, np.zeros((nc, 1))])
             S.append((np.full(nc, r), c.FI + chs, np.full(nc, -1), f))
             sfl += nc * (2 * (W - 1) + 1 + int(bud))
         return fl, sfl
@@ -870,7 +918,7 @@ class Net:
         fl += 2 * len(ids)
         return f, fl
 
-    def apply_op(self, i, op, slot, amt, cnt, t, typ=0, tagp=0.0, gv=0.0, offer=None):
+    def apply_op(self, i, op, slot, amt, cnt, t, typ=0, tagp=0.0, gv=0.0, offer=None, rv=None):
         """The only writer of structure / parameters (policy decision of HN i). --offer: the HN's
         accepted offers are written first (_apply_offer), and WIRE is played as NOOP."""
         assert not self.frozen_flag, "write after freeze"
@@ -914,6 +962,8 @@ class Net:
                     self.cnt["n_gate_syn_wired"] += n * typ
                 if self.mi:
                     self._mi_wire_tags(i, free[:n], tagp, t)
+                if self.tc:
+                    self._tc_wire_tags(i, free[:n], tagp, t)
                 for f in free[:n]:                          # budget clip in slot order
                     self.w[i, f] = self._budget(i, 0.0, c.W_WIRE * amt)[0] \
                         if c.w_budget > 0 else c.W_WIRE * amt
@@ -929,6 +979,8 @@ class Net:
                     self.gt[i, slot] = 0
                 if self.mi:
                     self.tg[i, slot] = 0
+                if self.tc:
+                    self.tct[i, slot] = 0
             else:
                 ok = False
         elif op == EDIT_W:
@@ -948,6 +1000,9 @@ class Net:
             if self.mi:                                     # g: the policy's z_g output
                 self.gm[i] = float(np.clip(gv, -2.0, 2.0))
                 self.cnt["mi_gset"] += 1
+            if self.tc and rv is not None:                  # r: the policy's z_r output
+                self.rr[i] = float(np.clip(rv, 0.005, 0.5))
+                self.cnt["tc_rset"] += 1
         elif op == SET_LEAK:
             self.a[i] = 0.05 + 0.475 * (amt + 1)
         elif op == DIE:
@@ -976,6 +1031,12 @@ class Net:
                     self.tg[i] = 0
                     self.tgu[i] = 0
                     self.gm[i] = 0.0
+                if self.tc:                                 # cut synapses and own tags -> x
+                    from .policy import TC_R0
+                    self.tct[hit] = 0
+                    self.tct[i] = 0
+                    self.cv[i] = 0.0
+                    self.rr[i] = TC_R0
                 self.alive[i] = False
                 self.parent[self.parent == i] = -1          # id may be reused by a newborn
                 self.occ[tuple(self.pos[i])] = -1
@@ -1001,6 +1062,20 @@ class Net:
         tb = (u < tagp).astype(np.int64)
         self.tg[i, slots] = tb
         self.cnt["mi_wired_B"] += int(tb.sum())
+        self.cnt["pol"] += len(slots) * (hash_cost(1, False) + 1)
+
+    def _tc_wire_tags(self, i, slots, tagp, t):
+        """--twocomp (only from apply_op WIRE): each new synapse of HN i is c-tagged with the
+        policy's probability tagp (op head), own counted per-synapse CRN uniform (TC_TAG_KEY)."""
+        from .policy import TC_TAG_KEY, hash_cost
+        slots = np.asarray(slots, np.int64)
+        if not len(slots):
+            return
+        keys = TC_TAG_KEY + np.int64(i) * self._kb() + slots
+        u = hash_uniform(self.seed, t, keys, 1)[:, 0]
+        tb = (u < tagp).astype(np.int64)
+        self.tct[i, slots] = tb
+        self.cnt["tc_wired_c"] += int(tb.sum())
         self.cnt["pol"] += len(slots) * (hash_cost(1, False) + 1)
 
     def _wire_sel(self, i, amt, cnt, t, typ, tagp=0.0):
@@ -1054,6 +1129,8 @@ class Net:
             self.cnt["n_gate_syn_wired"] += m * typ
         if self.mi:
             self._mi_wire_tags(i, sl, tagp, t)
+        if self.tc:
+            self._tc_wire_tags(i, sl, tagp, t)
         for f, v in zip(sl, wv):                            # budget clip in slot order
             self.w[i, f] = self._budget(i, 0.0, v)[0] if c.w_budget > 0 else v
         np.add.at(self.fo, pick, 1)
@@ -1299,10 +1376,15 @@ class Net:
                     self.gt[i, sl] = 0
                 if self.mi:
                     self.tg[i, sl] = 0
+                if self.tc:
+                    self.tct[i, sl] = 0
                 continue
             if self.mi and tflip is not None and tflip[q_]:  # kept / edited: branch tag flip
                 self.tg[i, sl] ^= 1
                 self.cnt["mi_flips"] += 1
+            if self.tc and tflip is not None and tflip[q_]:  # kept / edited: x/c tag flip
+                self.tct[i, sl] ^= 1
+                self.cnt["tc_flips"] += 1
             if stf is not None:                             # kept / edited synapse: U, tau_f
                 self.Uf[i, sl] = stf[0][q]
                 self.tf[i, sl] = 1.0 + (c.stf_tau_max - 1.0) * stf[1][q]
@@ -1324,8 +1406,9 @@ class Net:
         obs, fl = self.observe(ids, want_syn=not gate)
         op, slot, amt, cnt, h = spec.act(theta, obs, self.seed, t, ids, op_mask, return_h=True)
         typ = spec.last_type if spec.gsyn else np.zeros(len(ids), np.int64)
-        tagp = spec.last_tagp if spec.mi else np.zeros(len(ids))
+        tagp = spec.last_tagp if (spec.mi or spec.tc) else np.zeros(len(ids))
         gv = spec.last_g if spec.mi else np.zeros(len(ids))
+        rv = spec.last_r if spec.tc else None
         tf = None
         self.cnt["obs"] += fl
         self.cnt["pol"] += spec.flops * len(ids)
@@ -1352,7 +1435,7 @@ class Net:
                     dd = sa[2] if spec.delay else None
                     sf = (sa[2], sa[3]) if spec.stf else None
                     fp = sa[2] if spec.ingate else None
-                    tf = spec.last_tflip if spec.mi else None
+                    tf = spec.last_tflip if (spec.mi or spec.tc) else None
                     pf += spec.syn_flops * len(rows)
                     self.cnt["n_syn"] += len(rows)
                     bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -1373,7 +1456,7 @@ class Net:
                 dd = sa[2] if spec.delay else None
                 sf = (sa[2], sa[3]) if spec.stf else None
                 fp = sa[2] if spec.ingate else None
-                tf = spec.last_tflip if spec.mi else None
+                tf = spec.last_tflip if (spec.mi or spec.tc) else None
                 pf += spec.syn_flops * len(rows)
                 self.cnt["n_syn"] += len(rows)
                 bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
@@ -1398,7 +1481,8 @@ class Net:
                     self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k], None,
                                    stf=(sf[0][k], sf[1][k]))
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t,
-                          int(typ[r]), float(tagp[r]), float(gv[r]), offer=offers[r])
+                          int(typ[r]), float(tagp[r]), float(gv[r]), offer=offers[r],
+                          rv=None if rv is None else float(rv[r]))
 
     def _gate(self, ids, theta, spec, t):
         """HNs due at t: first call after birth is full; the rest evaluate the policy gate."""
@@ -1451,7 +1535,7 @@ class Net:
         WuT, fin = self._frozen_in(A)
         if self.cfg.stf:
             return self._frozen_stf(A, idx, a, b, wu, chA, WuT, fin)
-        if self.cfg.gate_syn or self.mi:
+        if self.cfg.gate_syn or self.mi or self.tc:
             return self._frozen_gsyn(A, idx, a, b, wu, chA, WuT, fin, self._frozen_gin(A))
 
         def states_fn(u):
@@ -1491,11 +1575,22 @@ class Net:
         return TB, np.where(dB, self.wu[A], 0.0).T.copy(), self.gm[A].copy()
 
     def _gsyn_G(self, A, fill):
-        """Gate-synapse mask for the frozen paths: gt == 1 (--gate-syn), all False with --mi
-        only (MI forward through the same path), None otherwise (plain sparse path)."""
+        """Gate-synapse mask for the frozen paths: gt == 1 (--gate-syn), all False with --mi or
+        --twocomp only (forward through the same path), None otherwise (plain sparse path)."""
         if self.cfg.gate_syn:
             return (self.gt[A] == 1) & fill
-        return np.zeros(fill.shape, bool) if self.mi else None
+        return np.zeros(fill.shape, bool) if (self.mi or self.tc) else None
+
+    def _frozen_tc(self, A, fill):
+        """--twocomp: (TC (n, FI) c-tagged synapses, r (n,)) of the frozen net; None without.
+        Forward adds 3 flops per HN (c update) + 1 per c-tagged synapse (select)."""
+        if not self.tc:
+            return None
+        return (self.tct[A] == 1) & fill, self.rr[A].copy()
+
+    @staticmethod
+    def _tc_fs(tc, n):
+        return 0 if tc is None else 3 * n + int(tc[0].sum())
 
     def _frozen_gin(self, A):
         """--in-gate: gin(U (..., din)) -> prod over gate input synapses of sigmoid(w_c u_c),
@@ -1563,10 +1658,12 @@ class Net:
         G = self._gsyn_G(A, fill)
         E, Eg = int(fill.sum()), int(G.sum())
         mi = self._frozen_mi(A, fill, G)
+        tc = self._frozen_tc(A, fill)
 
         def states_fn(u):
             X = np.empty((len(u), n))
             x = np.zeros(n + 1)
+            cs = np.zeros(n + 1)                            # --twocomp slow trace (cs[n] = 0)
             if WuT is not None:
                 di = np.asarray(u, np.float64).reshape(len(u), -1) @ WuT
                 gis = None if gin is None else gin(np.asarray(u).reshape(len(u), -1))
@@ -1575,7 +1672,7 @@ class Net:
             elif np.ndim(u) == 2:
                 u = np.asarray(u)[:, chA]
             for t in range(len(u)):
-                wx = W * x[Sg]
+                wx = W * (x[Sg] if tc is None else np.where(tc[0], cs[Sg], x[Sg]))
                 dr = np.where(G, 0.0, wx).sum(1) + (di[t] if WuT is not None else wu * u[t])
                 if mi is not None:                          # s = a + b + g a b
                     bs = np.where(mi[0], wx, 0.0).sum(1) + diB[t]
@@ -1584,10 +1681,13 @@ class Net:
                 if gin is not None:
                     gg = gg * gis[t]
                 x[:n] = (1 - a) * x[:n] + a * np.tanh(dr * gg + b)
+                if tc is not None:                          # c += r (x - c)
+                    cs[:n] += tc[1] * (x[:n] - cs[:n])
                 X[t] = x[:n]
             return X
 
-        return states_fn, 2 * E + 8 * n + 5 * Eg + fin + (3 * n if mi is not None else 0)
+        return states_fn, (2 * E + 8 * n + 5 * Eg + fin + (3 * n if mi is not None else 0)
+                           + self._tc_fs(tc, n))
 
     def frozen_query(self, chunk=256):
         """query_fn(U (B, T, din)) -> X (B, n): the frozen net run on B independent episodes, each
@@ -1608,6 +1708,7 @@ class Net:
         gin = self._frozen_gin(A)
         G = self._gsyn_G(A, fill)
         mi = self._frozen_mi(A, fill, G) if G is not None else None
+        tc = self._frozen_tc(A, fill)
         stf = bool(self.cfg.stf)
         if stf:
             Uf, tf = self.Uf[A].copy(), self.tf[A].copy()
@@ -1618,6 +1719,7 @@ class Net:
         def run(Uc):
             B = Uc.shape[0]
             x = np.zeros((B, n + 1))
+            cs = np.zeros((B, n + 1))                       # --twocomp slow trace
             if WuT is not None:                             # in_vec: drive w_u . u
                 dq = Uc @ WuT                               # (B, T, n)
                 gq = None if gin is None else gin(Uc)       # (B, T, n)
@@ -1630,7 +1732,7 @@ class Net:
             for t in range(Uc.shape[1]):
                 ut = dq[:, t] if WuT is not None else wu * uin[:, t]
                 if G is not None:
-                    wx = W * x[:, Sg]
+                    wx = W * (x[:, Sg] if tc is None else np.where(tc[0], cs[:, Sg], x[:, Sg]))
                     dr = np.where(G, 0.0, wx).sum(2) + ut
                     if mi is not None:                      # s = a + b + g a b
                         bs = np.where(mi[0], wx, 0.0).sum(2) + dqB[:, t]
@@ -1646,6 +1748,8 @@ class Net:
                 else:
                     pre = x[:, :n] @ Mt + b + ut
                 x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
+                if tc is not None:                          # c += r (x - c)
+                    cs[:, :n] += tc[1] * (x[:, :n] - cs[:, :n])
             return x[:, :n]
 
         def query_fn(U):
@@ -1657,6 +1761,7 @@ class Net:
             fs += 5 * int(G.sum())
         if mi is not None:
             fs += 3 * n
+        fs += self._tc_fs(tc, n)
         if stf:
             fs += 10 * E
         return query_fn, fs
@@ -1680,6 +1785,7 @@ class Net:
         gin = self._frozen_gin(A)
         G = self._gsyn_G(A, fill)
         mi = self._frozen_mi(A, fill, G) if G is not None else None
+        tc = self._frozen_tc(A, fill)
         stf = bool(self.cfg.stf)
         if stf:
             Uf, tf = self.Uf[A].copy(), self.tf[A].copy()
@@ -1688,7 +1794,7 @@ class Net:
         Mt = sp.csr_matrix((W[rr, cc], (S[rr, cc], rr)), shape=(n, n))
 
         def make_step(B):
-            st = dict(x=np.zeros((B, n + 1)))
+            st = dict(x=np.zeros((B, n + 1)), c=np.zeros((B, n + 1)))
             if stf:
                 st["uf"] = np.broadcast_to(Uf, (B,) + Uf.shape).copy()
 
@@ -1697,7 +1803,8 @@ class Net:
                 x = st["x"]
                 ut = u @ WuT if WuT is not None else wu * u[:, chA]
                 if G is not None:
-                    wx = W * x[:, Sg]
+                    cs = st["c"]
+                    wx = W * (x[:, Sg] if tc is None else np.where(tc[0], cs[:, Sg], x[:, Sg]))
                     dr = np.where(G, 0.0, wx).sum(2) + ut
                     if mi is not None:                      # s = a + b + g a b
                         bs = np.where(mi[0], wx, 0.0).sum(2) + u @ mi[1]
@@ -1714,6 +1821,8 @@ class Net:
                 else:
                     pre = x[:, :n] @ Mt + b + ut
                 x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
+                if tc is not None:                          # c += r (x - c)
+                    st["c"][:, :n] += tc[1] * (x[:, :n] - st["c"][:, :n])
                 return x[:, :n].copy()
             return step
 
@@ -1722,6 +1831,7 @@ class Net:
             fs += 5 * int(G.sum())
         if mi is not None:
             fs += 3 * n
+        fs += self._tc_fs(tc, n)
         if stf:
             fs += 10 * E
         return make_step, fs
@@ -1735,7 +1845,7 @@ class Net:
         idx = np.full(self.cap + 1, -1)
         idx[A] = np.arange(n)
         S = self.src[A]
-        if self.vec:                                        # --in-vec genome on a scalar-input task
+        if self.vec or self.tc:                             # --in-vec / --twocomp: same forward
             return self.frozen_batch()                      # same forward; step(u (B,)) -> x (B, n)
         rr, cc = np.nonzero(S < self.cap)
         D = max(self.cfg.delay, 1)
@@ -1787,6 +1897,13 @@ def strong_depth(net, thr=0.5):
 
 
 def _gate_out(net, out):
+    if getattr(net, "tc", False):                                      # c-tags (alive synapses), r
+        Af = net.alive[:, None] & (net.src < net.cap)
+        rA = net.rr[net.alive]
+        out.update(tc_E_c=int((net.tct[Af] == 1).sum()), tc_r_mean=float(rA.mean()),
+                   tc_r_min=float(rA.min()), tc_r_max=float(rA.max()),
+                   tc_wired_c=net.cnt["tc_wired_c"], tc_flips=net.cnt["tc_flips"],
+                   tc_rset=net.cnt["tc_rset"], fwd_tc=net.cnt["fwd_tc"])
     if getattr(net, "mi", False):                                      # branch tags B (alive synapses) and g
         Af = net.alive[:, None] & (net.src < net.cap)
         Ai = net.alive[:, None] & (net.wu != 0)

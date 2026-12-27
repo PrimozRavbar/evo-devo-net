@@ -46,12 +46,27 @@ OFFER_KEY = 1 << 48                   # --offer: per-candidate accept uniforms
 OFFER_FEAT = 5                        # --offer candidate features: cov, fan-out, dist bucket, is_u, dopamine
 OFFER_ACC_B0 = -2.0                   # --offer init: accept-logit bias (p ~ 0.12 at start)
 OFFER_INIT_SEED = 4848                # --offer init: fixed seed of the appended head weights
+TC_TAG_KEY = 1 << 49                  # --twocomp: per-synapse uniforms of the WIRE c-tag draw
+TC_FLIP_KEY = 1 << 50                 # --twocomp: per-synapse uniforms of the syn-head tag flip
+TC_TAG_B0 = -0.5                      # --twocomp init: tag logits (WIRE c-tag, flip) bias; p = max(0, tanh(z)) = 0
+TC_R0 = 0.05                          # --twocomp: r at z_r = 0 (newborn r)
+TC_R_DEC = 1.0                        # --twocomp: r = TC_R0 * 10**(TC_R_DEC tanh(z_r)) in [0.005, 0.5] (fixed)
+
+
+def tc_prob(z):
+    """--twocomp tag probability (WIRE c-tag, flip): max(0, tanh(z)); exactly 0 for z <= 0."""
+    return np.maximum(0.0, np.tanh(z))
+
+
+def tc_rate(z):
+    """--twocomp slow-trace rate r = TC_R0 * 10**(TC_R_DEC tanh(z)) in [0.005, 0.5]; z = 0 -> 0.05."""
+    return TC_R0 * 10.0 ** (TC_R_DEC * np.tanh(z))
 
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
                  delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False,
-                 mi=False, offer=False):
+                 mi=False, offer=False, twocomp=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
@@ -61,6 +76,9 @@ class Spec:
         self.ingate = bool(ingate)                           # + syn-head type-flip logit (input)
         self.mi = bool(mi)                                   # --mi: branch tags A/B + per-HN g
         self.offer = bool(offer)                             # --offer: synapse-offer head
+        self.tc = bool(twocomp)                              # --twocomp: slow trace c, per-synapse tags
+        assert not twocomp or (syn and not mi and not offer and not delay and not stf), \
+            "--twocomp: syn, no mi/offer/delay/stf"
         assert not offer or (syn and not mi and not delay and not stf), "--offer: syn, no mi/delay/stf"
         assert not mi or (syn and not delay and not stf), "--mi needs --syn-head, no delay/stf"
         assert not ingate or (syn and gsyn and not delay and not stf), "--in-gate: syn, gsyn"
@@ -111,6 +129,17 @@ class Spec:
             # per synapse: tag feature into hidden (2 sh), flip output (2 sh + 1), 1 uniform,
             # sigmoid 4, compare 1 (all rows, like --in-gate)
             self.syn_flops += 2 * sh + 2 * sh + 1 + hash_cost(1, self.cheap) + 4 + 1
+        if self.tc:
+            # APPENDED blocks (every old param keeps its index), same layout as --mi: HN head
+            # (hidden, 2) + (2,) -> [WIRE c-tag logit, z_r]; syn head: tag feature row (sh,), flip
+            # output (sh, 1) + (1,).
+            sh = syn_hidden
+            self.shapes += [(hidden, 2), (2,), (sh,), (sh, 1), (1,)]
+            # HN head: 2 outputs (2*hidden + 1 each), tag p = max(0, tanh) 6, r = 0.05*10^tanh 16
+            self.flops += 2 * (2 * hidden + 1) + 6 + 16
+            # per synapse: tag feature into hidden (2 sh), flip output (2 sh + 1), 1 uniform,
+            # max(0, tanh) 6, compare 1 (all rows)
+            self.syn_flops += 2 * sh + 2 * sh + 1 + hash_cost(1, self.cheap) + 6 + 1
         self.offer_flops = 0
         if self.offer:
             # APPENDED blocks (every old param keeps its index): Vo (OFFER_FEAT, sh), Vout (sh, 2),
@@ -122,7 +151,7 @@ class Spec:
             self.offer_flops = (2 * OFFER_FEAT * sh + sh + 2 * sh + 2 * sh * 2 + 2 + 4
                                 + hash_cost(1, self.cheap) + 1 + 2)
         self.P = sum(int(np.prod(s)) for s in self.shapes)
-        self.n_mi = self.P - self.P_base                     # appended params (--mi or --offer)
+        self.n_mi = self.P - self.P_base                     # appended params (--mi / --offer / --twocomp)
 
     def mi_init(self):
         """Declared init of the appended --mi params (fresh init and warm-start mapping): all
@@ -145,7 +174,19 @@ class Spec:
         return np.concatenate([rng.standard_normal((OFFER_FEAT, sh)).ravel() / np.sqrt(OFFER_FEAT),
                                rng.standard_normal((sh, 2)).ravel() / np.sqrt(sh), [OFFER_ACC_B0, 0.0]])
 
+    def tc_init(self):
+        """Declared init of the appended --twocomp params (fresh init and warm-start mapping): all
+        weights 0; WIRE c-tag bias and flip bias TC_TAG_B0 < 0, so p = max(0, tanh(z)) = 0 exactly
+        (no c-tag at start, whatever the uniform); z_r bias 0 -> r = TC_R0."""
+        if not self.tc:
+            return np.zeros(0)
+        h, sh = self.hidden, self.shapes[self.mi_idx + 2][0]
+        return np.concatenate([np.zeros(2 * h), [TC_TAG_B0, 0.0], np.zeros(sh), np.zeros(sh),
+                               [TC_TAG_B0]])
+
     def ext_init(self):
+        if self.tc:
+            return self.tc_init()
         return self.mi_init() if self.mi else self.offer_init()
 
     def map_theta(self, th):
@@ -155,10 +196,10 @@ class Spec:
         th = np.asarray(th, np.float64).ravel()
         if th.size == self.P:
             return th
-        if (self.mi or self.offer) and th.size == self.P_base:
+        if (self.mi or self.offer or self.tc) and th.size == self.P_base:
             return np.concatenate([th, self.ext_init()])
         raise ValueError(f"theta P {th.size} != spec P {self.P}"
-                         + (f" (or P_base {self.P_base})" if (self.mi or self.offer) else ""))
+                         + (f" (or P_base {self.P_base})" if (self.mi or self.offer or self.tc) else ""))
 
     def init(self, seed):
         rng = np.random.default_rng([seed, 999])
@@ -208,6 +249,11 @@ class Spec:
             zm = h @ Wm + bm
             self.last_tagp = 1 / (1 + np.exp(-zm[:, 0]))
             self.last_g = np.clip(MI_G_MAX * np.tanh(zm[:, 1]), -MI_G_MAX, MI_G_MAX)
+        if self.tc:                  # WIRE c-tag prob (drawn per new synapse) and r (SET_BIAS)
+            Wm, bm = self.unpack(theta)[self.mi_idx:self.mi_idx + 2]
+            zm = h @ Wm + bm
+            self.last_tagp = tc_prob(zm[:, 0])
+            self.last_r = tc_rate(zm[:, 1])
         if return_h:
             return op, slot, amt, cnt, h
         return op, slot, amt, cnt
@@ -229,12 +275,16 @@ class Spec:
         synapse features; keys (m,) unique per (HN id, slot). Returns dz (m,) in (-1,1) and
         action (m,): 0 keep (no change), 1 edit (w += DW*dz), 2 cut (only where cut_ok)."""
         _, Vf, _, V2, c2 = self.unpack(theta)[4:9]
-        if self.mi:                  # last feature column = own branch tag (appended Vf row)
+        if self.mi or self.tc:       # last feature column = own tag (appended Vf row)
             vt, Vt2, ct2 = self.unpack(theta)[self.mi_idx + 2:self.mi_idx + 5]
             hid = np.tanh(hp + feat[:, :-1] @ Vf + feat[:, -1:] * vt)
             zt = hid @ Vt2[:, 0] + ct2[0]
-            ut = self.hu(ep_seed, t, TFLIP_KEY + np.asarray(keys), 1)[:, 0]
-            self.last_tflip = ut < 1 / (1 + np.exp(-zt))
+            if self.tc:              # flip prob max(0, tanh(zt)), own CRN stream
+                ut = self.hu(ep_seed, t, TC_FLIP_KEY + np.asarray(keys), 1)[:, 0]
+                self.last_tflip = ut < tc_prob(zt)
+            else:
+                ut = self.hu(ep_seed, t, TFLIP_KEY + np.asarray(keys), 1)[:, 0]
+                self.last_tflip = ut < 1 / (1 + np.exp(-zt))
             z = hid @ V2 + c2
         else:
             z = np.tanh(hp + feat @ Vf) @ V2 + c2

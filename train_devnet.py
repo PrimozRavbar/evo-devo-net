@@ -68,7 +68,7 @@ def load_init_theta(path, P, spec=None):
     param keeps its index, the --mi params are appended with spec.mi_init()); any other P refused."""
     th = np.load(path)["parents"][0] if path.endswith(".npz") else np.load(path)
     th = np.asarray(th, np.float64).ravel()
-    if spec is not None and (spec.mi or spec.offer) and th.size == spec.P_base:
+    if spec is not None and (spec.mi or spec.offer or spec.tc) and th.size == spec.P_base:
         return spec.map_theta(th)
     if th.size != P:
         raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
@@ -113,6 +113,22 @@ def mi_conf(spec):
                         "tag_wire": "op-head tag-B prob, one CRN uniform per new synapse (TAG_KEY)",
                         "tag_flip": "syn head at EDIT_SYN, per synapse (TFLIP_KEY); CUT/DIE -> A",
                         "forward": "pre = (a + b + g a b) [* gates] + bias; a, b = A/B-tagged drive sums"}}
+
+
+def tc_conf(spec):
+    """Declared --twocomp init values and rules (log config line)."""
+    from evo_devo_net.devnet.policy import TC_R0, TC_R_DEC, TC_TAG_B0
+    return {"twocomp_init": {"P_base": spec.P_base, "n_appended": spec.n_mi, "all_tc_weights": 0.0,
+                             "tag_wire_logit_bias": TC_TAG_B0, "tag_flip_logit_bias": TC_TAG_B0,
+                             "tag_prob": "max(0, tanh(z)) -> exactly 0 at init (no c-tag possible)",
+                             "zr_bias": 0.0, "r_map": f"r = {TC_R0} * 10**({TC_R_DEC} tanh(z_r)), range [0.005, 0.5]",
+                             "r_init_every_HN": TC_R0, "r_path": "SET_BIAS sets r from z_r (appended HN-head output)",
+                             "c_update": "c += r (x - c) after x, every step (3 flops/HN fwd); c = 0 at newborn / episode start",
+                             "tag_wire": "op-head c-tag prob, one CRN uniform per new synapse (TC_TAG_KEY)",
+                             "tag_flip": "syn head at EDIT_SYN, per recurrent synapse (TC_FLIP_KEY); CUT/DIE -> x",
+                             "forward": "presynaptic read = c_src on c-tagged synapses (drive and gate), else x_src; "
+                                        "+1 flop per c-tagged synapse", "readout": "x only",
+                             "warm_start": "old params keep their index; appended = tc_init (identical start)"}}
 
 
 def offer_conf(spec):
@@ -223,7 +239,9 @@ def main():
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
                                 + ("+birthorder" if cfg.birth_order else "")
                                 + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else "")
-                                + ("+mi" if cfg.mi else "") + ("+offer" if cfg.offer else ""), "es": "elite_ga",
+                                + ("+mi" if cfg.mi else "") + ("+offer" if cfg.offer else "")
+                                + ("+twocomp" if cfg.twocomp else ""), "es": "elite_ga",
+                                **(tc_conf(spec) if cfg.twocomp else {}),
                                 **(mi_conf(spec) if cfg.mi else {}),
                                 **(offer_conf(spec) if cfg.offer else {}),
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
@@ -276,6 +294,11 @@ def main():
             ss += (f" | mi E_B {r0['mi_E_B']} Ein_B {r0['mi_Ein_B']} g_nz {r0['mi_g_nz']} |g| "
                    f"{r0['mi_g_absmean']:.3f} wired_B {r0['mi_wired_B']} flips {r0['mi_flips']} "
                    f"gset {r0['mi_gset']}")
+        if cfg.twocomp:
+            r0 = rs[0]
+            ss += (f" | tc E_c {r0['tc_E_c']} r mean {r0['tc_r_mean']:.4f} [{r0['tc_r_min']:.4f}, "
+                   f"{r0['tc_r_max']:.4f}] wired_c {r0['tc_wired_c']} flips {r0['tc_flips']} rset "
+                   f"{r0['tc_rset']} fwd_tc/fwd_dev {r0['fwd_tc'] / r0['fwd_dev']:.4f}")
         if cfg.offer:
             o = {k: sum(r[k] for r in rs) for k in ("offer_calls", "offer_cands", "offer_cand_in", "offer_tries",
                                                    "offer_acc", "offer_made", "offer_made_in",
@@ -323,7 +346,9 @@ def main():
             + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
                f"{spec.n_mi} offer params appended = offer_init)" if spec.offer else "")
             + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
-               f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else ""))
+               f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else "")
+            + (f"; --twocomp theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
+               f"{spec.n_mi} --twocomp params appended = tc_init)" if spec.tc else ""))
     elif a.rs_init:
         ths = [a.init_scale * spec.init(a.seed * 1000 + j) for j in range(a.rs_init)]
         sh = [ep_seed(a.seed, 10 ** 6, 1000 + k) for k in range(2)]

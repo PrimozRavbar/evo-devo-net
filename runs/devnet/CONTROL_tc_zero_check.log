@@ -1,0 +1,7 @@
+CONTROL tc_zero_check genome runs/devnet/CLGRP_charlm_screen_s0_theta.npy scale_fit 16,32 seed 0
+size 16 twocomp 0 P 321 it0-seed acc_val 0.3266 N 256 E 345 E_in 1272 | TEST acc_test 0.3272 acc_val 0.3344 N 256 E 353 | fwd_dev 9.422e+06 learn 6.051e+06 learn/fwd_dev 0.642 fwd_step 7079 | 6s
+size 16 twocomp 1 P 348 it0-seed acc_val 0.3266 N 256 E 345 E_in 1272 | TEST acc_test 0.3272 acc_val 0.3344 N 256 E 353 | fwd_dev 1.062e+07 learn 6.228e+06 learn/fwd_dev 0.586 fwd_step 7847 | it0-seed tc_E_c 0 tc_wired_c 0 tc_flips 0 tc_rset 81 tc_r_mean 0.05 | TEST tc_E_c 0 tc_wired_c 0 tc_flips 0 tc_rset 67 tc_r_mean 0.05 fwd_tc/fwd_dev 0.1130 | 13s
+size 16 IDENTICAL scores twocomp 0 vs 1; c-tag counters 0 (asserted)
+size 32 twocomp 0 P 321 it0-seed acc_val 0.3674 N 1023 E 4067 E_in 5060 | TEST acc_test 0.3689 acc_val 0.3688 N 1024 E 3855 | fwd_dev 2.842e+08 learn 1.258e+08 learn/fwd_dev 0.443 fwd_step 45656 | 51s
+size 32 twocomp 1 P 348 it0-seed acc_val 0.3674 N 1023 E 4067 E_in 5060 | TEST acc_test 0.3689 acc_val 0.3688 N 1024 E 3855 | fwd_dev 3.066e+08 learn 1.291e+08 learn/fwd_dev 0.421 fwd_step 48728 | it0-seed tc_E_c 0 tc_wired_c 0 tc_flips 0 tc_rset 1013 tc_r_mean 0.05 | TEST tc_E_c 0 tc_wired_c 0 tc_flips 0 tc_rset 952 tc_r_mean 0.05 fwd_tc/fwd_dev 0.0732 | 92s
+size 32 IDENTICAL scores twocomp 0 vs 1; c-tag counters 0 (asserted)

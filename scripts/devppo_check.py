@@ -198,6 +198,19 @@ def export(net):
         out["TB"] = (net.tg[A] == 1) & fill & ~out["G"]
         out["TBI"] = (net.tgu[A] == 1) & (out["wu"] != 0) & ~out["GI"]
         out["g"] = net.gm[A].copy()
+    if getattr(net, "tc", False):                   # --twocomp: x/c tags (recurrent) and r per HN
+        out["TC"] = (net.tct[A] == 1) & fill
+        out["r"] = net.rr[A].copy()
+    return out
+
+
+def tc_twin(ex, seed, p=0.5, rlo=0.005, rhi=0.5):
+    """CONTROL (pre-check): the same net (same mask, values, gates) with TWO-COMP slow traces: every
+    recurrent DRIVE synapse c-tagged with prob p (rng seed 4000 + seed), r ~ log-uniform [rlo, rhi] per HN."""
+    rng = np.random.default_rng(4000 + seed)
+    out = dict(ex)
+    out["TC"] = (rng.random(ex["fill"].shape) < p) & ex["fill"] & ~ex["G"]
+    out["r"] = np.exp(rng.uniform(np.log(rlo), np.log(rhi), len(ex["a"])))
     return out
 
 
@@ -250,6 +263,10 @@ def random_like(ex, seed, rho=0.9, IN0=0.5):
         md = np.flatnonzero((mask & ~GI).ravel())
         TBI.ravel()[rng.choice(md, min(int(ex["TBI"].sum()), len(md)), replace=False)] = True
         out.update(TB=TB, TBI=TBI, g=rng.permutation(ex["g"]))
+    if "r" in ex:                                   # --twocomp: same #c tags, r permuted
+        TC = np.zeros((n, FI), bool)
+        TC.ravel()[rng.choice(fi, int(ex["TC"].sum()), replace=False)] = True
+        out.update(TC=TC, r=rng.permutation(ex["r"]))
     return out
 
 
@@ -257,7 +274,8 @@ def fwd_flops(ex):
     """Per-step forward flops, same counts as Net.frozen_batch: 2E + 8n + 2 E_in + 5 E_gate + 5 E_in_gate
     [+ 3n with --mi]."""
     return (2 * int(ex["fill"].sum()) + 8 * len(ex["a"]) + 2 * int((ex["wu"] != 0).sum())
-            + 5 * int(ex["G"].sum()) + 5 * int(ex["GI"].sum()) + (3 * len(ex["a"]) if "g" in ex else 0))
+            + 5 * int(ex["G"].sum()) + 5 * int(ex["GI"].sum()) + (3 * len(ex["a"]) if "g" in ex else 0)
+            + (3 * len(ex["a"]) + int(ex["TC"].sum()) if "r" in ex else 0))
 
 
 # ---------------------------------------------------------------- torch modules
@@ -294,17 +312,31 @@ def torch_modules():
                 self.register_buffer("TB", torch.as_tensor(ex["TB"], dtype=torch.bool))
                 self.register_buffer("bimask", t(ex["TBI"]))
                 self.register_buffer("g", t(ex["g"]))
+            self.tc = "r" in ex                                     # --twocomp: state [x, c]
+            if self.tc:                                             # tags, r fixed (buffers)
+                self.register_buffer("TC", torch.as_tensor(ex["TC"], dtype=torch.bool))
+                self.register_buffer("r", t(ex["r"]))
 
         def n_params(self):
             return int(self.fill.sum() + self.umask.sum()) + 2 * self.n
 
         def init_state(self, B):
-            return torch.zeros(B, self.n, dtype=self.W.dtype)
+            return torch.zeros(B, 2 * self.n if self.tc else self.n, dtype=self.W.dtype)
+
+        def xof(self, h):
+            """Fast state x of a state h (--twocomp state is [x, c]; readout reads x only)."""
+            return h[..., :self.n] if self.tc else h
 
         def forward(self, x, u):
             W = self.W * self.fill
+            if self.tc:
+                x, c = x[:, :self.n], x[:, self.n:]
             xp = torch.cat([x, torch.zeros_like(x[:, :1])], 1)
-            wx = W * xp[:, self.S]                                  # (B, n, FI)
+            if self.tc:                                             # c-tagged synapses read c_src
+                cp = torch.cat([c, torch.zeros_like(c[:, :1])], 1)
+                wx = W * torch.where(self.TC, cp[:, self.S], xp[:, self.S])
+            else:
+                wx = W * xp[:, self.S]                              # (B, n, FI)
             dr = u @ (self.wu * self.dmask).T                       # drive-type input synapses
             if self.has_g:
                 dr = dr + torch.where(self.G, 0.0, wx).sum(2)
@@ -320,7 +352,10 @@ def torch_modules():
                 lg = torch.zeros_like(x).index_add_(1, self.gi_r, torch.nn.functional.logsigmoid(z))
                 gg = gg * lg.exp()
             a = self.a.clamp(0.01, 1.0)
-            return (1 - a) * x + a * torch.tanh(dr * gg + self.b)
+            xn = (1 - a) * x + a * torch.tanh(dr * gg + self.b)
+            if self.tc:                                             # c += r (x - c)
+                return torch.cat([xn, c + self.r * (xn - c)], 1)
+            return xn
 
     def ortho(layer, std, bias=0.0):
         nn.init.orthogonal_(layer.weight, std)
@@ -347,7 +382,8 @@ def torch_modules():
 
         def step(self, h, o):
             h = self.core(h, o)
-            return self.actor(h), self.critic(h)[:, 0], h
+            hx = self.core.xof(h)
+            return self.actor(hx), self.critic(hx)[:, 0], h
 
     def mlp(din, H, layers, out, std):
         mods, d = [], din
@@ -404,7 +440,7 @@ def check_export(net, ex, T=50, B=4, seed=0):
             u = rng.standard_normal((B, ex["wu"].shape[1]))
             xn = step(u)
             x = m(x, torch.as_tensor(u))
-            err = max(err, float(np.abs(x.numpy() - xn).max()))
+            err = max(err, float(np.abs(m.xof(x).numpy() - xn).max()))
     return err
 
 
