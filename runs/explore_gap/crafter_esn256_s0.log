@@ -1,0 +1,49 @@
+ARGS {'task': 'crafter', 'arm': 'esn', 'N': 256, 'seed': 0, 'minutes': 15.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 1.0, 'max_episodes': 500, 'log_every': 5}
+LOG task crafter arm esn seed 0 steps 10240 min 0.27 flops 3.214e+10 episodes 50 ret50 2.0800 crafter_score100 2.050 n 50
+LOG task crafter arm esn seed 0 steps 20480 min 0.53 flops 6.428e+10 episodes 107 ret50 2.2200 crafter_score100 2.085 n 100
+MARK task crafter arm esn N 256 seed 0 budget 25000 steps 26624 min 0.74 flops 8.356e+10 ret50 2.4800 crafter_score100 2.143 n 100
+LOG task crafter arm esn seed 0 steps 30720 min 0.95 flops 9.642e+10 episodes 164 ret50 2.4400 crafter_score100 2.085 n 100
+LOG task crafter arm esn seed 0 steps 40960 min 1.30 flops 1.286e+11 episodes 224 ret50 2.7200 crafter_score100 2.263 n 100
+MARK task crafter arm esn N 256 seed 0 budget 50000 steps 51200 min 1.57 flops 1.607e+11 ret50 2.5200 crafter_score100 2.444 n 100
+LOG task crafter arm esn seed 0 steps 51200 min 1.57 flops 1.607e+11 episodes 282 ret50 2.5200 crafter_score100 2.444 n 100
+LOG task crafter arm esn seed 0 steps 61440 min 1.84 flops 1.928e+11 episodes 342 ret50 2.5400 crafter_score100 2.125 n 100
+LOG task crafter arm esn seed 0 steps 71680 min 2.11 flops 2.250e+11 episodes 402 ret50 2.7000 crafter_score100 2.057 n 100
+LOG task crafter arm esn seed 0 steps 81920 min 2.41 flops 2.571e+11 episodes 465 ret50 2.6600 crafter_score100 2.201 n 100
+LOG task crafter arm esn seed 0 steps 92160 min 2.72 flops 2.892e+11 episodes 523 ret50 2.8400 crafter_score100 2.326 n 100
+MARK task crafter arm esn N 256 seed 0 budget 100000 steps 100352 min 2.99 flops 3.150e+11 ret50 2.9400 crafter_score100 2.517 n 100
+LOG task crafter arm esn seed 0 steps 102400 min 3.05 flops 3.214e+11 episodes 582 ret50 2.9800 crafter_score100 2.488 n 100
+LOG task crafter arm esn seed 0 steps 112640 min 3.41 flops 3.535e+11 episodes 644 ret50 3.0200 crafter_score100 3.022 n 100
+LOG task crafter arm esn seed 0 steps 122880 min 3.80 flops 3.857e+11 episodes 703 ret50 3.1000 crafter_score100 3.000 n 100
+LOG task crafter arm esn seed 0 steps 133120 min 4.15 flops 4.178e+11 episodes 762 ret50 2.9000 crafter_score100 2.820 n 100
+LOG task crafter arm esn seed 0 steps 143360 min 4.63 flops 4.499e+11 episodes 819 ret50 3.2000 crafter_score100 2.975 n 100
+LOG task crafter arm esn seed 0 steps 153600 min 5.10 flops 4.821e+11 episodes 879 ret50 2.8600 crafter_score100 2.991 n 100
+LOG task crafter arm esn seed 0 steps 163840 min 5.58 flops 5.142e+11 episodes 939 ret50 2.9200 crafter_score100 2.916 n 100
+LOG task crafter arm esn seed 0 steps 174080 min 6.05 flops 5.464e+11 episodes 993 ret50 3.3800 crafter_score100 3.107 n 100
+LOG task crafter arm esn seed 0 steps 184320 min 6.47 flops 5.785e+11 episodes 1046 ret50 2.9600 crafter_score100 2.926 n 100
+LOG task crafter arm esn seed 0 steps 194560 min 6.87 flops 6.106e+11 episodes 1103 ret50 3.1600 crafter_score100 2.740 n 100
+MARK task crafter arm esn N 256 seed 0 budget 200000 steps 200704 min 7.16 flops 6.299e+11 ret50 3.3000 crafter_score100 2.741 n 100
+LOG task crafter arm esn seed 0 steps 204800 min 7.35 flops 6.428e+11 episodes 1160 ret50 3.3000 crafter_score100 2.982 n 100
+LOG task crafter arm esn seed 0 steps 215040 min 7.62 flops 6.749e+11 episodes 1214 ret50 3.4400 crafter_score100 3.066 n 100
+LOG task crafter arm esn seed 0 steps 225280 min 7.92 flops 7.071e+11 episodes 1273 ret50 3.4600 crafter_score100 2.974 n 100
+LOG task crafter arm esn seed 0 steps 235520 min 8.28 flops 7.392e+11 episodes 1332 ret50 3.4000 crafter_score100 3.150 n 100
+LOG task crafter arm esn seed 0 steps 245760 min 8.69 flops 7.713e+11 episodes 1393 ret50 3.2000 crafter_score100 3.301 n 100
+LOG task crafter arm esn seed 0 steps 256000 min 9.07 flops 8.035e+11 episodes 1445 ret50 3.2600 crafter_score100 3.027 n 100
+LOG task crafter arm esn seed 0 steps 266240 min 9.39 flops 8.356e+11 episodes 1503 ret50 3.2200 crafter_score100 2.594 n 100
+LOG task crafter arm esn seed 0 steps 276480 min 9.72 flops 8.677e+11 episodes 1560 ret50 3.2400 crafter_score100 2.891 n 100
+LOG task crafter arm esn seed 0 steps 286720 min 10.05 flops 8.999e+11 episodes 1618 ret50 3.6400 crafter_score100 3.237 n 100
+LOG task crafter arm esn seed 0 steps 296960 min 10.39 flops 9.320e+11 episodes 1674 ret50 3.5600 crafter_score100 3.146 n 100
+LOG task crafter arm esn seed 0 steps 307200 min 10.71 flops 9.642e+11 episodes 1731 ret50 3.7400 crafter_score100 3.530 n 100
+LOG task crafter arm esn seed 0 steps 317440 min 11.06 flops 9.963e+11 episodes 1788 ret50 3.7400 crafter_score100 3.643 n 100
+LOG task crafter arm esn seed 0 steps 327680 min 11.51 flops 1.028e+12 episodes 1845 ret50 3.6200 crafter_score100 3.369 n 100
+LOG task crafter arm esn seed 0 steps 337920 min 11.94 flops 1.061e+12 episodes 1901 ret50 3.7200 crafter_score100 3.248 n 100
+LOG task crafter arm esn seed 0 steps 348160 min 12.43 flops 1.093e+12 episodes 1964 ret50 3.5400 crafter_score100 3.117 n 100
+LOG task crafter arm esn seed 0 steps 358400 min 12.68 flops 1.125e+12 episodes 2018 ret50 3.6000 crafter_score100 2.904 n 100
+LOG task crafter arm esn seed 0 steps 368640 min 12.92 flops 1.157e+12 episodes 2075 ret50 3.6800 crafter_score100 3.081 n 100
+LOG task crafter arm esn seed 0 steps 378880 min 13.15 flops 1.189e+12 episodes 2132 ret50 3.8200 crafter_score100 2.974 n 100
+LOG task crafter arm esn seed 0 steps 389120 min 13.40 flops 1.221e+12 episodes 2189 ret50 3.5000 crafter_score100 3.138 n 100
+LOG task crafter arm esn seed 0 steps 399360 min 13.65 flops 1.253e+12 episodes 2246 ret50 3.5800 crafter_score100 3.319 n 100
+LOG task crafter arm esn seed 0 steps 409600 min 13.92 flops 1.286e+12 episodes 2304 ret50 3.7200 crafter_score100 3.367 n 100
+LOG task crafter arm esn seed 0 steps 419840 min 14.41 flops 1.318e+12 episodes 2363 ret50 3.5000 crafter_score100 3.055 n 100
+LOG task crafter arm esn seed 0 steps 430080 min 14.91 flops 1.350e+12 episodes 2419 ret50 3.7000 crafter_score100 3.378 n 100
+FINAL task crafter arm esn seed 0 steps 432128 min 15.00 flops 1.356e+12 episodes 2431 ret50 3.6600 crafter_score100 3.431 n 100
+ACH last100 rates collect_coal:0.00 collect_diamond:0.00 collect_drink:0.33 collect_iron:0.00 collect_sapling:0.97 collect_stone:0.00 collect_wood:0.72 defeat_skeleton:0.01 defeat_zombie:0.05 eat_cow:0.13 eat_plant:0.00 make_iron_pickaxe:0.00 make_iron_sword:0.00 make_stone_pickaxe:0.00 make_stone_sword:0.00 make_wood_pickaxe:0.04 make_wood_sword:0.01 place_furnace:0.00 place_plant:0.97 place_stone:0.00 place_table:0.42 wake_up:0.96

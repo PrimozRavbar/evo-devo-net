@@ -1,0 +1,42 @@
+ARGS {'task': 'crafter', 'arm': 'gru', 'N': 64, 'seed': 0, 'minutes': 15.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 1.0, 'max_episodes': 500, 'log_every': 5}
+LOG task crafter arm gru seed 0 steps 10240 min 0.30 flops 5.919e+10 episodes 53 ret50 1.6400 crafter_score100 1.507 n 53
+LOG task crafter arm gru seed 0 steps 20480 min 0.85 flops 1.184e+11 episodes 116 ret50 2.3200 crafter_score100 1.724 n 100
+MARK task crafter arm gru N 64 seed 0 budget 25000 steps 26624 min 1.06 flops 1.539e+11 ret50 2.4000 crafter_score100 1.979 n 100
+LOG task crafter arm gru seed 0 steps 30720 min 1.24 flops 1.776e+11 episodes 179 ret50 2.5800 crafter_score100 2.349 n 100
+LOG task crafter arm gru seed 0 steps 40960 min 1.88 flops 2.368e+11 episodes 236 ret50 2.6600 crafter_score100 2.804 n 100
+MARK task crafter arm gru N 64 seed 0 budget 50000 steps 51200 min 2.37 flops 2.960e+11 ret50 2.4800 crafter_score100 2.587 n 100
+LOG task crafter arm gru seed 0 steps 51200 min 2.37 flops 2.960e+11 episodes 290 ret50 2.4800 crafter_score100 2.587 n 100
+LOG task crafter arm gru seed 0 steps 61440 min 2.77 flops 3.552e+11 episodes 350 ret50 3.1600 crafter_score100 2.655 n 100
+LOG task crafter arm gru seed 0 steps 71680 min 3.36 flops 4.144e+11 episodes 405 ret50 3.0800 crafter_score100 3.147 n 100
+LOG task crafter arm gru seed 0 steps 81920 min 3.89 flops 4.736e+11 episodes 466 ret50 3.2400 crafter_score100 3.158 n 100
+LOG task crafter arm gru seed 0 steps 92160 min 4.31 flops 5.328e+11 episodes 521 ret50 3.2000 crafter_score100 2.594 n 100
+MARK task crafter arm gru N 64 seed 0 budget 100000 steps 100352 min 4.62 flops 5.801e+11 ret50 3.4000 crafter_score100 2.775 n 100
+LOG task crafter arm gru seed 0 steps 102400 min 4.68 flops 5.919e+11 episodes 576 ret50 3.2600 crafter_score100 2.789 n 100
+LOG task crafter arm gru seed 0 steps 112640 min 5.16 flops 6.511e+11 episodes 629 ret50 3.2000 crafter_score100 2.902 n 100
+LOG task crafter arm gru seed 0 steps 122880 min 5.61 flops 7.103e+11 episodes 683 ret50 3.0800 crafter_score100 2.639 n 100
+LOG task crafter arm gru seed 0 steps 133120 min 6.10 flops 7.695e+11 episodes 738 ret50 3.7000 crafter_score100 2.965 n 100
+LOG task crafter arm gru seed 0 steps 143360 min 6.58 flops 8.287e+11 episodes 793 ret50 3.1200 crafter_score100 3.774 n 100
+LOG task crafter arm gru seed 0 steps 153600 min 7.01 flops 8.879e+11 episodes 848 ret50 3.5200 crafter_score100 3.400 n 100
+LOG task crafter arm gru seed 0 steps 163840 min 7.54 flops 9.471e+11 episodes 899 ret50 3.2600 crafter_score100 2.999 n 100
+LOG task crafter arm gru seed 0 steps 174080 min 8.04 flops 1.006e+12 episodes 958 ret50 3.4600 crafter_score100 3.120 n 100
+LOG task crafter arm gru seed 0 steps 184320 min 8.44 flops 1.066e+12 episodes 1008 ret50 3.4400 crafter_score100 3.224 n 100
+LOG task crafter arm gru seed 0 steps 194560 min 8.89 flops 1.125e+12 episodes 1064 ret50 3.4400 crafter_score100 3.061 n 100
+MARK task crafter arm gru N 64 seed 0 budget 200000 steps 200704 min 9.11 flops 1.160e+12 ret50 3.3800 crafter_score100 3.316 n 100
+LOG task crafter arm gru seed 0 steps 204800 min 9.27 flops 1.184e+12 episodes 1125 ret50 3.2200 crafter_score100 3.157 n 100
+LOG task crafter arm gru seed 0 steps 215040 min 9.73 flops 1.243e+12 episodes 1181 ret50 3.4600 crafter_score100 2.938 n 100
+LOG task crafter arm gru seed 0 steps 225280 min 10.17 flops 1.302e+12 episodes 1239 ret50 3.5800 crafter_score100 2.974 n 100
+LOG task crafter arm gru seed 0 steps 235520 min 10.53 flops 1.361e+12 episodes 1290 ret50 3.7400 crafter_score100 3.583 n 100
+LOG task crafter arm gru seed 0 steps 245760 min 10.87 flops 1.421e+12 episodes 1344 ret50 3.1600 crafter_score100 3.581 n 100
+LOG task crafter arm gru seed 0 steps 256000 min 11.24 flops 1.480e+12 episodes 1399 ret50 3.5600 crafter_score100 3.506 n 100
+LOG task crafter arm gru seed 0 steps 266240 min 11.54 flops 1.539e+12 episodes 1453 ret50 3.2400 crafter_score100 3.368 n 100
+LOG task crafter arm gru seed 0 steps 276480 min 11.84 flops 1.598e+12 episodes 1513 ret50 3.5400 crafter_score100 3.571 n 100
+LOG task crafter arm gru seed 0 steps 286720 min 12.27 flops 1.657e+12 episodes 1572 ret50 3.4800 crafter_score100 3.671 n 100
+LOG task crafter arm gru seed 0 steps 296960 min 12.57 flops 1.717e+12 episodes 1627 ret50 3.8200 crafter_score100 3.445 n 100
+LOG task crafter arm gru seed 0 steps 307200 min 12.99 flops 1.776e+12 episodes 1687 ret50 3.1200 crafter_score100 3.566 n 100
+LOG task crafter arm gru seed 0 steps 317440 min 13.37 flops 1.835e+12 episodes 1740 ret50 3.5200 crafter_score100 2.651 n 100
+LOG task crafter arm gru seed 0 steps 327680 min 13.77 flops 1.894e+12 episodes 1794 ret50 3.7200 crafter_score100 3.443 n 100
+LOG task crafter arm gru seed 0 steps 337920 min 14.20 flops 1.953e+12 episodes 1848 ret50 3.4600 crafter_score100 3.456 n 100
+LOG task crafter arm gru seed 0 steps 348160 min 14.57 flops 2.013e+12 episodes 1904 ret50 3.4400 crafter_score100 2.945 n 100
+LOG task crafter arm gru seed 0 steps 358400 min 15.01 flops 2.072e+12 episodes 1961 ret50 3.6400 crafter_score100 3.485 n 100
+FINAL task crafter arm gru seed 0 steps 358400 min 15.01 flops 2.072e+12 episodes 1961 ret50 3.6400 crafter_score100 3.485 n 100
+ACH last100 rates collect_coal:0.00 collect_diamond:0.00 collect_drink:0.42 collect_iron:0.00 collect_sapling:1.00 collect_stone:0.02 collect_wood:0.60 defeat_skeleton:0.00 defeat_zombie:0.02 eat_cow:0.07 eat_plant:0.01 make_iron_pickaxe:0.00 make_iron_sword:0.00 make_stone_pickaxe:0.00 make_stone_sword:0.00 make_wood_pickaxe:0.03 make_wood_sword:0.03 place_furnace:0.00 place_plant:0.97 place_stone:0.00 place_table:0.37 wake_up:0.95
