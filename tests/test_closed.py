@@ -134,3 +134,13 @@ def test_motor_temp_sampling_crn_and_counted():
     r1 = C.episode_closed(th, G.spec_for(c), c, 11)
     r2 = C.episode_closed(th, G.spec_for(c), c, 11)
     assert r1["score"] == r2["score"] and r1["readout"] == r2["readout"]
+
+
+def test_gene_base_waterworld_in_C():
+    """din 182 = 2*7*13: in_C 5 is not representable (gene decodes it to 1) -> clear error;
+    in_C 13 (a gene choice dividing 182) round-trips."""
+    import pytest
+    with pytest.raises(AssertionError, match="in_C"):
+        GG.GeneSpace(base(task="waterworld", in_C=5))
+    b = base(task="waterworld", in_C=13)
+    assert GG.decode(GG.GeneSpace(b).q0, b) == b

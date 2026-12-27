@@ -289,7 +289,11 @@ class GeneSpace:
         self.Pt = k                                                      # superset theta size
         self.P = self.Pt + Q                                             # genome size
         self.q0 = encode(base_values(base))
-        assert decode(self.q0, base) == base, "q0 must decode to the base game"
+        dq = decode(self.q0, base)
+        bad = {k: (getattr(base, k), getattr(dq, k)) for k in base.dict() if getattr(base, k) != getattr(dq, k)}
+        assert not bad, (f"q0 must decode to the base game; base value not representable by the gene "
+                         f"(field: (base, decoded)) {bad}; e.g. in_C must be a gene choice dividing din "
+                         f"{G.input_dim_for(base)}")
 
     def lift(self, th, q=None):
         """Base-game theta (size Pb, e.g. CLGRP s0) or a full genome -> genome; q default encode()."""
