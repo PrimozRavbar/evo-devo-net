@@ -234,3 +234,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-27 MI-DEND (--mi 1) built 9e21be6, re-audit PASS (combined gated forward counted). CONTROL random-net pre-check: no gain (ridge 0.3530 vs 0.3518; BPTT500 0.3170 vs 0.3171). Zero check identical. MI 2-seed charlm screen launched (CLGRP config + --mi 1, warm start CLGRP s0).
 - (USER 2026-12-27) Allowed: ES fitness = score after a short BPTT refinement of each developed net (regime A, aims at goal 1). Refinement cost counted as training cost.
 - 2026-12-27 --fit-refine built 1707f90, code audit PASS (regime A only; report step0 ridge next to refined, 3 costs). RFMI screen waits for MI screen to finish.
+- 2026-12-27 MI screen CUT at it 12-13 (size32 val 0.33-0.37, parent level). RFMI screen launched (--fit-refine 100 --refine-sizes 16, --mi 1, warm start CLGRP s0).
