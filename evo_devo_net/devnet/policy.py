@@ -42,12 +42,16 @@ TAG_KEY = 1 << 46                     # --mi: per-synapse uniforms of the WIRE b
 TFLIP_KEY = 1 << 47                   # --mi: per-synapse uniforms of the syn-head tag flip
 MI_TAG_B0 = -4.0                      # --mi init: tag logits (WIRE tag B, flip) bias -> strongly A
 MI_G_MAX = 2.0                        # --mi: g = MI_G_MAX * tanh(z_g) in [-2, 2] (fixed range)
+OFFER_KEY = 1 << 48                   # --offer: per-candidate accept uniforms
+OFFER_FEAT = 5                        # --offer candidate features: cov, fan-out, dist bucket, is_u, dopamine
+OFFER_ACC_B0 = -2.0                   # --offer init: accept-logit bias (p ~ 0.12 at start)
+OFFER_INIT_SEED = 4848                # --offer init: fixed seed of the appended head weights
 
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
                  delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False,
-                 mi=False):
+                 mi=False, offer=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
@@ -56,6 +60,8 @@ class Spec:
         self.gsyn = bool(gsyn)                               # + WIRE type logit (drive / gate)
         self.ingate = bool(ingate)                           # + syn-head type-flip logit (input)
         self.mi = bool(mi)                                   # --mi: branch tags A/B + per-HN g
+        self.offer = bool(offer)                             # --offer: synapse-offer head
+        assert not offer or (syn and not mi and not delay and not stf), "--offer: syn, no mi/delay/stf"
         assert not mi or (syn and not delay and not stf), "--mi needs --syn-head, no delay/stf"
         assert not ingate or (syn and gsyn and not delay and not stf), "--in-gate: syn, gsyn"
         assert syn or not stf, "--stf needs --syn-head"
@@ -105,8 +111,18 @@ class Spec:
             # per synapse: tag feature into hidden (2 sh), flip output (2 sh + 1), 1 uniform,
             # sigmoid 4, compare 1 (all rows, like --in-gate)
             self.syn_flops += 2 * sh + 2 * sh + 1 + hash_cost(1, self.cheap) + 4 + 1
+        self.offer_flops = 0
+        if self.offer:
+            # APPENDED blocks (every old param keeps its index): Vo (OFFER_FEAT, sh), Vout (sh, 2),
+            # bout (2,) -> [accept logit, initial weight]; first layer shares hp = h @ Vh + c1.
+            sh = syn_hidden
+            self.shapes += [(OFFER_FEAT, sh), (sh, 2), (2,)]
+            # per candidate: feat@Vo 2F sh, + hp sh, tanh 2 sh, out 2 sh 2 + 2, sigmoid 4,
+            # 1 uniform, compare 1, clip 2
+            self.offer_flops = (2 * OFFER_FEAT * sh + sh + 2 * sh + 2 * sh * 2 + 2 + 4
+                                + hash_cost(1, self.cheap) + 1 + 2)
         self.P = sum(int(np.prod(s)) for s in self.shapes)
-        self.n_mi = self.P - self.P_base
+        self.n_mi = self.P - self.P_base                     # appended params (--mi or --offer)
 
     def mi_init(self):
         """Declared init of the appended --mi params (fresh init and warm-start mapping): all
@@ -118,6 +134,20 @@ class Spec:
         return np.concatenate([np.zeros(2 * h), [MI_TAG_B0, 0.0], np.zeros(sh), np.zeros(sh),
                                [MI_TAG_B0]])
 
+    def offer_init(self):
+        """Declared init of the appended --offer params (fresh init and warm-start mapping): Vo, Vout
+        ~ N(0,1)/sqrt(fan_in) from the fixed seed OFFER_INIT_SEED; accept bias OFFER_ACC_B0, weight
+        bias 0."""
+        if not self.offer:
+            return np.zeros(0)
+        sh = self.shapes[self.mi_idx][1]
+        rng = np.random.default_rng([OFFER_INIT_SEED])
+        return np.concatenate([rng.standard_normal((OFFER_FEAT, sh)).ravel() / np.sqrt(OFFER_FEAT),
+                               rng.standard_normal((sh, 2)).ravel() / np.sqrt(sh), [OFFER_ACC_B0, 0.0]])
+
+    def ext_init(self):
+        return self.mi_init() if self.mi else self.offer_init()
+
     def map_theta(self, th):
         """Warm-start mapping (declared): a theta of the same game without --mi (size P_base) ->
         this spec: every old param keeps its index, the --mi params are appended with mi_init().
@@ -125,15 +155,16 @@ class Spec:
         th = np.asarray(th, np.float64).ravel()
         if th.size == self.P:
             return th
-        if self.mi and th.size == self.P_base:
-            return np.concatenate([th, self.mi_init()])
-        raise ValueError(f"theta P {th.size} != spec P {self.P}" + (f" (or P_base {self.P_base})" if self.mi else ""))
+        if (self.mi or self.offer) and th.size == self.P_base:
+            return np.concatenate([th, self.ext_init()])
+        raise ValueError(f"theta P {th.size} != spec P {self.P}"
+                         + (f" (or P_base {self.P_base})" if (self.mi or self.offer) else ""))
 
     def init(self, seed):
         rng = np.random.default_rng([seed, 999])
         base = np.concatenate([rng.standard_normal(s).ravel() / np.sqrt(s[0]) if len(s) == 2
                                else np.zeros(s) for s in self.shapes[:self.mi_idx]])
-        return np.concatenate([base, self.mi_init()])
+        return np.concatenate([base, self.ext_init()])
 
     def unpack(self, theta):
         out, k = [], 0
@@ -224,3 +255,12 @@ class Spec:
             uf = self.hu(ep_seed, t, TYPE_IN_KEY + np.asarray(keys), 1)[:, 0]
             return dz, act, uf < 1 / (1 + np.exp(-z[:, 3]))
         return dz, act
+
+    def offer_act(self, theta, hp, feat, ep_seed, t, keys, wmax):
+        """--offer: hp (m, syn_hidden) owner's syn_hproj per candidate, feat (m, OFFER_FEAT) local
+        candidate features, keys (m,) unique per (HN id, candidate). Returns accept (m,) bool =
+        uniform < sigmoid(z_acc) (CRN stream OFFER_KEY) and initial weight clip(z_w, +-wmax)."""
+        Vo, Vout, bo = self.unpack(theta)[self.mi_idx:self.mi_idx + 3]
+        z = np.tanh(hp + feat @ Vo) @ Vout + bo
+        u = self.hu(ep_seed, t, OFFER_KEY + np.asarray(keys), 1)[:, 0]
+        return u < 1 / (1 + np.exp(-z[:, 0])), np.clip(z[:, 1], -wmax, wmax)

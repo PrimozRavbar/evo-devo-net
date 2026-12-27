@@ -68,7 +68,7 @@ def load_init_theta(path, P, spec=None):
     param keeps its index, the --mi params are appended with spec.mi_init()); any other P refused."""
     th = np.load(path)["parents"][0] if path.endswith(".npz") else np.load(path)
     th = np.asarray(th, np.float64).ravel()
-    if spec is not None and spec.mi and th.size == spec.P_base:
+    if spec is not None and (spec.mi or spec.offer) and th.size == spec.P_base:
         return spec.map_theta(th)
     if th.size != P:
         raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
@@ -113,6 +113,17 @@ def mi_conf(spec):
                         "tag_wire": "op-head tag-B prob, one CRN uniform per new synapse (TAG_KEY)",
                         "tag_flip": "syn head at EDIT_SYN, per synapse (TFLIP_KEY); CUT/DIE -> A",
                         "forward": "pre = (a + b + g a b) [* gates] + bias; a, b = A/B-tagged drive sums"}}
+
+
+def offer_conf(spec):
+    """Declared --offer constants and warm-start mapping (log config line)."""
+    from evo_devo_net.devnet.policy import OFFER_ACC_B0, OFFER_FEAT, OFFER_INIT_SEED
+    return {"offer": {"M": G.OFFER_M, "split_local_long_input": list(G.OFFER_SPLIT), "lam": G.OFFER_LAM,
+                      "tries_per_cand": G.OFFER_TRIES, "feat": OFFER_FEAT, "P_base": spec.P_base,
+                      "n_appended": spec.n_mi, "init": f"Vo, Vout ~ N(0,1)/sqrt(fan_in) seed {OFFER_INIT_SEED}, "
+                      f"accept bias {OFFER_ACC_B0}, weight bias 0", "outside_input_region": "6 local + 2 long",
+                      "WIRE": "played as NOOP", "dopamine_feature": 0.0,
+                      "warm_start": "declared non-identical continuation: old params keep their index"}}
 
 
 def _init(cfgs, rcfg=None):
@@ -212,8 +223,9 @@ def main():
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
                                 + ("+birthorder" if cfg.birth_order else "")
                                 + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else "")
-                                + ("+mi" if cfg.mi else ""), "es": "elite_ga",
+                                + ("+mi" if cfg.mi else "") + ("+offer" if cfg.offer else ""), "es": "elite_ga",
                                 **(mi_conf(spec) if cfg.mi else {}),
+                                **(offer_conf(spec) if cfg.offer else {}),
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
                                 "init_theta_src": a.init_theta or None,
@@ -264,8 +276,16 @@ def main():
             ss += (f" | mi E_B {r0['mi_E_B']} Ein_B {r0['mi_Ein_B']} g_nz {r0['mi_g_nz']} |g| "
                    f"{r0['mi_g_absmean']:.3f} wired_B {r0['mi_wired_B']} flips {r0['mi_flips']} "
                    f"gset {r0['mi_gset']}")
+        if cfg.offer:
+            o = {k: sum(r[k] for r in rs) for k in ("offer_calls", "offer_cands", "offer_cand_in", "offer_tries",
+                                                   "offer_acc", "offer_made", "offer_made_in",
+                                                   "offer_refused", "offer_wire_noop", "offer_fl")}
+            ss += (f" | offer calls {o['offer_calls']} cands {o['offer_cands']} (in {o['offer_cand_in']}) "
+                   f"tries {o['offer_tries']} acc {o['offer_acc']} made {o['offer_made']} made_in "
+                   f"{o['offer_made_in']} refused {o['offer_refused']} wire_noop {o['offer_wire_noop']} "
+                   f"offer_fl/fwd_dev {o['offer_fl'] / sum(r['fwd_dev'] for r in rs):.4f}")
         if cfg.sel_stab:
-            ss = (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
+            ss += (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
                   f"wire_fl/fwd_dev {sum(r.get('wire_fl', 0) for r in rs) / sum(r['fwd_dev'] for r in rs):.4f}")
         if not cfg.gate:
@@ -300,6 +320,8 @@ def main():
     elif a.init_theta:
         theta = load_init_theta(a.init_theta, spec.P, spec)
         log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
+            + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
+               f"{spec.n_mi} offer params appended = offer_init)" if spec.offer else "")
             + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
                f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else ""))
     elif a.rs_init:

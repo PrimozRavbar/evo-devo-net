@@ -92,6 +92,21 @@ new synapse gets an independent weight w = g * N(0,1) / sqrt(FI) (Box-Muller), c
 hash stream. Then the synapse head keeps / edits / cuts (/ flips) each synapse as without the flag.
 Cost (in pol, also cnt wire_fl): per attempt hash 12 + ceil(log2 dmax) + 12 + FI flops, per created
 synapse hash 2*12 + 30 flops (Box-Muller, scale, clip).
+--offer 8 (game OFFER; needs --syn-head --in-vec; no --mi / --sel-stab / delay / stf / ema / budget): on
+every full (gate-fired) policy call of HN i the game draws M = 8 candidate synapses (fixed rule, hash
+uniforms of the game stream): 4 uniform cells of the local box (radius R), 2 long-range cells with
+P ~ exp(-d / OFFER_LAM), OFFER_LAM = 4 (the SEL-STAB ring draw), 2 input channels uniform over the
+HN's own input mask (group / retino layout; HNs outside the input region, xx >= in_cols, get 2 more
+local candidates instead). Self, empty cells, existing sources / input synapses and duplicates are
+rejected before deciding (at most OFFER_TRIES = 4 attempts per requested candidate). For each
+candidate the synapse head (shared hp = h Vh + c1, appended Vo / Vout / bout) sees local features only:
+cov(candidate trace, own trace) over WIN, candidate fan-out / FI, distance bucket (no coordinates),
+is_u, dopamine (0: no reward stream during development) and outputs an accept prob (one CRN uniform)
+and an initial weight clip(z_w, +-WMAX). Accepted recurrent candidates take the first free in-slot
+(full -> refused; type bit = the call's op-head type bit with --gate-syn); accepted input candidates
+re-create the w_u entry (drive type). The op head's WIRE is played as NOOP (counted offer_wire_noop).
+All draws, tries, trace reads (2 WIN per candidate), features and head evals (refused included) are
+counted as learning cost (obs / pol, also offer_fl). Writes only via apply_op -> _apply_offer.
 Only apply_op / apply_syn write the net structure/parameters (tests check this). Obs are local stats over the
 last WIN steps before each call (counted). Then the frozen net is scored by a ridge readout.
 """
@@ -105,6 +120,10 @@ from evo_devo_net.tasks2 import reservoir as R
 from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
 
 OBS_DIM = 16
+OFFER_M = 8                           # --offer: candidates per full call (fixed)
+OFFER_SPLIT = (4, 2, 2)               # --offer: local box / long-range / input channels (fixed)
+OFFER_LAM = 4.0                       # --offer: long-range length constant (Chebyshev cells, fixed)
+OFFER_TRIES = 4                       # --offer: rejection-sampling attempts per requested candidate
 GAME_STREAM = 0x5EED                  # rng stream offset for game randomness (placement, picks)
 DEV_TEST_SEED = 2024                  # fixed development stream for the reported test
 
@@ -164,6 +183,7 @@ class Cfg:
     wire_lam: float = 4.0             # sel_stab: length constant (Chebyshev cells) of the source draw
     wire_tries: int = 16              # sel_stab: max rejection-sampling attempts per requested synapse
     mi: int = 0                       # 1: MI-DEND branch tags A/B per synapse + per-HN g (policy)
+    offer: int = 0                    # 8: OFFER game, M = 8 candidate synapses per full call (WIRE -> NOOP)
 
     def dict(self):
         return asdict(self)
@@ -222,7 +242,7 @@ def spec_for(cfg):
                 + int(cfg.gate_syn > 0),
                 delay=cfg.delay > 0, cheap_hash=bool(cfg.cheap_hash), gate=bool(cfg.gate),
                 stf=bool(cfg.stf), gsyn=bool(cfg.gate_syn), ingate=bool(cfg.in_gate),
-                mi=bool(cfg.mi))
+                mi=bool(cfg.mi), offer=bool(cfg.offer))
 
 
 class Net:
@@ -309,6 +329,20 @@ class Net:
             self.wcdf = np.cumsum(pd) / pd.sum()            # game constant: P(d) of the source draw
             self.wlog = int(np.ceil(np.log2(max(dmax, 2))))
             self.cnt.update(wire_fl=0.0, wire_try=0, wire_made=0, wire_far=0)
+        self.offer = bool(c.offer)
+        if self.offer:
+            assert c.offer == OFFER_M, f"--offer takes M = {OFFER_M}"
+            assert c.syn_head and self.vec and not c.mi and not c.sel_stab and c.delay == 0 \
+                and not c.stf and not c.obs_ema and c.w_budget <= 0, \
+                "--offer: syn head, in_vec, no mi/sel_stab/delay/stf/ema/budget"
+            dmax = max(c.H, c.W) - 1
+            dd = np.arange(1, dmax + 1)
+            pd = 8 * dd * np.exp(-dd / OFFER_LAM)
+            self.ocdf = np.cumsum(pd) / pd.sum()            # game constant: P(d) of long-range draws
+            self.olog = int(np.ceil(np.log2(max(dmax, 2))))
+            self.cnt.update(offer_fl=0.0, offer_calls=0, offer_cands=0, offer_cand_in=0,
+                            offer_tries=0, offer_acc=0, offer_acc_in=0, offer_made=0,
+                            offer_made_in=0, offer_refused=0, offer_wire_noop=0)
         self.t = 0
         self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
@@ -836,11 +870,18 @@ class Net:
         fl += 2 * len(ids)
         return f, fl
 
-    def apply_op(self, i, op, slot, amt, cnt, t, typ=0, tagp=0.0, gv=0.0):
-        """The only writer of structure / parameters (policy decision of HN i)."""
+    def apply_op(self, i, op, slot, amt, cnt, t, typ=0, tagp=0.0, gv=0.0, offer=None):
+        """The only writer of structure / parameters (policy decision of HN i). --offer: the HN's
+        accepted offers are written first (_apply_offer), and WIRE is played as NOOP."""
         assert not self.frozen_flag, "write after freeze"
         c = self.cfg
         ok = True
+        if self.offer:
+            if offer is not None:
+                self._apply_offer(i, offer, t, typ)
+            if op == WIRE:
+                self.cnt["offer_wire_noop"] += 1
+                op = NOOP
         if op == DIVIDE:
             box, y0, x0 = self._box(i)
             fy, fx = np.nonzero(box < 0)
@@ -980,18 +1021,7 @@ class Net:
             if len(pick) >= n:
                 break
             tries += 1
-            d = int(np.searchsorted(self.wcdf, u[a, 0], side="right")) + 1
-            d = min(d, len(self.wcdf))
-            k = min(int(u[a, 1] * 8 * d), 8 * d - 1)
-            side, off = divmod(k, 2 * d)
-            if side == 0:
-                yy, xc = y - d, xx - d + off
-            elif side == 1:
-                yy, xc = y - d + off, xx + d
-            elif side == 2:
-                yy, xc = y + d, xx + d - off
-            else:
-                yy, xc = y + d - off, xx - d
+            yy, xc, d = self._ring(y, xx, u[a, 0], u[a, 1], self.wcdf)
             if not (0 <= yy < c.H and 0 <= xc < c.W):
                 continue
             j = int(self.occ[yy, xc])
@@ -1028,6 +1058,186 @@ class Net:
             self.w[i, f] = self._budget(i, 0.0, v)[0] if c.w_budget > 0 else v
         np.add.at(self.fo, pick, 1)
         return True
+
+    @staticmethod
+    def _ring(y, xx, u0, u1, cdf):
+        """Cell at Chebyshev distance d ~ cdf (u0) from (y, xx), uniform on the 8d-cell ring (u1)."""
+        d = min(int(np.searchsorted(cdf, u0, side="right")) + 1, len(cdf))
+        k = min(int(u1 * 8 * d), 8 * d - 1)
+        side, off = divmod(k, 2 * d)
+        if side == 0:
+            return y - d, xx - d + off, d
+        if side == 1:
+            return y - d + off, xx + d, d
+        if side == 2:
+            return y + d, xx + d - off, d
+        return y + d - off, xx - d, d
+
+    def _in_mask(self, i):
+        """--offer: channels an input-region HN may hold (I/O layout rule); empty outside it."""
+        c = self.cfg
+        y, xx = self.pos[i]
+        if xx >= c.in_cols:
+            return np.zeros(0, np.int64)
+        return self.retino_idx(y, xx) if c.in_layout != "full" else np.arange(self.din)
+
+    def _offer_cands(self, i, t):
+        """--offer game rule: draw up to M candidates for HN i (no decision): 4 uniform cells of the
+        local box, 2 long-range cells ~ exp(-d/OFFER_LAM) (SEL-STAB ring draw), 2 input channels
+        uniform over the HN's input mask (outside the input region: 2 more local instead). Self,
+        empty cells, existing sources / input synapses and duplicates are rejected; at most
+        OFFER_TRIES attempts per requested candidate. Returns ([(kind, j, d)], tries, flops);
+        kind 0 recurrent (j = source HN, d = distance), 1 input (j = channel, d = 0)."""
+        c, T, Mc = self.cfg, OFFER_TRIES, OFFER_M
+        y, xx = int(self.pos[i, 0]), int(self.pos[i, 1])
+        msk = self._in_mask(i)
+        nl, nf, ni = OFFER_SPLIT
+        if not len(msk):
+            nl, ni = nl + ni, 0
+        nu = nl * T + 2 * nf * T + ni * T
+        u = self._u(t, 50_000_000 + i, nu)
+        fl = 0                                              # counter-based hash: 12 per used uniform
+        have = set(self.src[i][self.src[i] < self.cap].tolist())
+        out, tries, k = [], 0, 0
+        y0, y1, x0, x1 = max(0, y - c.R), min(c.H, y + c.R + 1), max(0, xx - c.R), min(c.W, xx + c.R + 1)
+        bw, nb = x1 - x0, (y1 - y0) * (x1 - x0)
+        got = 0
+        for a in range(nl * T):                             # local box, uniform cell
+            if got >= nl:
+                break
+            tries += 1
+            fl += 12 + 4 + 1 + c.FI + Mc
+            q = min(int(u[k + a] * nb), nb - 1)
+            yy, xc = y0 + q // bw, x0 + q % bw
+            j = int(self.occ[yy, xc])
+            if j < 0 or j == i or j in have:
+                continue
+            have.add(j)
+            out.append((0, j, max(abs(yy - y), abs(xc - xx))))
+            got += 1
+        k += nl * T
+        got = 0
+        for a in range(nf * T):                             # long range, P(j) ~ exp(-d / lam)
+            if got >= nf:
+                break
+            tries += 1
+            fl += 2 * 12 + self.olog + 12 + 4 + 1 + c.FI + Mc
+            yy, xc, d = self._ring(y, xx, u[k + 2 * a], u[k + 2 * a + 1], self.ocdf)
+            if not (0 <= yy < c.H and 0 <= xc < c.W):
+                continue
+            j = int(self.occ[yy, xc])
+            if j < 0 or j == i or j in have:
+                continue
+            have.add(j)
+            out.append((0, j, d))
+            got += 1
+        k += 2 * nf * T
+        got, hv = 0, set()
+        for a in range(ni * T):                             # input channels of the own mask
+            if got >= ni:
+                break
+            tries += 1
+            fl += 12 + 3 + 1 + Mc
+            ch = int(msk[min(int(u[k + a] * len(msk)), len(msk) - 1)])
+            if self.wu[i, ch] != 0.0 or ch in hv:
+                continue
+            hv.add(ch)
+            out.append((1, ch, 0))
+            got += 1
+        return out, tries, fl
+
+    def _offer(self, ids, h, theta, spec, t):
+        """--offer: candidates (game rule) and the policy's decisions for every full caller in ids.
+        Features per candidate (local only): cov(candidate trace, own trace) over WIN, candidate
+        fan-out / FI (0 for input), distance bucket (0 input; 1/4 d <= 1, 1/2 d <= R, 3/4 d <= 2R,
+        1 beyond), is_u, dopamine (0: no reward stream during development in this regime). The
+        syn head's offer output decides accept (CRN uniform) and initial weight. All counted.
+        Returns a list (one per row of ids) of (kinds, js, accept, w0) or None."""
+        from .policy import OFFER_FEAT
+        c, W = self.cfg, self.cfg.WIN
+        order = (np.arange(W) + self.t % W) % W
+        uh = self.uhist[order].reshape(W, -1)
+        rows, kinds, js, feats = [], [], [], []
+        ofl = pfl = 0.0
+        for r, i in enumerate(ids):
+            cands, tries, fl = self._offer_cands(int(i), t)
+            pfl += fl
+            self.cnt["offer_tries"] += tries
+            if not cands:
+                continue
+            hi = self.hist[i, order]
+            hc = hi - hi.mean()
+            ofl += 2 * W + 1                                # own trace mean + centre
+            for kind, j, d in cands:
+                f = np.zeros(OFFER_FEAT)
+                tr = uh[:, j] if kind else self.hist[j, order]
+                f[0] = ((tr - tr.mean()) * hc).mean()
+                if kind:
+                    f[3] = 1.0
+                else:
+                    f[1] = min(self.fo[j] / c.FI, 2.0)
+                    f[2] = 0.25 if d <= 1 else 0.5 if d <= c.R else 0.75 if d <= 2 * c.R else 1.0
+                f[4] = 0.0                                  # dopamine (none during development)
+                ofl += 2 * W + 4 * W + 1 + 7                # trace reads 2W, cov 4W+1, features 7
+                rows.append(r)
+                kinds.append(kind)
+                js.append(j)
+                feats.append(f)
+        out = [None] * len(ids)
+        self.cnt["offer_calls"] += len(ids)
+        if rows:
+            rows = np.array(rows)
+            kinds, js = np.array(kinds), np.array(js)
+            hp = spec.syn_hproj(theta, h)
+            ur = np.unique(rows)
+            pfl += spec.syn_hn_flops * len(ur)
+            keys = ids[rows].astype(np.int64) * OFFER_M + (np.arange(len(rows)) - np.searchsorted(rows, rows))
+            acc, w0 = spec.offer_act(theta, hp[rows], np.array(feats), self.seed, t, keys, c.WMAX)
+            pfl += spec.offer_flops * len(rows)
+            self.cnt["offer_cands"] += len(rows)
+            self.cnt["offer_cand_in"] += int(kinds.sum())
+            self.cnt["offer_acc"] += int(acc.sum())
+            self.cnt["offer_acc_in"] += int((acc & (kinds == 1)).sum())
+            for r in ur:
+                k = np.flatnonzero(rows == r)
+                out[r] = (kinds[k], js[k], acc[k], w0[k])
+        self.cnt["obs"] += ofl
+        self.cnt["pol"] += pfl
+        self.cnt["offer_fl"] += ofl + pfl
+        return out
+
+    def _apply_offer(self, i, offer, t, typ=0):
+        """--offer (only from apply_op): write HN i's accepted candidates. Recurrent: first free
+        in-slot (full -> refused), source must still be alive, pre-existing (birth < t) and not yet a
+        source; type bit = this call's op-head type bit (--gate-syn). Input: re-create channel entry
+        (still empty) of the own mask, drive type. Weight 0 -> refused."""
+        c = self.cfg
+        for kind, j, a, w0 in zip(*offer):
+            if not a:
+                continue
+            j = int(j)
+            if kind:
+                if self.wu[i, j] != 0.0 or w0 == 0.0:
+                    self.cnt["offer_refused"] += 1
+                    continue
+                self.wu[i, j] = w0
+                if self.ig:
+                    self.gtu[i, j] = 0
+                self.cnt["offer_made_in"] += 1
+                continue
+            free = np.flatnonzero(self.src[i] == self.cap)
+            if (not len(free) or not self.alive[j] or self.birth[j] >= t or j == i
+                    or (self.src[i] == j).any() or w0 == 0.0):
+                self.cnt["offer_refused"] += 1
+                continue
+            f = free[0]
+            self.src[i, f] = j
+            self.w[i, f] = w0
+            self.fo[j] += 1
+            if c.gate_syn:
+                self.gt[i, f] = typ
+                self.cnt["n_gate_syn_wired"] += typ
+            self.cnt["offer_made"] += 1
 
     def apply_syn(self, i, slots, srcs, dz, act, dd=None, stf=None, flip=None, tflip=None):
         """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
@@ -1169,6 +1379,7 @@ class Net:
                 bys = {r: np.flatnonzero(rows == r) for r in np.unique(rows)}
             self.cnt["pol"] += pf
             self.cnt["pol_syn"] += pf
+        offers = self._offer(ids, h, theta, spec, t) if self.offer else [None] * len(ids)
         for r, i in enumerate(ids):
             if not self.alive[i]:
                 continue
@@ -1187,7 +1398,7 @@ class Net:
                     self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k], None,
                                    stf=(sf[0][k], sf[1][k]))
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t,
-                          int(typ[r]), float(tagp[r]), float(gv[r]))
+                          int(typ[r]), float(tagp[r]), float(gv[r]), offer=offers[r])
 
     def _gate(self, ids, theta, spec, t):
         """HNs due at t: first call after birth is full; the rest evaluate the policy gate."""
@@ -1587,6 +1798,10 @@ def _gate_out(net, out):
     if net.cfg.gate:
         out.update(gate_evals=net.cnt["gate_evals"], gate_fires=net.cnt["gate_fires"],
                    gate_fl=net.cnt["gate_fl"], hn_steps=net.cnt["hn_steps"])
+    if getattr(net, "offer", False):
+        out.update({k: net.cnt[k] for k in ("offer_fl", "offer_calls", "offer_cands", "offer_cand_in",
+                                            "offer_tries", "offer_acc", "offer_acc_in", "offer_made",
+                                            "offer_made_in", "offer_refused", "offer_wire_noop")})
     if net.cfg.sel_stab:
         out.update(wire_fl=net.cnt["wire_fl"], wire_try=net.cnt["wire_try"],
                    wire_made=net.cnt["wire_made"], wire_far=net.cnt["wire_far"])
