@@ -23,6 +23,16 @@ scaling: same development steps per cell, so N can fill the bigger grid; K, WIN 
 per HN are unchanged). Every it line ends with per-size top-parent val and N; the top_parent/top
 fields before it are the size-mean fitness and the first size's top parent; learn/fwd_dev sums
 learn and dev-forward over all sizes. The final TEST line appends TEST at every size.
+--fit-refine S (task charlm, regime A, USER-approved): per evaluation develop (numpy, no grad), export
+to torch, BPTT-refine recurrent (fixed mask) + input weights + biases + linear readout for S Adam steps
+(--refine-seq, --refine-batch, --refine-lr; fixed, no schedule), fitness = val accuracy after
+refinement (tasks2/charlm_refine.py; refined weights discarded, never fed back; seeds from the
+episode seed, identical for every candidate of an iteration). --fit-refine-mix w: fitness =
+(1 - w) refined val + w ridge val (w = 0: ridge skipped). --refine-sizes "16": only these scale-fit
+sizes are evaluated for fitness (default all); the final TEST runs every size (refined + ridge).
+it lines add: refine_val / ridge_val of the top parent, (a) learn_dev/fwd_dev, (b) refine_fl per
+eval (S (3 F batch seq + 10 params)) + eval fwd, (c) cum ES cost = sum over evals of development
+(fwd_dev + learn_dev) + refinement (train + val fwd) FLOPs + ES update.
 --init-theta PATH: warm start (genome inheritance) from parents[0] of a *_ckpt.npz or a *_theta.npy;
 P must match. rs-init is skipped when given; a resume checkpoint of this log takes precedence."""
 import argparse
@@ -65,6 +75,18 @@ def load_init_theta(path, P, spec=None):
     return th
 
 
+def refine_cfg(a, cfgs):
+    """--fit-refine settings: S, mix, seq, batch, lr, sizes = set of scale-fit size indices."""
+    if a.fit_refine and cfgs[0].task != "charlm":
+        raise ValueError("--fit-refine: task charlm only")
+    want = [int(x) for x in a.refine_sizes.split(",") if x.strip()]
+    sizes = {i for i, c in enumerate(cfgs) if not want or c.H in want}
+    if want and len(sizes) != len(want):
+        raise ValueError(f"--refine-sizes {a.refine_sizes} not all in the scale-fit sizes")
+    return dict(S=int(a.fit_refine), mix=float(a.fit_refine_mix), seq=a.refine_seq, batch=a.refine_batch,
+                lr=a.refine_lr, sizes=sizes)
+
+
 def test_score(cfg, r):
     """(name, value) of the task's main TEST score."""
     k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
@@ -93,10 +115,11 @@ def mi_conf(spec):
                         "forward": "pre = (a + b + g a b) [* gates] + bias; a, b = A/B-tagged drive sums"}}
 
 
-def _init(cfgs):
+def _init(cfgs, rcfg=None):
     if not isinstance(cfgs, (list, tuple)):
         cfgs = [cfgs]
     _C["cfgs"] = list(cfgs)
+    _C["refine"] = rcfg or {}
     _C["specs"] = [G.spec_for(c) for c in cfgs]
 
 
@@ -111,6 +134,12 @@ def _work(job):
     if _C["cfg"].task == "dyck":
         return G.episode_dyck(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "charlm":
+        rc = _C.get("refine") or {}
+        if rc.get("S", 0) > 0 and (test or si in rc["sizes"]):
+            from evo_devo_net.tasks2 import charlm_refine as CR
+            post = CR.make_post(rc["S"], s, rc["mix"], rc["seq"], rc["batch"], rc["lr"], test)
+            return G.episode_charlm(th, _C["spec"], _C["cfg"], s, test=test, post=post,
+                                    ridge=test or rc["mix"] > 0)
         return G.episode_charlm(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
@@ -145,6 +174,12 @@ def main():
     p.add_argument("--resume", type=int, default=1)
     p.add_argument("--scale-fit", dest="scale_fit", default="", help='e.g. "16,32" (see doc)')
     p.add_argument("--init-theta", dest="init_theta", default="", help="*_ckpt.npz or *_theta.npy")
+    p.add_argument("--fit-refine", dest="fit_refine", type=int, default=0, help="BPTT steps (charlm, see doc)")
+    p.add_argument("--fit-refine-mix", dest="fit_refine_mix", type=float, default=0.0)
+    p.add_argument("--refine-sizes", dest="refine_sizes", default="", help='e.g. "16" (default: all)')
+    p.add_argument("--refine-seq", dest="refine_seq", type=int, default=100)
+    p.add_argument("--refine-batch", dest="refine_batch", type=int, default=32)
+    p.add_argument("--refine-lr", dest="refine_lr", type=float, default=2e-3)
     a = p.parse_args()
     cfg = G.Cfg(**{k: getattr(a, k) for k in G.Cfg().dict()})
     cfgs = size_cfgs(cfg, a.scale_fit)
@@ -152,6 +187,8 @@ def main():
     spec = G.spec_for(cfg)
     assert all(G.spec_for(c).P == spec.P for c in cfgs)
     S = len(cfgs)
+    rcfg = refine_cfg(a, cfgs)
+    fit_idx = sorted(rcfg["sizes"]) if rcfg["S"] else list(range(S))
     if a.log:
         os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
     fh = open(a.log, "a") if a.log else None
@@ -160,7 +197,7 @@ def main():
 
     def log(s):
         if s.startswith("TEST top parent") and stest:
-            s += " | " + stest[0]
+            s += " | " + " | ".join(stest)
         print(s, flush=True)
         if fh:
             fh.write(s + "\n")
@@ -180,25 +217,44 @@ def main():
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
                                 "init_theta_src": a.init_theta or None,
+                                "fit_refine": dict(rcfg, sizes=[cfgs[i].H for i in fit_idx], clip=1.0,
+                                                   fitness="val acc after BPTT refinement (mix w ridge val)",
+                                                   seeds="from episode seed: same for all candidates of an it")
+                                if rcfg["S"] else None,
                                 **(charlm_conf() if cfg.task == "charlm" else {})}))
-    pool = Pool(a.workers, _init, (cfgs,)) if a.workers > 1 else None
+    pool = Pool(a.workers, _init, (cfgs, rcfg)) if a.workers > 1 else None
     if pool is None:
-        _init(cfgs)
+        _init(cfgs, rcfg)
+    SF = len(fit_idx)
 
     def evaluate(ths, seeds):
-        """results in (theta, size, seed) order and scores (n_theta, S, n_seeds)."""
-        res = run(pool, [(th, s, False, si) for th in ths for si in range(S) for s in seeds])
-        return res, np.array([r["score"] for r in res]).reshape(len(ths), S, len(seeds))
+        """results in (theta, fitness size, seed) order and scores (n_theta, SF, n_seeds)."""
+        res = run(pool, [(th, s, False, si) for th in ths for si in fit_idx for s in seeds])
+        return res, np.array([r["score"] for r in res]).reshape(len(ths), SF, len(seeds))
 
     def sf_str(res, per):
         """per-size val score and N of the top parent (candidate 0)."""
-        if S == 1:
+        if SF == 1:
             return ""
         Kn = per.shape[2]
         return " | scale-fit top " + " ".join(
-            f"size {c.H} val {per[0, si].mean():+.4f} N {np.mean([r['N'] for r in res[si * Kn:(si + 1) * Kn]]):.0f}"
-            for si, c in enumerate(cfgs))
-    cum = dict(fwd=0.0, learn=0.0, readout=0.0, eps=0, fwd_dev=0.0)
+            f"size {cfgs[si].H} val {per[0, j].mean():+.4f} N "
+            f"{np.mean([r['N'] for r in res[j * Kn:(j + 1) * Kn]]):.0f}" for j, si in enumerate(fit_idx))
+
+    def rf_str(res, top):
+        """--fit-refine: top parent refined / ridge val and the three cost numbers."""
+        if not rcfg["S"]:
+            return ""
+        rfl = np.mean([r["refine_fl"] for r in res])
+        rev = np.mean([r["refine_eval_fl"] for r in res])
+        ld = sum(r["learn"] for r in res) / sum(r["fwd_dev"] for r in res)
+        return (f" | refine S {rcfg['S']} top refine_val {np.mean([r['refine_val'] for r in top]):.4f} "
+                f"refine_bpc_val {np.mean([r['refine_bpc_val'] for r in top]):.3f} ridge_val "
+                f"{np.mean([r['ridge_val'] for r in top]):.4f} | cost (a) learn_dev/fwd_dev {ld:.3f} "
+                f"(b) refine_fl/eval {rfl:.4g} (+eval fwd {rev:.3g}; dev_fl/eval "
+                f"{np.mean([r['fwd_dev'] + r['learn'] for r in res]):.4g}) (c) cum ES cost "
+                f"{cum['fwd_dev'] + cum['learn'] + cum['refine']:.4g} flops")
+    cum = dict(fwd=0.0, learn=0.0, readout=0.0, eps=0, fwd_dev=0.0, refine=0.0)
 
     def gstr(rs):
         """gate stats (pop): full calls/HN/step, fire rate, gate share of learn."""
@@ -226,6 +282,7 @@ def main():
             cum["learn"] += r["learn"]
             cum["readout"] += r["readout"]
             cum["fwd_dev"] += r["fwd_dev"]
+            cum["refine"] += r.get("refine_fl", 0.0) + r.get("refine_eval_fl", 0.0)
         cum["learn"] += es_fl
         cum["eps"] += len(res)
 
@@ -237,7 +294,7 @@ def main():
         es = EliteGA(z["parents"][0], a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
         es.parents = [x.copy() for x in z["parents"]]
         start = int(z["it"]) + 1
-        cum.update({k: float(z["cum_" + k]) for k in cum})
+        cum.update({k: float(z["cum_" + k]) for k in cum if "cum_" + k in z})
         cum["eps"] = int(cum["eps"])
         log(f"resume from {ck} at it {start}")
     elif a.init_theta:
@@ -273,11 +330,12 @@ def main():
         sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
         top = res[:K]                                         # last generation's top parent (first size)
         sfs = sf_str(res, per)
+        es.tell(sc)
+        account(res, es.flops())
+        sfs = rf_str(res, top) + sfs
 
         def logit(line):
             log(line + sfs)
-        es.tell(sc)
-        account(res, es.flops())
         fwd_ep = np.mean([r["fwd"] for r in res])
         learn_ep = np.mean([r["learn"] for r in res]) + es.flops() / len(res)
         fdev_ep = np.mean([r["fwd_dev"] for r in res])
@@ -361,6 +419,12 @@ def main():
     th = es.parents[0]
     rts = run(pool, [(th, 0, True, si) for si in range(S)])
     r = rts[0]
+    if rcfg["S"]:
+        stest.append("refine TEST (S %d, fixed seeds) " % rcfg["S"] + " ".join(
+            f"size {c.H}: refine_acc_test {x['refine_acc_test']:.4f} refine_bpc_test "
+            f"{x['refine_bpc_test']:.3f} refine_val {x['refine_val']:.4f} ridge acc_test {x['acc_test']:.4f} "
+            f"N {x['N']} refine_fl {x['refine_fl']:.4g}" for c, x in zip(cfgs, rts))
+            + f" | cum ES cost {cum['fwd_dev'] + cum['learn'] + cum['refine']:.4g} flops")
     if S > 1:
         stest.append("scale-fit TEST " + " ".join(
             f"size {c.H}: {test_score(c, x)[0]} {test_score(c, x)[1]:.4f} N {x['N']} E {x['E']} T_d {c.T_d}"

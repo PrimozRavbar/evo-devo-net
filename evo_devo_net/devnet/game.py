@@ -1857,11 +1857,13 @@ def episode_dyck(theta, spec, cfg, ep_seed, test=False):
 CHARLM_DEV_TEST_SEED = 2031           # fixed development stream for the reported test
 
 
-def episode_charlm(theta, spec, cfg, ep_seed, test=False):
+def episode_charlm(theta, spec, cfg, ep_seed, test=False, post=None, ridge=True):
     """Develop on T_d one-hot chars (tasks2/charlm.py, own dev seed), freeze, run the frozen net from
     x = 0 on the readout segments, ridge to the next char. Training: data from the episode's data
     seed, score = val accuracy. test=True: fixed dev stream CHARLM_DEV_TEST_SEED, fixed segments
-    CL.CHARLM_SEED; reports test acc / bpc and the step-0 (seed net, readout only) test acc."""
+    CL.CHARLM_SEED; reports test acc / bpc and the step-0 (seed net, readout only) test acc.
+    post(net, out): called on the frozen developed net after scoring (--fit-refine, train_devnet);
+    ridge=False skips the ridge readout (score NaN until post sets it; no readout flops)."""
     from evo_devo_net.tasks2 import charlm as CL
     dseed, rseed = (CHARLM_DEV_TEST_SEED, CL.CHARLM_SEED) if test else data_seeds(ep_seed)
     net = Net(cfg, ep_seed)
@@ -1874,7 +1876,10 @@ def episode_charlm(theta, spec, cfg, ep_seed, test=False):
     net.develop(theta, spec, U)
     net.frozen_flag = True                          # scoring: any write asserts
     sf, fwd_step = net.frozen()
-    ev = CL.evaluate_charlm(sf, rseed, test)
+    nan = float("nan")
+    ev = (CL.evaluate_charlm(sf, rseed, test) if ridge else
+          dict(acc_val=nan, bpc_val=nan, alpha=nan, temp=nan, T=0, readout_flops=0.0, acc_test=nan,
+               bpc_test=nan))
     _common_out(net, cfg, out)
     out.update(score=ev["acc_val"], acc_val=ev["acc_val"], bpc_val=ev["bpc_val"], alpha=ev["alpha"],
                temp=ev["temp"], fwd=net.cnt["fwd"] + fwd_step * ev["T"], fwd_step=fwd_step,
@@ -1883,6 +1888,8 @@ def episode_charlm(theta, spec, cfg, ep_seed, test=False):
         out["coverage"] = net.retino_coverage()
     if test:
         out.update(acc_test=ev["acc_test"], bpc_test=ev["bpc_test"])
+    if post is not None:
+        post(net, out)
     return out
 
 
