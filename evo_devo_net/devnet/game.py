@@ -257,6 +257,12 @@ def input_dim_for(cfg):
     if cfg.task == "shd":
         from evo_devo_net.tasks2.shd import DIN
         return DIN
+    if cfg.task == "gsc":
+        from evo_devo_net.tasks2.gsc import DIN
+        return DIN
+    if cfg.task == "seqcls":
+        from evo_devo_net.tasks2.seqcls import input_dim
+        return input_dim(cfg.tasks)
     if cfg.task == "forage":
         from evo_devo_net.tasks2.forage import input_dim
         return input_dim(cfg.forage_mode)
@@ -2564,6 +2570,58 @@ def episode_shd(theta, spec, cfg, ep_seed, test=False):
                readout=ev["readout_flops"] + out["N"] * k * ev["T"])   # ridge + mean accumulation
     if test:
         out["acc_test"] = ev["acc_test"]
+    return out
+
+
+def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
+    """--task seqcls (--tasks shd,gsc): one SEPARATE development per member task with the same genome
+    and seeds, each on its own input stream (in_vec input synapses sized to the member's din; the
+    policy never sees din), each scored as episode_shd does (dev net + ridge on [final, mean] state;
+    tasks2/shd.evaluate_ds). Fitness = mean over members of the normalised val accuracy
+    (acc_val - RAND) / (BP - RAND), refs fixed in tasks2/seqcls.REFS. Counts summed over members;
+    per-member acc_val_<t>, [acc_test_<t>, step0_acc_test_<t>], N_<t>, norm_<t>."""
+    import dataclasses
+    from evo_devo_net.tasks2 import seqcls as SQ
+    from evo_devo_net.tasks2 import shd as SH
+    dseed, rseed0 = (SHD_DEV_TEST_SEED, SH.SHD_SEED) if test else data_seeds(ep_seed)
+    out, agg = {}, dict(fwd=0.0, readout=0.0)
+    sv, st = [], []
+    for j, t in enumerate(SQ.members(cfg.tasks)):
+        M = SQ.module(t)
+        c = dataclasses.replace(cfg, task=t)
+        rseed = getattr(M, "GSC_SEED", rseed0) if (test and t == "gsc") else rseed0
+        net = Net(c, ep_seed)
+        if test:
+            q0, _ = shd_query(net)
+            out[f"step0_acc_test_{t}"] = SH.evaluate_ds(M, q0, rseed, True)["acc_test"]
+            out["step0_N"] = net.N
+        net.develop(theta, spec, M.dev_stream(c.T_d, dseed))
+        net.frozen_flag = True                      # scoring: any write asserts
+        q, fwd_step = shd_query(net)
+        ev = SH.evaluate_ds(M, q, rseed, test)
+        o = {}
+        _common_out(net, c, o)
+        k = c.nm_k if net.nm else 1
+        agg["fwd"] += net.cnt["fwd"] + fwd_step * ev["T"]
+        agg["readout"] += ev["readout_flops"] + o["N"] * k * ev["T"]
+        out.update({f"acc_val_{t}": ev["acc_val"], f"N_{t}": o["N"], f"E_{t}": o["E"],
+                    f"norm_{t}": SQ.norm(t, ev["acc_val"])})
+        sv.append(SQ.norm(t, ev["acc_val"]))
+        if test:
+            out[f"acc_test_{t}"] = ev["acc_test"]
+            st.append(SQ.norm(t, ev["acc_test"]))
+        if j == 0:
+            out.update(o)
+            out.update(fwd_step=fwd_step, alpha=ev["alpha"])
+        else:
+            for kk in ("fwd_dev", "obs", "pol", "learn", "calls", "obs_syn", "pol_syn", "n_syn", "gate_evals",
+                       "gate_fires", "gate_fl", "hn_steps"):
+                if kk in o:
+                    out[kk] = out.get(kk, 0) + o[kk]
+    out.update(agg)
+    out.update(score=float(np.mean(sv)), acc_val=float(np.mean(sv)))
+    if test:
+        out.update(acc_test=float(np.mean(st)), step0_acc_test=float("nan"))
     return out
 
 

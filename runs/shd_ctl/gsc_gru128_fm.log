@@ -1,0 +1,13 @@
+  CONTROL gsc random-gru H 128 (step 0) ridge [final, mean] acc_val 0.5767 acc_test 0.5568 alpha 1e-06 | 82s
+  gru gsc H 128 step 0 train_flops 0.000e+00 acc_val 0.0312 acc_test 0.0284 | 109s
+  gru gsc H 128 step 400 train_flops 9.932e+11 acc_val 0.7696 acc_test 0.7503 | 211s
+  gru gsc H 128 step 800 train_flops 1.986e+12 acc_val 0.8311 acc_test 0.8110 | 278s
+  gru gsc H 128 step 1200 train_flops 2.980e+12 acc_val 0.8623 acc_test 0.8420 | 319s
+  gru gsc H 128 step 1600 train_flops 3.973e+12 acc_val 0.8576 acc_test 0.8431 | 395s
+  gru gsc H 128 step 2000 train_flops 4.966e+12 acc_val 0.8719 acc_test 0.8622 | 476s
+  gru gsc H 128 step 2400 train_flops 5.959e+12 acc_val 0.8759 acc_test 0.8636 | 553s
+  gru gsc H 128 step 2800 train_flops 6.953e+12 acc_val 0.8853 acc_test 0.8775 | 666s
+  gru gsc H 128 step 3200 train_flops 7.946e+12 acc_val 0.8857 acc_test 0.8751 | 772s
+  gru gsc H 128 step 3600 train_flops 8.939e+12 acc_val 0.8988 acc_test 0.8871 | 882s
+RESULT CONTROL gsc gru H 128 head finalmean lr 0.003 steps 3757 train_flops 9.329e+12 last acc_test 0.8871; best-by-val step 3600 acc_val 0.8988 acc_test 0.8871 flops 8.939e+12 fwd/step 131968 | 900s
+RESULT CONTROL gsc frozen-gru-ceiling H 128 (weights at step 3757) ridge on [final, mean] h: acc_test 0.8602 acc_val 0.8741 alpha 1e-06 | 953s

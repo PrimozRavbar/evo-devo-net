@@ -52,6 +52,8 @@ def deploy(log, theta="", **over):
     assert th.shape == (spec.P,), f"theta has {th.shape}, spec P {spec.P}"
     if cfg.task == "shd":
         return cfg, spec, G.episode_shd(th, spec, cfg, 0, test=True), path
+    if cfg.task == "seqcls":
+        return cfg, spec, G.episode_seqcls(th, spec, cfg, 0, test=True), path
     if cfg.task == "iclreg":
         r = G.episode_icl(th, spec, cfg, 0, test=True)
     elif cfg.task == "dyck":
@@ -91,6 +93,11 @@ def main():
     if cfg.task == "iclreg":
         res = (f"nmse_val {r['nmse_val']:.4f} nmse_test {r['nmse_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 nmse_test {r['step0_nmse_test']:.4f}")
+    elif cfg.task == "seqcls":
+        from evo_devo_net.tasks2 import seqcls as SQ
+        res = " ".join(f"{t}: acc_test {r['acc_test_' + t]:.4f} acc_val {r['acc_val_' + t]:.4f} step0 "
+                       f"{r['step0_acc_test_' + t]:.4f} N {r['N_' + t]}" for t in SQ.members(cfg.tasks))
+        res += f" | mean norm test {r['acc_test']:.4f} (dev net + ridge only)"
     elif cfg.task.startswith("pop") or cfg.task in ("dyck", "shd"):
         res = (f"acc_val {r['acc_val']:.4f} acc_test {r['acc_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 acc_test {r['step0_acc_test']:.4f}")

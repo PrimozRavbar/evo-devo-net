@@ -96,7 +96,7 @@ def test_score(cfg, r):
     """(name, value) of the task's main TEST score."""
     k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
          "suite": "s_test", "mg": "vpt_inst_test", "charlm": "acc_test", "smnist": "acc_test", "psmnist": "acc_test",
-         "sfmnist": "acc_test", "multi": "acc_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
+         "sfmnist": "acc_test", "multi": "acc_test", "shd": "acc_test", "seqcls": "acc_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
                                                        else "nrmse_test")
     return k, r[k]
 
@@ -181,6 +181,8 @@ def _work(job):
         return G.episode_smnist(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "shd":
         return G.episode_shd(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task == "seqcls":
+        return G.episode_seqcls(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "forage":
@@ -267,6 +269,8 @@ def main():
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
                                 "game_gene": GGM.conf(gg, a) if gg else None,
+                                "seqcls_refs": __import__("evo_devo_net.tasks2.seqcls", fromlist=["REFS"]).REFS
+                                if cfg.task == "seqcls" else None,
                                 "init_theta_src": a.init_theta or None,
                                 "fit_refine": dict(rcfg, sizes=[cfgs[i].H for i in fit_idx], clip=1.0,
                                                    fitness="val acc after BPTT refinement (mix w ridge val)",
@@ -463,8 +467,15 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
-        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm") + ("smnist", "psmnist", "sfmnist", "multi", "shd"):
-            cl = (f"| top bpc_val {np.mean([r['bpc_val'] for r in top]):.3f} coverage "
+        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm") + ("smnist", "psmnist", "sfmnist", "multi", "shd", "seqcls"):
+            cl = ""
+            if cfg.task == "seqcls":
+                from evo_devo_net.tasks2 import seqcls as SQ
+                cl = "| top " + " ".join(f"{t} acc_val {np.mean([r['acc_val_' + t] for r in top]):.4f} norm "
+                                         f"{np.mean([r['norm_' + t] for r in top]):+.3f} N "
+                                         f"{np.mean([r['N_' + t] for r in top]):.0f}"
+                                         for t in SQ.members(cfg.tasks)) + " (acc_val = mean norm) "
+            cl += (f"| top bpc_val {np.mean([r['bpc_val'] for r in top]):.3f} coverage "
                   f"{np.mean([r.get('coverage', 0) for r in top]):.1f} in_active "
                   f"{np.mean([r['in_active'] for r in top]):.3f} " if cfg.task == "charlm" else "")
             logit(f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median "
@@ -614,6 +625,24 @@ def main():
         if pool:
             pool.close()
         return
+    if cfg.task == "seqcls":
+        from evo_devo_net.tasks2 import seqcls as SQ
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        per = " ".join(f"{t}: acc_test {r['acc_test_' + t]:.4f} acc_val {r['acc_val_' + t]:.4f} step0 acc_test "
+                       f"{r['step0_acc_test_' + t]:.4f} N {r['N_' + t]} E {r['E_' + t]} refs RAND/BP val "
+                       f"{SQ.REFS[t][0]}/{SQ.REFS[t][1]}" for t in SQ.members(cfg.tasks))
+        log(f"TEST top parent HEADLINE dev net + linear ridge only (no post-dev training; dev seed "
+            f"{G.SHD_DEV_TEST_SEED}, features [final, mean] state): {per} | mean norm test "
+            f"{r['acc_test']:.4f} mean norm val {r['acc_val']:.4f} | P {spec.P} N/P {r['N'] / spec.P:.2f} | "
+            f"learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} (obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} "
+            f"pol_hn {ph / r['fwd_dev']:.3f} syn_feat {r['obs_syn'] / r['fwd_dev']:.3f} syn_mod "
+            f"{ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) readout/fwd {r['readout'] / r['fwd']:.2f} "
+            f"fwd_step {r['fwd_step']}{gstr([r])} | total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
     if cfg.task == "shd":
         from evo_devo_net.tasks2 import shd as SHM
         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
@@ -626,8 +655,8 @@ def main():
             f"{(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} pol_hn {ph / r['fwd_dev']:.3f} syn_feat "
             f"{r['obs_syn'] / r['fwd_dev']:.3f} syn_mod {ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) "
             f"readout_flops {r['readout']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step "
-            f"{r['fwd_step']}{gstr([r])} | CONTROL refs (runs/shd_ctl): random ESN N256 0.640, N1024 "
-            f"0.697 | total {time.time() - t0:.0f}s")
+            f"{r['fwd_step']}{gstr([r])} | CONTROL refs test (runs/shd_ctl): random ESN N256 0.640 (grid2 best-by-val 0.617), "
+            f"N1024 0.697; GRU H128 fm BPTT 15 min best-by-val 0.806 | total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:

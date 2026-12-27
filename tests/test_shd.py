@@ -122,3 +122,25 @@ def test_train_devnet_shd_gamegene_smoke(tmp_path):
                    check=True, env=env, cwd=ROOT, timeout=900)
     txt = open(log).read()
     assert "TEST top parent" in txt and "acc_test" in txt and "step0" in txt
+
+
+def test_seqcls_multi(small, monkeypatch):
+    """--task seqcls --tasks shd,gsc: separate developments, fitness = mean normalised val accuracy."""
+    from evo_devo_net.tasks2 import gsc as GS
+    from evo_devo_net.tasks2 import seqcls as SQ
+    monkeypatch.setattr(GS, "N_FIT", 70)
+    monkeypatch.setattr(GS, "N_VAL", 35)
+    monkeypatch.setitem(SQ.REFS, "gsc", (0.1, 0.9))
+    cfg = G.Cfg(**{**BASE, "task": "seqcls", "tasks": "shd,gsc"})
+    assert G.input_dim_for(cfg) == 20
+    spec = G.spec_for(cfg)
+    th = 3 * spec.init(2)
+    r = G.episode_seqcls(th, spec, cfg, 4)
+    assert np.isclose(r["score"], (SQ.norm("shd", r["acc_val_shd"]) + SQ.norm("gsc", r["acc_val_gsc"])) / 2)
+    rs = G.episode_shd(th, spec, G.Cfg(**BASE), 4)
+    assert rs["acc_val"] == r["acc_val_shd"] and r["fwd_dev"] > rs["fwd_dev"]
+    gs = GG.GeneSpace(cfg)
+    g = gs.lift(np.load(CLGRP_TH))
+    th2, c2, sp2 = gs.resolve(_with(gs, cfg, g, nm_k=2), cfg)
+    r2 = G.episode_seqcls(th2, sp2, c2, 4)
+    assert c2.nm_k == 2 and np.isfinite(r2["score"]) and r2["N_gsc"] > 0

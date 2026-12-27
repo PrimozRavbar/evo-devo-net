@@ -98,18 +98,27 @@ def evaluate_shd(query_fn, seed=SHD_SEED, test=True, n_fit=None, n_val=None, chu
     """query_fn(U (B, T, 700)) -> F (B, 2n) = [final state, mean state] from x = 0. Returns dict(
     acc_val, [acc_test], alpha, readout_flops (ridge; caller adds the mean accumulation),
     T = sample-steps run)."""
-    Xtr, ytr, _, Xte, yte = data()
-    fp, vp = pools()
+    import sys
+    return evaluate_ds(sys.modules[__name__], query_fn, seed, test, n_fit, n_val, chunk)
+
+
+def evaluate_ds(ds, query_fn, seed, test=True, n_fit=None, n_val=None, chunk=500):
+    """evaluate_shd on any module ds with data5()/data(), pools(), seqs(), N_FIT, N_VAL, NCLS, T_BINS,
+    N_TEST and optional N_FIT_TEST (TEST ridge fit subset of the fit pool, fixed seed)."""
+    Xtr, ytr, _, Xte, yte = ds.data5() if hasattr(ds, "data5") else ds.data()
+    fp, vp = ds.pools()
+    NCLS, T_BINS, N_TEST, seqs = ds.NCLS, ds.T_BINS, ds.N_TEST, ds.seqs
     rng = np.random.default_rng(seed)
     if test:
         fi, vi = fp, vp
-        if n_fit:
+        n_fit = n_fit or getattr(ds, "N_FIT_TEST", None)
+        if n_fit and n_fit < len(fp):
             fi = np.sort(rng.choice(fp, n_fit, replace=False))
         if n_val:
             vi = np.sort(rng.choice(vp, n_val, replace=False))
     else:
-        fi = np.sort(rng.choice(fp, n_fit or N_FIT, replace=False))
-        vi = np.sort(rng.choice(vp, n_val or N_VAL, replace=False))
+        fi = np.sort(rng.choice(fp, n_fit or ds.N_FIT, replace=False))
+        vi = np.sort(rng.choice(vp, n_val or ds.N_VAL, replace=False))
 
     def feats(X, idx):
         return np.vstack([np.asarray(query_fn(seqs(X[idx[i:i + chunk]])), np.float64)

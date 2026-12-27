@@ -1,0 +1,5 @@
+  CONTROL shd random-gru H 256 (step 0) ridge [final, mean] acc_val 0.4654 acc_test 0.4227 alpha 1e-01 | 17s
+  gru shd H 256 step 0 train_flops 0.000e+00 acc_val 0.0470 acc_test 0.0477 | 23s
+  gru shd H 256 step 200 train_flops 5.661e+12 acc_val 0.0881 acc_test 0.0936 | 70s
+  gru shd H 256 step 400 train_flops 1.132e+13 acc_val 0.1625 acc_test 0.1480 | 136s
+  gru shd H 256 step 600 train_flops 1.698e+13 acc_val 0.2968 acc_test 0.3511 | 183s

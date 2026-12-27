@@ -1,0 +1,4 @@
+  esn gsc N 1024 rho 0.9 in 1.0 leak 0.5 acc_val 0.6719 acc_test 0.6523 alpha 1e-06 | 234s
+  esn gsc N 1024 rho 0.95 in 1.0 leak 0.2 acc_val 0.7260 acc_test 0.7042 alpha 1e-06 | 467s
+  esn gsc N 1024 rho 0.99 in 0.5 leak 0.1 acc_val 0.7547 acc_test 0.7357 alpha 1e-06 | 788s
+RESULT CONTROL gsc esn N 1024 best-by-val acc_test 0.7357 acc_val 0.7547 (rho 0.99 in 0.5 leak 0.1) features [final, mean] fit 20000 fwd/step 2187264 (dense input) | 788s

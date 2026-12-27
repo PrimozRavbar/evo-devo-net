@@ -1,0 +1,13 @@
+  esn shd N 256 rho 1.0 in 0.25 leak 0.02 acc_val 0.5227 acc_test 0.5976 alpha 1e-05 | 8s
+  esn shd N 256 rho 1.0 in 0.5 leak 0.02 acc_val 0.5757 acc_test 0.6356 alpha 1e-04 | 16s
+  esn shd N 256 rho 1.0 in 1.0 leak 0.02 acc_val 0.5766 acc_test 0.6166 alpha 1e-06 | 23s
+  esn shd N 256 rho 1.1 in 0.25 leak 0.02 acc_val 0.5269 acc_test 0.5981 alpha 1e-04 | 30s
+  esn shd N 256 rho 1.1 in 0.5 leak 0.02 acc_val 0.5800 acc_test 0.6378 alpha 1e-05 | 37s
+  esn shd N 256 rho 1.1 in 1.0 leak 0.02 acc_val 0.5783 acc_test 0.6188 alpha 1e-06 | 572s
+  esn shd N 256 rho 1.0 in 0.25 leak 0.01 acc_val 0.5201 acc_test 0.5711 alpha 1e-05 | 582s
+  esn shd N 256 rho 1.0 in 0.5 leak 0.01 acc_val 0.5680 acc_test 0.6210 alpha 1e-03 | 593s
+  esn shd N 256 rho 1.0 in 1.0 leak 0.01 acc_val 0.5808 acc_test 0.6157 alpha 1e-03 | 601s
+  esn shd N 256 rho 1.1 in 0.25 leak 0.01 acc_val 0.5244 acc_test 0.5777 alpha 1e-05 | 611s
+  esn shd N 256 rho 1.1 in 0.5 leak 0.01 acc_val 0.5689 acc_test 0.6228 alpha 1e-05 | 620s
+  esn shd N 256 rho 1.1 in 1.0 leak 0.01 acc_val 0.5843 acc_test 0.6170 alpha 1e-03 | 627s
+RESULT CONTROL shd esn N 256 best-by-val acc_test 0.6170 acc_val 0.5843 (rho 1.1 in 1.0 leak 0.01) features [final, mean] fit 6987 fwd/step 491520 (dense input) | 627s

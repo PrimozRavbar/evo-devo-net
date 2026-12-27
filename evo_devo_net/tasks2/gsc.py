@@ -79,3 +79,58 @@ def data():
         _build()
     return {k: (np.load(os.path.join(DIR, f"gsc_mel40_{k}_X.npy"), mmap_mode="r"),
                 np.load(os.path.join(DIR, f"gsc_mel40_{k}_y.npy"))) for k in ("train", "val", "test")}
+
+
+# ---------------------------------------------------------------- shd.py-compatible interface (seqcls)
+T_BINS, DIN, GSC_SEED = T_FR, N_MEL, 6161
+N_FIT, N_VAL = 2000, 1000             # ES fitness subsets (35 classes)
+N_FIT_TEST = 20000                    # TEST ridge fit subset of the train split (fixed seed); val / test full
+N_TEST = None
+_D = {}
+
+
+def data5():
+    """(Xall (train | val), yall, None, Xte, yte): train and val splits in one indexable array."""
+    if "d" not in _D:
+        d = data()
+        _D["d"] = (_Cat(d["train"][0], d["val"][0]), np.concatenate([d["train"][1], d["val"][1]]), None,
+                   d["test"][0], d["test"][1])
+        _D["ntr"] = len(d["train"][1])
+    return _D["d"]
+
+
+class _Cat:
+    """Index view over two memory-mapped arrays (no copy); X[idx] with a sorted int index array."""
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+        self.shape = (len(a) + len(b),) + a.shape[1:]
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __getitem__(self, idx):
+        idx = np.asarray(idx)
+        n = len(self.a)
+        m = idx < n
+        out = np.empty((len(idx),) + self.shape[1:], self.a.dtype)
+        out[m] = self.a[idx[m]]
+        out[~m] = self.b[idx[~m] - n]
+        return out
+
+
+def pools():
+    data5()
+    nall = len(_D["d"][1])
+    return np.arange(_D["ntr"]), np.arange(_D["ntr"], nall)
+
+
+def seqs(X):
+    return np.asarray(X, np.float64)
+
+
+def dev_stream(T, seed):
+    """Development input (T, 40): log-mel frames of train-split samples (seeded) concatenated, no reset."""
+    X = data5()[0]
+    n = T // T_BINS + 1
+    ii = np.sort(np.random.default_rng(seed).choice(pools()[0], n, replace=False))
+    return seqs(X[ii]).reshape(-1, DIN)[:T]

@@ -142,7 +142,7 @@ _IDX = {x.name: k for k, x in enumerate(REGISTRY)}
 assert len({x.name for x in REGISTRY}) == len(REGISTRY)
 
 
-NM_TASKS = ("charlm", "shd")   # shd: per-sample Net.frozen() (game.shd_query)
+NM_TASKS = ("charlm", "shd", "gsc", "seqcls")   # shd: per-sample Net.frozen() (game.shd_query)
 
 
 def fix(d, base):
