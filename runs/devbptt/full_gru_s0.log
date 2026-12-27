@@ -1,0 +1,12 @@
+config {"arm": "gru", "grid": 32, "T_d": null, "H": 256, "steps": 4000, "eval_every": 500, "seq": 100, "batch": 32, "lr": 0.002, "train_leak": 0, "eval_L": 20000, "seed": 0, "threads": 1, "log": "runs/devbptt/full_gru_s0.log", "genome": "runs/devnet/CLGRP_charlm_screen_s0_theta.npy", "genome_log": "runs/devnet/CLGRP_charlm_screen_s0.log", "refs": "CONTROL refs (acc_test): GRU H64 0.504, H256 0.578, H1024 0.580 (4000 steps); ESN N500 0.350, N2000 0.389 (100k train)"}
+arm gru CONTROL H 256 params 241505 fwd/char 478273
+eval gru step 0 acc_test 0.0092 bpc_test 6.021 acc_val 0.0095 bpc_val 6.018 train_flops 0 s/step nan | 3s
+eval gru step 500 acc_test 0.5094 bpc_test 2.361 acc_val 0.4981 bpc_val 2.457 train_flops 2.297e+12 s/step 0.118 | 64s
+eval gru step 1000 acc_test 0.5429 bpc_test 2.190 acc_val 0.5306 bpc_val 2.300 train_flops 4.594e+12 s/step 0.127 | 134s
+eval gru step 1500 acc_test 0.5666 bpc_test 2.087 acc_val 0.5474 bpc_val 2.208 train_flops 6.891e+12 s/step 0.138 | 216s
+eval gru step 2000 acc_test 0.5695 bpc_test 2.040 acc_val 0.5531 bpc_val 2.173 train_flops 9.188e+12 s/step 0.141 | 292s
+eval gru step 2500 acc_test 0.5770 bpc_test 2.018 acc_val 0.5613 bpc_val 2.153 train_flops 1.148e+13 s/step 0.146 | 377s
+eval gru step 3000 acc_test 0.5766 bpc_test 2.009 acc_val 0.5611 bpc_val 2.134 train_flops 1.378e+13 s/step 0.142 | 442s
+eval gru step 3500 acc_test 0.5783 bpc_test 1.996 acc_val 0.5619 bpc_val 2.123 train_flops 1.608e+13 s/step 0.139 | 504s
+eval gru step 4000 acc_test 0.5786 bpc_test 1.999 acc_val 0.5669 bpc_val 2.126 train_flops 1.838e+13 s/step 0.136 | 563s
+RESULT CONTROL devbptt charlm arm gru seed 0 lr 0.002 steps 4000 best-val step 3500 acc_test 0.5783 bpc_test 1.996 train_flops/step 4.594e+09 fwd/char 478273 params 241505 s/step 0.136 | 563s

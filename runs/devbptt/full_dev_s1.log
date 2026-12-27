@@ -1,0 +1,11 @@
+config {"arm": "dev", "grid": 32, "T_d": null, "H": 256, "steps": 4000, "eval_every": 500, "seq": 100, "batch": 32, "lr": 0.002, "train_leak": 0, "eval_L": 20000, "seed": 1, "threads": 1, "log": "runs/devbptt/full_dev_s1.log", "genome": "runs/devnet/CLGRP_charlm_screen_s0_theta.npy", "genome_log": "runs/devnet/CLGRP_charlm_screen_s0.log", "refs": "CONTROL refs (acc_test): GRU H64 0.504, H256 0.578, H1024 0.580 (4000 steps); ESN N500 0.350, N2000 0.389 (100k train)"}
+develop {"N": 1024, "E": 3738, "P": 321, "E_in": 5088, "fwd_dev": 278096305.0, "learn_dev": 125155463.0, "dev_s": 20.0, "T_d": 8000, "coverage": 13} dev_flops 4.033e+08 export_err 2.22e-16 | 20s
+step0 dev ridge acc_test 0.3702 bpc_test 5.466 acc_val 0.3712 ridge_flops 1.168e+11 | 51s
+arm dev N 1024 E 3738 E_in 5088 trainable 76475 fwd/char 177829
+eval dev step 0 acc_test 0.0204 bpc_test 6.062 acc_val 0.0181 bpc_val 6.070 train_flops 0 s/step nan | 77s
+eval dev step 500 acc_test 0.3169 bpc_test 3.369 acc_val 0.3119 bpc_val 3.425 train_flops 8.54e+11 s/step 1.983 | 1087s
+eval dev step 1000 acc_test 0.3348 bpc_test 3.241 acc_val 0.3291 bpc_val 3.308 train_flops 1.708e+12 s/step 1.918 | 2032s
+eval dev step 1500 acc_test 0.3579 bpc_test 3.137 acc_val 0.3483 bpc_val 3.208 train_flops 2.562e+12 s/step 2.008 | 3150s
+eval dev step 2000 acc_test 0.3766 bpc_test 3.053 acc_val 0.3680 bpc_val 3.132 train_flops 3.416e+12 s/step 1.987 | 4132s
+eval dev step 2500 acc_test 0.3952 bpc_test 2.967 acc_val 0.3826 bpc_val 3.051 train_flops 4.27e+12 s/step 1.912 | 4949s
+CUT: container restart at ~step 2500-3000; not relaunched (dev 0.39 at 4.3e12 FLOPs vs GRU 0.58; clear fail)
