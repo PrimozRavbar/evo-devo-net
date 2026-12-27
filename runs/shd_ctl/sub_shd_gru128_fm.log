@@ -1,0 +1,19 @@
+  CONTROL shd random-gru H 128 (step 0) ridge [final, mean] acc_val 0.4192 acc_test 0.4011 alpha 1e-06 | 30s
+  gru shd H 128 step 0 train_flops 0.000e+00 acc_val 0.0479 acc_test 0.0587 | 39s
+  gru shd H 128 step 200 train_flops 2.453e+12 acc_val 0.6185 acc_test 0.7094 | 82s
+  gru shd H 128 step 400 train_flops 4.906e+12 acc_val 0.6587 acc_test 0.7345 | 118s
+  gru shd H 128 step 600 train_flops 7.360e+12 acc_val 0.7049 acc_test 0.7875 | 166s
+  gru shd H 128 step 800 train_flops 9.813e+12 acc_val 0.7305 acc_test 0.7893 | 239s
+  gru shd H 128 step 1000 train_flops 1.227e+13 acc_val 0.7322 acc_test 0.8065 | 304s
+  gru shd H 128 step 1200 train_flops 1.472e+13 acc_val 0.6980 acc_test 0.7800 | 374s
+  gru shd H 128 step 1400 train_flops 1.717e+13 acc_val 0.7314 acc_test 0.7889 | 445s
+  gru shd H 128 step 1600 train_flops 1.963e+13 acc_val 0.7553 acc_test 0.8154 | 512s
+  gru shd H 128 step 1800 train_flops 2.208e+13 acc_val 0.7169 acc_test 0.8114 | 597s
+  gru shd H 128 step 2000 train_flops 2.453e+13 acc_val 0.7519 acc_test 0.8118 | 710s
+  gru shd H 128 step 2200 train_flops 2.698e+13 acc_val 0.7117 acc_test 0.7624 | 763s
+  gru shd H 128 step 2400 train_flops 2.944e+13 acc_val 0.7399 acc_test 0.8242 | 799s
+  gru shd H 128 step 2600 train_flops 3.189e+13 acc_val 0.7194 acc_test 0.8149 | 840s
+  gru shd H 128 step 2800 train_flops 3.434e+13 acc_val 0.7562 acc_test 0.8092 | 887s
+RESULT CONTROL shd gru H 128 head finalmean lr 0.003 steps 2850 train_flops 3.496e+13 last acc_test 0.8092; best-by-val step 2800 acc_val 0.7562 acc_test 0.8092 flops 3.434e+13 fwd/step 638848 | 900s
+RESULT SUBSET 600,300,10 CONTROL shd frozen-gru H 128 (weights at step 2850) ridge acc_val mean 0.6910 sd 0.0279 [0.72, 0.6433, 0.7267, 0.6733, 0.6733, 0.6933, 0.7167, 0.6533, 0.6933, 0.7167]
+RESULT CONTROL shd frozen-gru-ceiling H 128 (weights at step 2850) ridge on [final, mean] h: acc_test 0.8251 acc_val 0.6972 alpha 1e-03 | 949s

@@ -6,9 +6,14 @@ on the full val pool; BP_t = GRU H128 BPTT (head on [final, mean] h, Adam 3e-3, 
 best-by-val val acc. Sources: runs/shd_ctl/*.log (CONTROL)."""
 import numpy as np
 
-REFS = {                               # task: (RAND val acc, BP val acc)
-    "shd": (0.5843, 0.7639),           # esn256_grid2 best val (rho 1.1 in 1 leak .01) / gru128_fm_lr3e-3 best val
-    "gsc": (0.6166, 0.8988),           # gsc_esn256 best val (rho .99 in .5 leak .1) / gsc_gru128_fm best val
+REFS = {                               # ES fitness refs, SAME protocol as the fitness (--sq-fit 600 --sq-val 300):
+    "shd": (0.4203, 0.6910),           # mean val acc over 10 readout seeds (data_seeds(1000..1009)), ridge on
+    "gsc": (0.2993, 0.8327),           # [final, mean]: RAND = ESN N256 best config, BP = trained GRU H128 (fm head,
+}                                      # 15 min BPTT) frozen + ridge. runs/shd_ctl/sub_*.log
+SQ_FIT, SQ_VAL = 600, 300              # the protocol the REFS were measured on (asserted at launch)
+REFS_TEST = {                          # TEST normalisation (full protocol, acc_test): RAND = ESN N256 best-by-val,
+    "shd": (0.6170, 0.8057),           # BP = GRU H128 fm best-by-val trained-head acc_test
+    "gsc": (0.6009, 0.8871),
 }
 
 
@@ -30,8 +35,8 @@ def members(tasks):
     return ts
 
 
-def norm(t, acc):
-    r, b = REFS[t]
+def norm(t, acc, test=False):
+    r, b = (REFS_TEST if test else REFS)[t]
     return (acc - r) / (b - r)
 
 

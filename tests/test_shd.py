@@ -144,3 +144,22 @@ def test_seqcls_multi(small, monkeypatch):
     th2, c2, sp2 = gs.resolve(_with(gs, cfg, g, nm_k=2), cfg)
     r2 = G.episode_seqcls(th2, sp2, c2, 4)
     assert c2.nm_k == 2 and np.isfinite(r2["score"]) and r2["N_gsc"] > 0
+
+
+def test_train_devnet_seqcls_smoke(tmp_path):
+    log = str(tmp_path / "sq.log")
+    env = dict(os.environ, PYTHONPATH=ROOT)
+    code = ("import sys, os, runpy; os.environ['SEQCLS_ANY_PROTOCOL'] = '1'; from evo_devo_net.tasks2 import shd as SH, gsc as GS; "
+            "SH.N_TEST = GS.N_TEST = 40; GS.N_FIT_TEST = 50; P, Q = SH.pools, GS.pools; "
+            "SH.pools = lambda: (P()[0][:60], P()[1][:30]); GS.pools = lambda: (Q()[0][:60], Q()[1][:30]); "
+            f"sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+    args = []
+    for k, v in {**BASE, "task": "seqcls"}.items():
+        args += ["--" + k.replace("_", "-"), str(v)]
+    subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "train_devnet.py")] + args +
+                   ["--tasks", "shd,gsc", "--sq-fit", "40", "--sq-val", "20", "--game-gene", "1", "--init-theta",
+                    CLGRP_TH, "--rs-init", "0", "--iters", "1", "--pairs", "1", "--eval-seeds", "1", "--workers", "1",
+                    "--log", log], check=True, env=env, cwd=ROOT, timeout=900)
+    txt = open(log).read()
+    assert "HEADLINE dev net + linear ridge only" in txt and "gsc: acc_test" in txt and '"seqcls_refs"' in txt
+    assert "norm" in [ln for ln in txt.splitlines() if ln.startswith("it 0")][0]

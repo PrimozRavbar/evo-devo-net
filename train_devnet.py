@@ -232,6 +232,9 @@ def main():
     p.add_argument("--gf-sigma", dest="gf_sigma", type=float, default=0.0, help="ES sigma of the evolved game functions (0: --sigma)")
     a = p.parse_args()
     cfg = G.Cfg(**{k: getattr(a, k) for k in G.Cfg().dict()})
+    if cfg.task == "seqcls" and not os.environ.get("SEQCLS_ANY_PROTOCOL"):   # fitness refs need the same protocol
+        from evo_devo_net.tasks2 import seqcls as SQ
+        assert (cfg.sq_fit, cfg.sq_val) == (SQ.SQ_FIT, SQ.SQ_VAL), "seqcls: --sq-fit/--sq-val must match REFS protocol"
     cfgs = size_cfgs(cfg, a.scale_fit)
     cfg = cfgs[0]
     spec = G.spec_for(cfg)
@@ -274,7 +277,8 @@ def main():
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
                                 "game_gene": GGM.conf(gg, a) if gg else None,
-                                "seqcls_refs": __import__("evo_devo_net.tasks2.seqcls", fromlist=["REFS"]).REFS
+                                "seqcls_refs": {k: getattr(__import__("evo_devo_net.tasks2.seqcls", fromlist=["REFS"]), k)
+                                                for k in ("REFS", "REFS_TEST", "SQ_FIT", "SQ_VAL")}
                                 if cfg.task == "seqcls" else None,
                                 "init_theta_src": a.init_theta or None,
                                 "fit_refine": dict(rcfg, sizes=[cfgs[i].H for i in fit_idx], clip=1.0,
@@ -663,8 +667,8 @@ def main():
         from evo_devo_net.tasks2 import seqcls as SQ
         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
         per = " ".join(f"{t}: acc_test {r['acc_test_' + t]:.4f} acc_val {r['acc_val_' + t]:.4f} step0 acc_test "
-                       f"{r['step0_acc_test_' + t]:.4f} N {r['N_' + t]} E {r['E_' + t]} refs RAND/BP val "
-                       f"{SQ.REFS[t][0]}/{SQ.REFS[t][1]}" for t in SQ.members(cfg.tasks))
+                       f"{r['step0_acc_test_' + t]:.4f} N {r['N_' + t]} E {r['E_' + t]} test refs RAND/BP "
+                       f"{SQ.REFS_TEST[t][0]}/{SQ.REFS_TEST[t][1]}" for t in SQ.members(cfg.tasks))
         log(f"TEST top parent HEADLINE dev net + linear ridge only (no post-dev training; dev seed "
             f"{G.SHD_DEV_TEST_SEED}, features [final, mean] state): {per} | mean norm test "
             f"{r['acc_test']:.4f} mean norm val {r['acc_val']:.4f} | P {spec.P} N/P {r['N'] / spec.P:.2f} | "

@@ -1,0 +1,3 @@
+  SUBSET 600,300,10 esn shd N 256 rho 1.1 in 1.0 leak 0.01 acc_val mean 0.4203 sd 0.0269 [0.4233, 0.45, 0.3933, 0.38, 0.4733, 0.3933, 0.4067, 0.4333, 0.43, 0.42]
+  esn shd N 256 rho 1.1 in 1.0 leak 0.01 acc_val 0.5843 acc_test 0.6170 alpha 1e-03 | 38s
+RESULT CONTROL shd esn N 256 best-by-val acc_test 0.6170 acc_val 0.5843 (rho 1.1 in 1.0 leak 0.01) features [final, mean] fit 6987 fwd/step 491520 (dense input) | 38s

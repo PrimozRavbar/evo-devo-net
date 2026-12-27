@@ -220,6 +220,8 @@ class Cfg:
     par_T: int = 30                   # parity: episode length
     suite: str = "iclreg,dyck,parity"  # suite: member tasks (union of input channels)
     tasks: str = "smnist,psmnist,sfmnist"   # --task multi: member tasks (tasks2/smnist.py)
+    sq_fit: int = 0                   # --task seqcls ES fitness: fit / val samples per member (0: module N_FIT / N_VAL)
+    sq_val: int = 0
     forage_mode: str = "multi"        # forage: multi (worth_odd teacher world) | poison (2 patches, 1 cue)
     sel_stab: int = 0                 # 1: WIRE draws sources ~exp(-d/wire_lam) over the grid, random w
     wire_lam: float = 4.0             # sel_stab: length constant (Chebyshev cells) of the source draw
@@ -1964,6 +1966,13 @@ class Net:
         import scipy.sparse as sp
         rr, cc = np.nonzero(fill)
         Mt = sp.csr_matrix((W[rr, cc], (S[rr, cc], rr)), shape=(n, n))  # x @ Mt = (M x')'
+        fastg = G is not None and mi is None and tc is None and not stf   # --gate-syn only: sparse form
+        if fastg:                                           # same forward, float round-off only:
+            gr, gc = np.nonzero(G)                          # drive = non-gate synapses (sparse),
+            dm = ~G[rr, cc]                                 # gate = exp(sum log sigmoid(w x_src)) over gate synapses
+            MtD = sp.csr_matrix((W[rr, cc][dm], (S[rr, cc][dm], rr[dm])), shape=(n, n))
+            gsrc, gw = S[gr, gc], W[gr, gc]
+            Sel = sp.csr_matrix((np.ones(len(gr)), (np.arange(len(gr)), gr)), shape=(len(gr), n))
 
         def run(Uc):
             B = Uc.shape[0]
@@ -1981,7 +1990,13 @@ class Net:
             xm = np.zeros((B, n)) if mean else None
             for t in range(Uc.shape[1]):
                 ut = dq[:, t] if WuT is not None else wu * uin[:, t]
-                if G is not None:
+                if fastg:
+                    dr = x[:, :n] @ MtD + ut
+                    gg = np.exp((-np.logaddexp(0.0, -gw * x[:, gsrc])) @ Sel) if len(gr) else 1.0
+                    if gin is not None:
+                        gg = gg * gq[:, t]
+                    pre = dr * gg + b
+                elif G is not None:
                     wx = W * (x[:, Sg] if tc is None else np.where(tc[0], cs[:, Sg], x[:, Sg]))
                     dr = np.where(G, 0.0, wx).sum(2) + ut
                     if mi is not None:                      # s = a + b + g a b
@@ -2614,7 +2629,8 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
         net.develop(theta, spec, M.dev_stream(c.T_d, dseed))
         net.frozen_flag = True                      # scoring: any write asserts
         q, fwd_step = shd_query(net)
-        ev = SH.evaluate_ds(M, q, rseed, test)
+        ev = SH.evaluate_ds(M, q, rseed, test, n_fit=None if test else (cfg.sq_fit or None),
+                            n_val=None if test else (cfg.sq_val or None))
         o = {}
         _common_out(net, c, o)
         k = c.nm_k if net.nm else 1
@@ -2625,7 +2641,7 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
         sv.append(SQ.norm(t, ev["acc_val"]))
         if test:
             out[f"acc_test_{t}"] = ev["acc_test"]
-            st.append(SQ.norm(t, ev["acc_test"]))
+            st.append(SQ.norm(t, ev["acc_test"], test=True))
         if j == 0:
             out.update(o)
             out.update(fwd_step=fwd_step, alpha=ev["alpha"])

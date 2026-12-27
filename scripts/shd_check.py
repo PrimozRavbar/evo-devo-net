@@ -27,6 +27,7 @@ p.add_argument("--task", choices=["shd", "gsc"], default="shd")
 p.add_argument("--n-fit", dest="n_fit", type=int, default=0, help="ridge fit subset of the fit pool (0: all)")
 p.add_argument("--grid", default="", help='esn: explicit configs "rho:in:leak,..." (replaces the 3 defaults)')
 p.add_argument("--configs", default="all", help="esn: comma list of config indices (0,1,2) or all")
+p.add_argument("--subset", default="", help='esn: also the ES-fitness protocol "FIT,VAL,SEEDS" (val acc, mean over readout seeds)')
 p.add_argument("--model", choices=["esn", "gru"], required=True)
 p.add_argument("--N", type=int, default=1024)
 p.add_argument("--H", type=int, default=128)
@@ -101,6 +102,15 @@ if a.model == "esn":
                 out.append(np.hstack([x, m / T]))
             return np.vstack(out).astype(np.float64)
         av, at, al = ridge_eval(feat)
+        if a.subset:                                 # ES fitness protocol (tasks2/shd.evaluate_ds, test=False)
+            from evo_devo_net.devnet.game import data_seeds
+            from evo_devo_net.tasks2 import gsc as GSM
+            nf, nv, ns = (int(v) for v in a.subset.split(","))
+            M = S if a.task == "shd" else GSM
+            sv = [S.evaluate_ds(M, lambda U, f=feat: f(U), data_seeds(1000 + j)[1], False, nf, nv)["acc_val"]
+                  for j in range(ns)]
+            print(f"  SUBSET {a.subset} esn {a.task} N {N} rho {rho} in {ins} leak {leak} acc_val mean "
+                  f"{np.mean(sv):.4f} sd {np.std(sv):.4f} {np.round(sv, 4).tolist()}", flush=True)
         print(f"  esn {a.task} N {N} rho {rho} in {ins} leak {leak} acc_val {av:.4f} acc_test {at:.4f} "
               f"alpha {al:.0e} | {time.time() - t0:.0f}s", flush=True)
         if best is None or av > best[0]:
@@ -166,6 +176,14 @@ else:
     print(f"RESULT CONTROL {a.task} gru H {H} head {a.head} lr {a.lr} steps {s} train_flops {flops:.3e} last acc_test {at:.4f}; "
           f"best-by-val step {best[2]} acc_val {best[0]:.4f} acc_test {best[1]:.4f} flops {best[3]:.3e} "
           f"fwd/step {fwd_ss} | {time.time() - t0:.0f}s", flush=True)
+    if a.subset:                                     # ES fitness protocol on the trained GRU's [final, mean] h
+        from evo_devo_net.devnet.game import data_seeds
+        from evo_devo_net.tasks2 import gsc as GSM
+        nf, nv, ns = (int(v) for v in a.subset.split(","))
+        M = S if a.task == "shd" else GSM
+        sv = [S.evaluate_ds(M, run, data_seeds(1000 + j)[1], False, nf, nv)["acc_val"] for j in range(ns)]
+        print(f"RESULT SUBSET {a.subset} CONTROL {a.task} frozen-gru H {H} (weights at step {s}) ridge acc_val mean "
+              f"{np.mean(sv):.4f} sd {np.std(sv):.4f} {np.round(sv, 4).tolist()}", flush=True)
     av, at, al = ridge_eval(run)
     print(f"RESULT CONTROL {a.task} frozen-gru-ceiling H {H} (weights at step {s}) ridge on [final, mean] h: "
           f"acc_test {at:.4f} acc_val {av:.4f} alpha {al:.0e} | {time.time() - t0:.0f}s", flush=True)
