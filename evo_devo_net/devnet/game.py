@@ -239,6 +239,10 @@ class Cfg:
     lifelong: int = 0                 # closed-loop tasks: 1 = the policy keeps calling during the scored episodes
     n_seed_out: int = 0               # closed-loop tasks: seed motor HNs at column W-1 (I/O layout rule)
     out_cols: int = 1                 # closed-loop tasks: motor region = cells with column >= W - out_cols
+    motor_temp: float = 0.0           # closed-loop discrete tasks: 0 = argmax motor readout; > 0 = action sampled
+                                      # from softmax(y / motor_temp) with the game's CRN hash uniforms (I/O rule)
+    protect_io: int = 0               # 1: DIE refused (counted fail) for HNs in the input region (column < in_cols)
+                                      # or, with n_seed_out > 0, the motor region (I/O layout rule; game gene)
     op_off: int = 0                   # bit op: op disabled (masked in the op head); EDIT_W also EDIT_SYN and
                                       # per-synapse edits (played as keep), CUT also per-synapse cuts
 
@@ -1177,7 +1181,8 @@ class Net:
         elif op == SET_LEAK:
             self.a[i] = 0.05 + 0.475 * (amt + 1)
         elif op == DIE:
-            if self.N <= 1:
+            col = self.pos[i, 1]
+            if self.N <= 1 or (c.protect_io and (col < c.in_cols or (c.n_seed_out > 0 and col >= c.W - c.out_cols))):
                 ok = False
             else:
                 fill = self.src[i] < self.cap

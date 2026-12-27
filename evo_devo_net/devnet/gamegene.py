@@ -138,6 +138,10 @@ REGISTRY = [
        ("SET_LEAK", SET_LEAK), ("DIE", DIE))],
     # closed-loop tasks (devnet/closed.py): the policy keeps calling during the scored episodes (lifelong)
     g("lifelong", (0, 1)),
+    # I/O layout: input-region and motor-region HNs cannot DIE (refused, counted as fail)
+    g("protect_io", (0, 1)),
+    # motor readout (discrete closed-loop tasks): argmax (0) or softmax sampling at a fixed temperature
+    g("motor_temp", (0.0, 0.1, 0.3, 1.0)),
 ]
 Q = sum(x.n for x in REGISTRY)
 _IDX = {x.name: k for k, x in enumerate(REGISTRY)}

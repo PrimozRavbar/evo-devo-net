@@ -4,7 +4,9 @@ The animal lives in the real environment for the whole ES evaluation; no trained
 I/O layout (fixed game rules): input-wired HNs as in every task (column < in_cols, --in-vec layout);
 motor HNs = alive HNs in the motor region (column >= W - out_cols); motor group of HN i = row(i) % n_out;
 motor readout y_j = mean x over the alive motor HNs of group j (0 if none); the env takes argmax(y)
-(discrete) or clip(y, -1, 1) (continuous). --n-seed-out seeds that many motor HNs at column W-1 (rows
+(discrete) or clip(y, -1, 1) (continuous); --motor-temp T > 0 (discrete): the action is sampled from
+softmax(y / T) with one CRN hash uniform per step (stream MOTOR_STREAM, net seed, global step t), counted
+in readout flops. --n-seed-out seeds that many motor HNs at column W-1 (rows
 centred, like the input/hidden seeds). Global dopamine da = EMA of the env reward (rate DA_RATE, fixed,
 0 at the start of the evaluation, never reset by env episodes); it is an obs-bank entry only (visible to
 the policy through --obs-proj, as every bank feature) and never touches the net.
@@ -19,10 +21,14 @@ learn = obs + pol (dev, plus scoring when lifelong); readout = motor readout flo
 """
 import numpy as np
 
+from evo_devo_net.genome.policy import hash_uniform
 from evo_devo_net.tasks2 import closedloop as CLP
 
 from . import game as G
 
+MOTOR_STREAM = 991_000_003           # hash stream of the --motor-temp action draws
+SOFTMAX_FL = 14                       # per output: subtract max, divide, exp ~10, sum, cumsum
+HASH_FL = 12                          # one hash uniform
 DA_RATE = 0.01                        # dopamine EMA rate per env step (fixed)
 CLOSED_DEV_TEST_SEED = 2031           # fixed dev env seed of the reported TEST
 CLOSED_TEST_SEED = 7272               # fixed scoring env seed of the reported TEST
@@ -42,6 +48,20 @@ def readout(net, n_out):
     s = np.bincount(g, weights=net.x[m], minlength=n_out)
     k = np.bincount(g, minlength=n_out)
     return np.where(k > 0, s / np.maximum(k, 1), 0.0), CLP.readout_flops(len(m), n_out)
+
+
+def act(net, y, t, discrete):
+    """Env action input from the motor readout: argmax / clip in the env (motor_temp 0), or (discrete,
+    motor_temp > 0) a one-hot action sampled from softmax(y / motor_temp) with one CRN hash uniform of
+    the game stream (net seed, step t). Returns (env input, flops)."""
+    T = net.cfg.motor_temp
+    if not discrete or T <= 0:
+        return y, 0
+    p = np.exp((y - y.max()) / T)
+    p /= p.sum()
+    u = hash_uniform(net.seed + MOTOR_STREAM, t, np.array([0]), 1)[0, 0]
+    a = min(int(np.searchsorted(np.cumsum(p), u)), len(y) - 1)
+    return np.eye(len(y))[a], SOFTMAX_FL * len(y) + HASH_FL
 
 
 def reset_state(net):
@@ -69,6 +89,7 @@ def _calls(net, theta, spec, t):
 def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
     """Run the net in env for n_steps steps (n_eps=None) or n_eps whole episodes. theta given: policy
     calls at the global step t (from t0). Returns (returns of finished episodes, steps, readout flops, t)."""
+    discrete = CLP.TASKS[net.cfg.task]["discrete"]
     rets, ro, t, steps = [], 0.0, t0, 0
     u = env.reset()
     reset_state(net)
@@ -76,7 +97,8 @@ def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
     while True:
         net.step(u)
         y, fl = readout(net, n_out)
-        ro += fl
+        y, fa = act(net, y, t, discrete)
+        ro += fl + fa
         u, r, done = env.step(y)
         net.da += DA_RATE * (r - net.da)
         R += r

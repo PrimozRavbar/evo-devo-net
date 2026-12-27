@@ -1,0 +1,9 @@
+ARGS {'task': 'doorkey8', 'arm': 'esn', 'N': 256, 'seed': 0, 'minutes': 15.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 1.0, 'max_episodes': 500, 'log_every': 5}
+LOG task doorkey8 arm esn seed 0 steps 10240 min 0.04 flops 7.884e+09 episodes 16 ret50 0.0000
+LOG task doorkey8 arm esn seed 0 steps 20480 min 0.08 flops 1.577e+10 episodes 32 ret50 0.0438
+MARK task doorkey8 arm esn N 256 seed 0 budget 25000 steps 26624 min 0.11 flops 2.050e+10 ret50 0.0412
+LOG task doorkey8 arm esn seed 0 steps 30720 min 0.12 flops 2.365e+10 episodes 48 ret50 0.0292
+LOG task doorkey8 arm esn seed 0 steps 40960 min 0.16 flops 3.154e+10 episodes 64 ret50 0.0304
+MARK task doorkey8 arm esn N 256 seed 0 budget 50000 steps 51200 min 0.20 flops 3.942e+10 ret50 0.0048
+LOG task doorkey8 arm esn seed 0 steps 51200 min 0.20 flops 3.942e+10 episodes 80 ret50 0.0048
+LOG task doorkey8 arm esn seed 0 steps 61440 min 0.27 flops 4.730e+10 episodes 96 ret50 0.0140

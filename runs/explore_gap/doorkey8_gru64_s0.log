@@ -1,0 +1,14 @@
+ARGS {'task': 'doorkey8', 'arm': 'gru', 'N': 64, 'seed': 0, 'minutes': 15.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 1.0, 'max_episodes': 500, 'log_every': 5}
+LOG task doorkey8 arm gru seed 0 steps 10240 min 0.32 flops 2.345e+10 episodes 16 ret50 0.0293
+LOG task doorkey8 arm gru seed 0 steps 20480 min 0.73 flops 4.689e+10 episodes 32 ret50 0.0466
+MARK task doorkey8 arm gru N 64 seed 0 budget 25000 steps 26624 min 0.87 flops 6.096e+10 ret50 0.0439
+LOG task doorkey8 arm gru seed 0 steps 30720 min 0.97 flops 7.034e+10 episodes 48 ret50 0.0311
+LOG task doorkey8 arm gru seed 0 steps 40960 min 1.39 flops 9.378e+10 episodes 64 ret50 0.0205
+MARK task doorkey8 arm gru N 64 seed 0 budget 50000 steps 51200 min 1.76 flops 1.172e+11 ret50 0.0000
+LOG task doorkey8 arm gru seed 0 steps 51200 min 1.76 flops 1.172e+11 episodes 80 ret50 0.0000
+LOG task doorkey8 arm gru seed 0 steps 61440 min 1.99 flops 1.407e+11 episodes 96 ret50 0.0000
+LOG task doorkey8 arm gru seed 0 steps 71680 min 2.12 flops 1.641e+11 episodes 112 ret50 0.0000
+LOG task doorkey8 arm gru seed 0 steps 81920 min 2.21 flops 1.876e+11 episodes 128 ret50 0.0089
+LOG task doorkey8 arm gru seed 0 steps 92160 min 2.29 flops 2.110e+11 episodes 144 ret50 0.0089
+MARK task doorkey8 arm gru N 64 seed 0 budget 100000 steps 100352 min 2.36 flops 2.298e+11 ret50 0.0089
+LOG task doorkey8 arm gru seed 0 steps 102400 min 2.38 flops 2.345e+11 episodes 160 ret50 0.0089

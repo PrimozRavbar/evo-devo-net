@@ -103,3 +103,34 @@ def test_waterworld_closed_runs():
     c = base(task="waterworld", n_seed_out=2, T_d=200, n_val=1, in_C=2)
     r = C.episode_closed(theta(c), G.spec_for(c), c, 1)
     assert np.isfinite(r["score"]) and r["score_steps"] == 500
+
+
+def test_protect_io_refuses_die_of_io_hns():
+    from evo_devo_net.devnet.policy import DIE
+    for pio in (0, 1):
+        c = base(protect_io=pio)
+        n = G.Net(c, 2)
+        m, _ = C.motor_groups(n, 7)
+        A = np.flatnonzero(n.alive)
+        i_in = A[n.pos[A, 1] < c.in_cols][0]
+        hid = A[(n.pos[A, 1] >= c.in_cols) & (n.pos[A, 1] < c.W - c.out_cols)][0]
+        for i in (int(m[0]), int(i_in)):
+            n.apply_op(i, DIE, 0, 0.0, 0.0, 1)
+            assert n.alive[i] == bool(pio)
+        n.apply_op(int(hid), DIE, 0, 0.0, 0.0, 1)
+        assert not n.alive[hid]
+
+
+def test_motor_temp_sampling_crn_and_counted():
+    c = base(motor_temp=0.3)
+    n = G.Net(c, 4)
+    y = np.array([0.1, -0.2, 0.0, 0.3, 0.0, 0.0, -0.1])
+    acts = [int(np.argmax(C.act(n, y, t, True)[0])) for t in range(400)]
+    assert len(set(acts)) == 7 and acts == [int(np.argmax(C.act(n, y, t, True)[0])) for t in range(400)]
+    assert C.act(n, y, 0, True)[1] == 14 * 7 + 12
+    c0 = base()
+    assert C.act(G.Net(c0, 4), y, 0, True) == (y, 0)
+    th = theta(c)
+    r1 = C.episode_closed(th, G.spec_for(c), c, 11)
+    r2 = C.episode_closed(th, G.spec_for(c), c, 11)
+    assert r1["score"] == r2["score"] and r1["readout"] == r2["readout"]
