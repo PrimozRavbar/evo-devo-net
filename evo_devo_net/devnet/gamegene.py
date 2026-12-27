@@ -26,7 +26,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
 
 NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
-            "par_T", "suite", "forage_mode")
+            "par_T", "suite", "forage_mode", "tasks")
 assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
 MARGIN = 0.5
 OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",
@@ -142,7 +142,7 @@ _IDX = {x.name: k for k, x in enumerate(REGISTRY)}
 assert len({x.name for x in REGISTRY}) == len(REGISTRY)
 
 
-NM_TASKS = ("charlm",)
+NM_TASKS = ("charlm", "shd")   # shd: per-sample Net.frozen() (game.shd_query)
 
 
 def fix(d, base):

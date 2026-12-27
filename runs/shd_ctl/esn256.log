@@ -1,0 +1,4 @@
+  esn shd N 256 rho 0.9 in 1.0 leak 0.5 acc_val 0.4816 acc_test 0.4496 alpha 1e-01 | 6s
+  esn shd N 256 rho 0.95 in 1.0 leak 0.2 acc_val 0.5261 acc_test 0.5557 alpha 1e-02 | 12s
+  esn shd N 256 rho 0.99 in 0.5 leak 0.05 acc_val 0.5654 acc_test 0.6396 alpha 1e-06 | 17s
+RESULT CONTROL shd esn N 256 best-by-val acc_test 0.6396 acc_val 0.5654 (rho 0.99 in 0.5 leak 0.05) features [final, mean] fit 6987 fwd/step 491520 (dense input) | 17s

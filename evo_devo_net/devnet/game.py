@@ -254,6 +254,9 @@ def input_dim_for(cfg):
     if cfg.task == "charlm":
         from evo_devo_net.tasks2.charlm import input_dim
         return input_dim()
+    if cfg.task == "shd":
+        from evo_devo_net.tasks2.shd import DIN
+        return DIN
     if cfg.task == "forage":
         from evo_devo_net.tasks2.forage import input_dim
         return input_dim(cfg.forage_mode)
@@ -2509,6 +2512,58 @@ def episode_smnist(theta, spec, cfg, ep_seed, test=False):
     out.update(score=float(np.mean(vals)), acc_val=float(np.mean(vals)))
     if test:
         out.update(acc_test=float(np.mean(tests)), step0_acc_test=float(np.mean(s0)))
+    return out
+
+
+# ---------------------------------------------------------------- task: Spiking Heidelberg Digits
+SHD_DEV_TEST_SEED = 2033              # fixed development stream for the reported test
+
+
+def shd_query(net, chunk=256):
+    """query_fn(U (B, T, 700)) -> [final state, mean state] (B, 2 n k) of the frozen net from x = 0
+    and fwd flops per copy-step. Plain / gate-syn / mi / twocomp: Net.frozen_query(mean=True)
+    (batched). EVOLVED NEURON (--nm-k): Net.frozen() run per sample (all k state channels), same
+    forward as in development. The mean accumulation (n k per copy-step) is NOT in the returned
+    flops: the caller counts it as readout."""
+    if not net.nm:
+        return net.frozen_query(chunk=chunk, mean=True)
+    sf, fs = net.frozen()
+
+    def q(U):
+        out = []
+        for u in np.asarray(U, np.float64):
+            X = sf(u)
+            out.append(np.concatenate([X[-1], X.mean(0)]))
+        return np.asarray(out)
+    return q, fs
+
+
+def episode_shd(theta, spec, cfg, ep_seed, test=False):
+    """Develop on T_d binned SHD frames (tasks2/shd.py dev_stream: fit-pool samples concatenated, own
+    dev seed, no resets), freeze, run the frozen net on each sample from x = 0, ridge on [final, mean]
+    state (20 classes). Training: N_FIT / N_VAL samples from the episode's data seed, score = val
+    accuracy (speaker-held-out val pool). test=True: fixed dev stream SHD_DEV_TEST_SEED, ridge on the
+    whole fit pool, alpha on the whole val pool, full test file; also step-0 (seed net, readout
+    only) acc_test."""
+    from evo_devo_net.tasks2 import shd as SH
+    dseed, rseed = (SHD_DEV_TEST_SEED, SH.SHD_SEED) if test else data_seeds(ep_seed)
+    net = Net(cfg, ep_seed)
+    out = {}
+    if test:
+        q0, _ = shd_query(net)
+        r0 = SH.evaluate_shd(q0, rseed, True)
+        out.update(step0_acc_test=r0["acc_test"], step0_N=net.N)
+    net.develop(theta, spec, SH.dev_stream(cfg.T_d, dseed))
+    net.frozen_flag = True                          # scoring: any write asserts
+    q, fwd_step = shd_query(net)
+    ev = SH.evaluate_shd(q, rseed, test)
+    _common_out(net, cfg, out)
+    k = cfg.nm_k if net.nm else 1
+    out.update(score=ev["acc_val"], acc_val=ev["acc_val"], alpha=ev["alpha"], fwd_step=fwd_step,
+               fwd=net.cnt["fwd"] + fwd_step * ev["T"],
+               readout=ev["readout_flops"] + out["N"] * k * ev["T"])   # ridge + mean accumulation
+    if test:
+        out["acc_test"] = ev["acc_test"]
     return out
 
 

@@ -46,7 +46,12 @@ def deploy(log, theta="", **over):
     cfg = G.Cfg(**kw)
     spec = G.spec_for(cfg)
     th, path = load_theta(log, theta)
+    if conf.get("game_gene"):                       # --game-gene genome: decode the game on this grid
+        from evo_devo_net.devnet import gamegene as GGM
+        th, cfg, spec = GGM.GeneSpace(cfg).resolve(th, cfg)
     assert th.shape == (spec.P,), f"theta has {th.shape}, spec P {spec.P}"
+    if cfg.task == "shd":
+        return cfg, spec, G.episode_shd(th, spec, cfg, 0, test=True), path
     if cfg.task == "iclreg":
         r = G.episode_icl(th, spec, cfg, 0, test=True)
     elif cfg.task == "dyck":
@@ -81,11 +86,12 @@ def main():
                             wire_lam=a.wire_lam, task=a.task,
                             forage_mode=a.forage_mode)
     head = (f"DEPLOY theta {path} | H {cfg.H} W {cfg.W} in_cols {cfg.in_cols} T_d {cfg.T_d} "
-            f"K {cfg.K} task {cfg.task}{' ' + cfg.forage_mode if cfg.task == 'forage' else ''} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}")
+            f"K {cfg.K} task {cfg.task}{' ' + cfg.forage_mode if cfg.task == 'forage' else ''} | N {r['N']} E {r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f}"
+            f" T_d_decoded {cfg.T_d} nm_k {cfg.nm_k}")
     if cfg.task == "iclreg":
         res = (f"nmse_val {r['nmse_val']:.4f} nmse_test {r['nmse_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 nmse_test {r['step0_nmse_test']:.4f}")
-    elif cfg.task.startswith("pop") or cfg.task == "dyck":
+    elif cfg.task.startswith("pop") or cfg.task in ("dyck", "shd"):
         res = (f"acc_val {r['acc_val']:.4f} acc_test {r['acc_test']:.4f} alpha {r['alpha']:.0e} "
                f"step0 acc_test {r['step0_acc_test']:.4f}")
     elif cfg.task == "forage":

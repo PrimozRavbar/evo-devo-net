@@ -179,6 +179,8 @@ def _work(job):
         return G.episode_charlm(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task in ("smnist", "psmnist", "sfmnist", "multi"):
         return G.episode_smnist(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task == "shd":
+        return G.episode_shd(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "forage":
@@ -332,10 +334,13 @@ def main():
                   f"wire_fl/fwd_dev {sum(r.get('wire_fl', 0) for r in rs) / sum(r['fwd_dev'] for r in rs):.4f}")
         if not cfg.gate:
             return ss
+        rs = [r for r in rs if "gate_evals" in r]        # --game-gene: decoded games may have gate 0
+        if not rs:
+            return ss
         ev = sum(r["gate_evals"] for r in rs)
-        return ss + (f" | gate calls/HN/step {sum(r['calls'] for r in rs) / sum(r['hn_steps'] for r in rs):.5f}"
+        return ss + (f" | gate calls/HN/step {sum(r['calls'] for r in rs) / max(sum(r['hn_steps'] for r in rs), 1):.5f}"
                 f" fire {sum(r['gate_fires'] for r in rs) / max(ev, 1):.3f} evals/HN/step "
-                f"{ev / sum(r['hn_steps'] for r in rs):.5f} gate_fl/fwd_dev "
+                f"{ev / max(sum(r['hn_steps'] for r in rs), 1):.5f} gate_fl/fwd_dev "
                 f"{sum(r['gate_fl'] for r in rs) / sum(r['fwd_dev'] for r in rs):.3f}")
 
     def account(res, es_fl):
@@ -458,7 +463,7 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
-        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm") + ("smnist", "psmnist", "sfmnist", "multi"):
+        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm") + ("smnist", "psmnist", "sfmnist", "multi", "shd"):
             cl = (f"| top bpc_val {np.mean([r['bpc_val'] for r in top]):.3f} coverage "
                   f"{np.mean([r.get('coverage', 0) for r in top]):.1f} in_active "
                   f"{np.mean([r['in_active'] for r in top]):.3f} " if cfg.task == "charlm" else "")
@@ -604,6 +609,25 @@ def main():
             f"{ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) readout_flops {r['readout']:.3g} "
             f"readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step {r['fwd_step']}{gstr([r])} | {CL.REFS} "
             f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task == "shd":
+        from evo_devo_net.tasks2 import shd as SHM
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        log(f"TEST top parent (dev seed {G.SHD_DEV_TEST_SEED}, fit pool {len(SHM.pools()[0])}, val pool "
+            f"{len(SHM.pools()[1])} speakers {SHM.VAL_SPEAKERS}, full test file, features [final, mean] "
+            f"state, T {SHM.T_BINS} x {SHM.DT * 1000:.0f} ms): acc_test {r['acc_test']:.4f} acc_val "
+            f"{r['acc_val']:.4f} | step0 (seed net, readout only) acc_test {r['step0_acc_test']:.4f} N0 "
+            f"{r['step0_N']} | N {r['N']} E {r['E']} E_in {r.get('E_in', 0)} P {spec.P} N/P "
+            f"{r['N'] / spec.P:.2f} | learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} (obs_hn "
+            f"{(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} pol_hn {ph / r['fwd_dev']:.3f} syn_feat "
+            f"{r['obs_syn'] / r['fwd_dev']:.3f} syn_mod {ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) "
+            f"readout_flops {r['readout']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step "
+            f"{r['fwd_step']}{gstr([r])} | CONTROL refs (runs/shd_ctl): random ESN N256 0.640, N1024 "
+            f"0.697 | total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
