@@ -1,0 +1,5 @@
+adding T 200 baseline test MSE (predict mean) 0.1652
+  esn N 256 rho 0.95 in 1.0 leak 1.0 best-so-far val 0.1677 test 0.1641 | 4s
+  esn N 256 rho 0.99 in 1.0 leak 0.1 best-so-far val 0.0520 test 0.0514 | 8s
+  esn N 256 rho 1.0 in 2.0 leak 0.05 best-so-far val 0.0047 test 0.0050 | 12s
+RESULT CONTROL adding T 200 random-esn N 256 ridge final-only test MSE 0.0050 val 0.0047 cfg (1.0, 2.0, 0.05, 0.0001) ntr 8000 | 12s
