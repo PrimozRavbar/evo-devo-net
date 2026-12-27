@@ -263,7 +263,8 @@ def short(cfg):
             f"WIN{cfg.WIN} gate{cfg.gate} gw{cfg.gate_win} ch{cfg.cheap_hash} seed{cfg.n_seed_in}/"
             f"{cfg.n_seed_hid} {cfg.in_layout} incols{cfg.in_cols} inC{cfg.in_C} WMAX{cfg.WMAX:.2f} "
             f"WW{cfg.W_WIRE:.2f} DW{cfg.DW:.2f} IN0{cfg.IN0:.2f} obs_off{cfg.obs_off:#x} syn_off"
-            f"{cfg.syn_off:#x} op_off{cfg.op_off:#x} nm_k{cfg.nm_k} {cfg.nm_act} obs_proj{int(len(cfg.obs_proj) > 0)} sig {cfg.signal} birth {cfg.birth}")
+            f"{cfg.syn_off:#x} op_off{cfg.op_off:#x} nm_k{cfg.nm_k} {cfg.nm_act} obs_proj{int(len(cfg.obs_proj) > 0)} sig {cfg.signal} birth {cfg.birth}"
+            + (f" ll{cfg.lifelong} pio{cfg.protect_io} mt{cfg.motor_temp:g}" if cfg.n_seed_out else ""))
 
 
 class GeneSpace:
