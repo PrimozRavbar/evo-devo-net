@@ -1,6 +1,6 @@
 ## TASK SELECTION GATE (USER, standing; check BEFORE building any task)
 1. Standard benchmark (no niche tasks).
-2. Backprop clearly beats tuned random nets at an affordable CPU budget (CONTROL gap check first, cheap).
+2. (USER 12-27 update) Worth trying if PPO/backprop works on it (learns clearly) and/or if our developed net clearly beats random nets. Drop only if neither holds (e.g. random net already solves it: adding T200).
 3. Large N helps (random/backprop score rises with N), so N >> P is possible.
 4. Backprop is costly there (dev + refine can be much cheaper).
 Already failed gate 2: psMNIST/smnist (2026-12-25 line, repeated 12-27: wasted), assoc recall, copy, chaotic free-run, NARMA-30, parity.
