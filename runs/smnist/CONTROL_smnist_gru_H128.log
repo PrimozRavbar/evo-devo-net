@@ -1,0 +1,16 @@
+  gru smnist H 128 step 0 train_flops 0.000e+00 acc_test2k 0.1030 | 5s
+  gru smnist H 128 step 100 train_flops 1.536e+12 acc_test2k 0.1210 | 144s
+  gru smnist H 128 step 200 train_flops 3.071e+12 acc_test2k 0.1210 | 323s
+  gru smnist H 128 step 300 train_flops 4.607e+12 acc_test2k 0.1585 | 684s
+  gru smnist H 128 step 400 train_flops 6.143e+12 acc_test2k 0.2845 | 737s
+  gru smnist H 128 step 500 train_flops 7.678e+12 acc_test2k 0.2060 | 801s
+  gru smnist H 128 step 600 train_flops 9.214e+12 acc_test2k 0.3060 | 970s
+  gru smnist H 128 step 700 train_flops 1.075e+13 acc_test2k 0.3840 | 1183s
+  gru smnist H 128 step 800 train_flops 1.229e+13 acc_test2k 0.4170 | 1363s
+  gru smnist H 128 step 900 train_flops 1.382e+13 acc_test2k 0.4570 | 1577s
+  gru smnist H 128 step 1000 train_flops 1.536e+13 acc_test2k 0.4965 | 1797s
+  gru smnist H 128 step 1100 train_flops 1.689e+13 acc_test2k 0.5385 | 1985s
+  gru smnist H 128 step 1200 train_flops 1.843e+13 acc_test2k 0.6140 | 2112s
+  gru smnist H 128 step 1300 train_flops 1.996e+13 acc_test2k 0.6555 | 2237s
+RESULT CONTROL smnist gru H 128 steps 1397 train_flops 2.145e+13 acc_test 0.7146 (full 10k, trained head) fwd/step 102016 | 2471s
+RESULT CONTROL smnist frozen-gru-ceiling H 128 (weights at step 1397) ridge on [final, mean] h fit 20000: acc_test 0.8668 acc_val 0.8782 alpha 1e-06 | 2741s

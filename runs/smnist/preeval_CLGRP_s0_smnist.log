@@ -1,0 +1,5 @@
+P 321 theta (321,) T_d 8000
+PREEVAL size 32 test False {'acc_val': 0.55, 'N': 1024, 'E': 3287, 'fwd_dev': 196205373.0, 'learn': 71542617.0, 'readout': 115848548000.0, 'fwd': 77123069373.0, 'fwd_step': 32707} learn/fwd_dev 0.365 readout/fwd 1.50 | 954s
+P 321 theta (321,) T_d 2000
+PREEVAL size 16 test True {'acc_val': 0.53, 'acc_test': 0.512, 'step0_acc_test': 0.2349, 'N': 256, 'E': 334, 'fwd_dev': 6064871.0, 'learn': 3475001.0, 'readout': 27407722432.0, 'fwd': 131882704871.0, 'fwd_step': 4806} learn/fwd_dev 0.573 readout/fwd 0.21 | 1403s
+P 321 theta (321,) T_d 8000

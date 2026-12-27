@@ -1,0 +1,4 @@
+  esn psmnist N 1024 rho 0.95 in 1.0 leak 0.1 acc_val 0.8226 acc_test 0.8175 alpha 1e-06 | 1092s
+  esn psmnist N 1024 rho 0.99 in 0.5 leak 0.03 acc_val 0.7546 acc_test 0.7363 alpha 1e-06 | 2001s
+  esn psmnist N 1024 rho 0.9 in 1.0 leak 0.3 acc_val 0.8204 acc_test 0.8154 alpha 1e-06 | 2948s
+RESULT CONTROL psmnist esn N 1024 best-by-val acc_test 0.8175 acc_val 0.8226 (rho 0.95 in 1.0 leak 0.1) features [final, mean] fit 20000 fwd/step 30720 | 2948s

@@ -1,0 +1,4 @@
+  esn smnist N 1024 rho 0.95 in 1.0 leak 0.1 acc_val 0.9162 acc_test 0.9096 alpha 1e-06 | 991s
+  esn smnist N 1024 rho 0.99 in 0.5 leak 0.03 acc_val 0.8786 acc_test 0.8694 alpha 1e-06 | 2983s
+  esn smnist N 1024 rho 0.9 in 1.0 leak 0.3 acc_val 0.8916 acc_test 0.8856 alpha 1e-06 | 3905s
+RESULT CONTROL smnist esn N 1024 best-by-val acc_test 0.9096 acc_val 0.9162 (rho 0.95 in 1.0 leak 0.1) features [final, mean] fit 20000 fwd/step 30720 | 3905s
