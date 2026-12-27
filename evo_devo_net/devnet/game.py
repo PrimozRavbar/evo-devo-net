@@ -130,8 +130,39 @@ from evo_devo_net.tasks2 import reservoir as R
 from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
 
 OBS_DIM = 16
-OFFER_M = 8                           # --offer: candidates per full call (fixed)
-OFFER_SPLIT = (4, 2, 2)               # --offer: local box / long-range / input channels (fixed)
+OFFER_M = 8                           # --offer: default candidates per full call
+OFFER_MS = (8, 16, 32)                # --offer M allowed (fixed set; --game-gene picks one)
+BANK_X = 9                            # obs bank extras: own state channels (4), dopamine, nbr mean x,
+                                      # field, reciprocal in-sources / FI, 2-hop mean source fan-in / FI
+NM_ACTS = {"tanh": np.tanh, "relu": lambda z: np.clip(z, 0.0, 4.0), "sigmoid": lambda z: 1 / (1 + np.exp(-z)),
+           "spike": lambda z: (z > 0).astype(np.float64)}
+NM_KMAX = 4                           # evolved neuron: max state channels
+NM_P = NM_KMAX * (1 + 4 * NM_KMAX + 2)  # gv, Ain, Arec, U1, U2, cb, lam
+
+
+def nm_init():
+    """Evolved-neuron params that reproduce the plain leaky tanh on channel 0: message gv = e0,
+    Ain = I, Arec = U1 = U2 = 0, cb = 0, lam = 1."""
+    K = NM_KMAX
+    return np.concatenate([np.eye(K)[0], np.eye(K).ravel(), np.zeros(3 * K * K), np.zeros(K), np.ones(K)])
+
+
+def nm_unpack(par, k):
+    K = NM_KMAX
+    v = np.asarray(par, np.float64)
+    assert v.size == NM_P, v.size
+    gv, o = v[:K], K
+    M = [v[o + j * K * K:o + (j + 1) * K * K].reshape(K, K)[:k, :k] for j in range(4)]
+    o += 4 * K * K
+    return dict(gv=gv[:k], Ain=M[0], Arec=M[1], U1=M[2], U2=M[3], cb=v[o:o + K][:k], lam=v[o + K:o + 2 * K][:k])
+
+
+OFFER_SPLIT = (4, 2, 2)               # --offer: local box / long-range / input channels at M = 8
+
+
+def offer_split(M):
+    """--offer candidate split for M: (M/2 local, M/4 long-range, M/4 input); M = 8 -> OFFER_SPLIT."""
+    return (M // 2, M // 4, M // 4)
 OFFER_LAM = 4.0                       # --offer: long-range length constant (Chebyshev cells, fixed)
 OFFER_TRIES = 4                       # --offer: rejection-sampling attempts per requested candidate
 GAME_STREAM = 0x5EED                  # rng stream offset for game randomness (placement, picks)
@@ -195,6 +226,17 @@ class Cfg:
     mi: int = 0                       # 1: MI-DEND branch tags A/B per synapse + per-HN g (policy)
     offer: int = 0                    # 8: OFFER game, M = 8 candidate synapses per full call (WIRE -> NOOP)
     twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
+    obs_off: int = 0                  # bit i: HN obs feature i is 0 (game rule; --game-gene)
+    syn_off: int = 0                  # bit i < 7: base synapse feature i is 0 (game rule; --game-gene)
+    nm_k: int = 0                     # >0: EVOLVED NEURON game, k state channels (needs --twocomp heads)
+    nm_par: tuple = ()                # evolved neuron/message function params (NM_P reals; game gene)
+    obs_proj: tuple = ()              # evolved obs projection (OBS_DIM x (OBS_DIM + BANK_X)); () = none
+    nm_act: str = "tanh"              # evolved neuron activation: tanh | relu | sigmoid | spike
+    signal: str = "none"              # signal between HNs in the obs bank: none | nbr | field
+    field_decay: float = 0.9          # signal field: per-step decay of the diffusing activity field
+    birth: str = "box"                # DIVIDE placement (game rule): box (uniform free cell) | near | far | amount
+    op_off: int = 0                   # bit op: op disabled (masked in the op head); EDIT_W also EDIT_SYN and
+                                      # per-synapse edits (played as keep), CUT also per-synapse cuts
 
     def dict(self):
         return asdict(self)
@@ -342,7 +384,7 @@ class Net:
             self.cnt.update(wire_fl=0.0, wire_try=0, wire_made=0, wire_far=0)
         self.offer = bool(c.offer)
         if self.offer:
-            assert c.offer == OFFER_M, f"--offer takes M = {OFFER_M}"
+            assert c.offer in OFFER_MS, f"--offer takes M in {OFFER_MS}"
             assert c.syn_head and self.vec and not c.mi and not c.sel_stab and c.delay == 0 \
                 and not c.stf and not c.obs_ema and c.w_budget <= 0, \
                 "--offer: syn head, in_vec, no mi/sel_stab/delay/stf/ema/budget"
@@ -354,6 +396,16 @@ class Net:
             self.cnt.update(offer_fl=0.0, offer_calls=0, offer_cands=0, offer_cand_in=0,
                             offer_tries=0, offer_acc=0, offer_acc_in=0, offer_made=0,
                             offer_made_in=0, offer_refused=0, offer_wire_noop=0)
+        assert c.signal in ("none", "nbr", "field") and c.birth in ("box", "near", "far", "amount") \
+            and c.nm_act in NM_ACTS, (c.signal, c.birth, c.nm_act)
+        if c.signal == "field":
+            self.field = np.zeros((c.H, c.W))
+        self.nm = c.nm_k > 0
+        if self.nm:                                         # EVOLVED NEURON: k state channels
+            assert c.twocomp and 1 <= c.nm_k <= NM_KMAX and not c.mi and not c.offer and not c.stf \
+                and c.delay == 0 and not c.obs_ema, "--nm-k: needs twocomp heads, no mi/offer/stf/delay/ema"
+            self.X = np.zeros((n + 1, NM_KMAX))
+            self.nmp = nm_unpack(c.nm_par, c.nm_k)
         self.tc = bool(c.twocomp)
         if self.tc:
             from .policy import TC_R0
@@ -390,6 +442,8 @@ class Net:
         self.occ[y, xx] = i
         self.x[i] = 0.0
         self.hist[i] = 0.0
+        if self.nm:
+            self.X[i] = 0.0
         if c.gate:
             self.called[i] = False
         if c.obs_ema:
@@ -520,6 +574,10 @@ class Net:
 
     # ---------------------------------------------------------------- dynamics
     def step(self, u, reset=False):
+        if self.cfg.signal == "field":
+            self._field_step()
+        if self.nm:
+            return self._step_nm(u)
         A = np.flatnonzero(self.alive)
         D = self.cfg.delay
         if D > 0:                                           # x_src(t - d) from the ring buffer
@@ -552,6 +610,93 @@ class Net:
         self.cnt["fwd"] += 2 * E + 8 * len(A)
         self.cnt["obs"] += len(A) + self.din                # history writes
         self.t += 1
+
+    def _nm_core(self, XA, wx, tag1, g, du, gin, b, a, rr):
+        """EVOLVED NEURON forward of n HNs (game rule; the same code in development and frozen):
+        wx (n, FI) = w * message(pre), message = pre state channels @ gv; drive synapses with the
+        policy's tag 1 feed channel k-1, the rest channel 0 (gating synapses g always channel 0);
+        I_0 = (drive_0 [* gates]) + b + du, I_{k-1} += tagged drive; Z = I Ain + X Arec +
+        (X U1) * (I U2) + cb; X += ac (tanh Z - X), ac_0 = leak a, ac_c = clip(lam_c r, 0, 1) (r: the
+        policy's per-HN rate). Returns (new X, flops)."""
+        P, k = self.nmp, self.cfg.nm_k
+        n = len(XA)
+        t1 = tag1 & ~g if k > 1 else np.zeros(wx.shape, bool)
+        w0 = np.where(t1, 0.0, wx)
+        drive = np.where(g, 0.0, w0).sum(1) + du
+        fl = 0
+        if self.cfg.gate_syn:
+            gate = np.prod(np.where(g, 1 / (1 + np.exp(-w0)), 1.0), 1)
+            fl += 5 * int(g.sum())
+            if gin is not None:
+                gate = gate * gin
+            drive = drive * gate
+        I = np.zeros((n, k))
+        I[:, 0] = drive + b
+        if k > 1:
+            I[:, k - 1] += np.where(t1, wx, 0.0).sum(1)
+        Z = I @ P["Ain"] + XA @ P["Arec"] + (XA @ P["U1"]) * (I @ P["U2"]) + P["cb"]
+        ac = np.empty((n, k))
+        ac[:, 0] = a
+        if k > 1:
+            ac[:, 1:] = np.clip(P["lam"][1:] * rr[:, None], 0.0, 1.0)
+        fl += n * (8 * k * k + 2 * k + 12 * k)              # 4 matmuls, product, adds, tanh 8, leak 4
+        return (1 - ac) * XA + ac * NM_ACTS[self.cfg.nm_act](Z), fl
+
+    def _step_nm(self, u):
+        """Development step of the EVOLVED NEURON game (see _nm_core). No net writes."""
+        A = np.flatnonzero(self.alive)
+        c, k = self.cfg, self.cfg.nm_k
+        msg = self.X[:, :k] @ self.nmp["gv"]                # X[cap] = 0 -> empty slot reads 0
+        wx = self.w[A] * msg[self.src[A]]
+        g = (self.gt[A] == 1) if c.gate_syn else np.zeros(wx.shape, bool)
+        du = self._drive(A, u)
+        gin = None
+        if self.ig:
+            gi = (self.gtu[A] == 1) & (self.wu[A] != 0)
+            if gi.any():
+                gin = np.prod(np.where(gi, 1 / (1 + np.exp(-self.wu[A] * np.atleast_1d(u))), 1.0), 1)
+                self.cnt["fwd"] += 5 * int(gi.sum())
+        Xn, fl = self._nm_core(self.X[A, :k], wx, self.tct[A] == 1, g, du, gin, self.b[A], self.a[A],
+                               self.rr[A])
+        self.X[A, :k] = Xn
+        self.x[A] = Xn[:, 0]
+        kk = self.t % c.WIN
+        self.hist[A, kk] = self.x[A]
+        self.uhist[kk] = u
+        E = int((self.src[A] < self.cap).sum())
+        self.cnt["fwd"] += 2 * E + 8 * len(A) + fl + 2 * k * (self.cap + 1)
+        self.cnt["obs"] += len(A) + self.din
+        self.t += 1
+
+    def _frozen_nm(self, A):
+        """Frozen EVOLVED NEURON net: states_fn(u) -> (T, n k) all state channels (readout reads
+        every channel), fwd flops / step."""
+        c, k = self.cfg, self.cfg.nm_k
+        n = len(A)
+        idx = np.full(self.cap + 1, n)
+        idx[A] = np.arange(n)
+        S = idx[self.src[A]]                                # n = empty slot (reads 0)
+        W, tag1 = self.w[A].copy(), self.tct[A] == 1
+        g = (self.gt[A] == 1) if c.gate_syn else np.zeros(W.shape, bool)
+        b, a, rr = self.b[A].copy(), self.a[A].copy(), self.rr[A].copy()
+        WuT, fin = self._frozen_in(A)
+        gin_f = self._frozen_gin(A)
+        E = int((self.src[A] < self.cap).sum())
+
+        def states_fn(u):
+            U = np.asarray(u, np.float64).reshape(len(u), -1)
+            Xs = np.zeros((n + 1, k))
+            out = np.empty((len(U), n * k))
+            for t in range(len(U)):
+                msg = Xs @ self.nmp["gv"]
+                du = U[t] @ WuT if WuT is not None else self.wu[A] * U[t, self.ch[A]]
+                gin = gin_f(U[t]) if gin_f is not None else None
+                Xn, _ = self._nm_core(Xs[:n], W * msg[S], tag1, g, du, gin, b, a, rr)
+                Xs[:n] = Xn
+                out[t] = Xn.ravel()
+            return out
+        _, fl = self._nm_core(np.zeros((n, k)), np.zeros(W.shape), tag1, g, np.zeros(n), None, b, a, rr)
+        return states_fn, 2 * E + 8 * n + fin + fl + 2 * k * (n + 1)
 
     def _pre(self, A):
         """Presynaptic values of HNs A's in-slots (n, FI): x_src, or c_src on c-tagged synapses
@@ -937,6 +1082,12 @@ class Net:
                 ok = False
             else:
                 j = int(self._u(t, i, 1)[0] * len(fy))
+                if c.birth != "box":                    # placement preset (game rule)
+                    d = np.maximum(np.abs(y0 + fy - self.pos[i, 0]), np.abs(x0 + fx - self.pos[i, 1]))
+                    o = np.lexsort((self._u(t, 20_000_000 + i, len(fy)), d))   # by distance, ties random
+                    j = int(o[0] if c.birth == "near" else o[-1] if c.birth == "far"
+                            else o[min(int((amt + 1) / 2 * len(o)), len(o) - 1)])  # amount: policy's pick
+                    self.cnt["obs"] += 4 * len(fy) + 12 * len(fy)
                 k = self._new(y0 + fy[j], x0 + fx[j], t)
                 self.depth[k] = self.depth[i] + 1           # lineage counter (obs only)
                 self.parent[k] = i
@@ -1042,6 +1193,8 @@ class Net:
                 self.occ[tuple(self.pos[i])] = -1
                 self.pos[i] = -1
                 self.x[i] = 0.0
+                if self.nm:
+                    self.X[i] = 0.0
                 self.next_call[i] = 1 << 60
                 self.src[i] = self.cap
                 self.w[i] = 0.0
@@ -1165,10 +1318,10 @@ class Net:
         empty cells, existing sources / input synapses and duplicates are rejected; at most
         OFFER_TRIES attempts per requested candidate. Returns ([(kind, j, d)], tries, flops);
         kind 0 recurrent (j = source HN, d = distance), 1 input (j = channel, d = 0)."""
-        c, T, Mc = self.cfg, OFFER_TRIES, OFFER_M
+        c, T, Mc = self.cfg, OFFER_TRIES, self.cfg.offer
         y, xx = int(self.pos[i, 0]), int(self.pos[i, 1])
         msk = self._in_mask(i)
-        nl, nf, ni = OFFER_SPLIT
+        nl, nf, ni = offer_split(Mc)
         if not len(msk):
             nl, ni = nl + ni, 0
         nu = nl * T + 2 * nf * T + ni * T
@@ -1268,7 +1421,7 @@ class Net:
             hp = spec.syn_hproj(theta, h)
             ur = np.unique(rows)
             pfl += spec.syn_hn_flops * len(ur)
-            keys = ids[rows].astype(np.int64) * OFFER_M + (np.arange(len(rows)) - np.searchsorted(rows, rows))
+            keys = ids[rows].astype(np.int64) * c.offer + (np.arange(len(rows)) - np.searchsorted(rows, rows))
             acc, w0 = spec.offer_act(theta, hp[rows], np.array(feats), self.seed, t, keys, c.WMAX)
             pfl += spec.offer_flops * len(rows)
             self.cnt["offer_cands"] += len(rows)
@@ -1396,14 +1549,79 @@ class Net:
         """Synapse keys: HN id * (slots per HN) + slot (in_vec: FI + din slots)."""
         return self.cfg.FI + (self.din if self.vec else 1)
 
+    def _obs_bank(self, ids, obs):
+        """Obs bank (all cheap local features): [obs[:, :OBS_DIM] | own state channels (4, 0 without
+        --nm-k) | dopamine (0: no reward stream in development) | signal: mean x of the HNs in the own
+        box (nbr) or the activity field at the own cell (field), else 0 | reciprocal in-sources / FI |
+        mean in-degree of the own sources / FI (2-hop)]. Returns (bank, flops)."""
+        c = self.cfg
+        n = len(ids)
+        bank = np.zeros((n, OBS_DIM + BANK_X))
+        bank[:, :OBS_DIM] = obs[:, :OBS_DIM]
+        if self.nm:
+            bank[:, OBS_DIM:OBS_DIM + NM_KMAX] = self.X[ids]
+        fl = 0
+        for r, i in enumerate(ids):
+            if c.signal == "nbr":
+                box = self._box(i)[0]
+                bx = box[box >= 0]
+                bank[r, OBS_DIM + 5] = self.x[bx].mean() if len(bx) else 0.0
+                fl += box.size + len(bx) + 1
+            elif c.signal == "field":
+                bank[r, OBS_DIM + 6] = self.field[tuple(self.pos[i])]
+                fl += 1
+            sr = self.src[i][self.src[i] < self.cap]
+            if len(sr):
+                bank[r, OBS_DIM + 7] = (self.src[sr] == i).any(1).sum() / c.FI
+                bank[r, OBS_DIM + 8] = (self.src[sr] < self.cap).sum(1).mean() / c.FI
+                fl += 3 * len(sr) * c.FI + 4
+        return bank, fl
+
+    def _field_step(self):
+        """--signal field (game rule): diffusing activity field on the grid, F <- decay (F + 0.2
+        laplacian F) + (1 - decay) x at occupied cells (counted as fwd)."""
+        c, F = self.cfg, self.field
+        Fp = np.pad(F, 1, mode="edge")
+        lap = Fp[:-2, 1:-1] + Fp[2:, 1:-1] + Fp[1:-1, :-2] + Fp[1:-1, 2:] - 4 * F
+        xg = np.where(self.occ >= 0, self.x[np.maximum(self.occ, 0)], 0.0)
+        self.field = c.field_decay * (F + 0.2 * lap) + (1 - c.field_decay) * xg
+        self.cnt["fwd"] += 12 * F.size
+
+    def _fmask(self, feat):
+        """--syn-off game rule: masked base synapse features read 0."""
+        so = self.cfg.syn_off
+        if not so:
+            return feat
+        k = np.ones(feat.shape[1])
+        k[:7] = ((so >> np.arange(7)) & 1) == 0
+        return feat * k
+
+    def _void_edit(self, act):
+        """op_off EDIT_W bit: per-synapse edits are played as keep."""
+        return np.where(act == 1, 0, act) if (self.cfg.op_off >> EDIT_W) & 1 else act
+
     def _cut_ok(self, slots):
-        """Cut allowed on recurrent slots; in_vec also on input synapses."""
+        """Cut allowed on recurrent slots; in_vec also on input synapses (op_off CUT bit: never)."""
+        if (self.cfg.op_off >> CUT) & 1:
+            return np.zeros(len(slots), bool)
         return np.ones(len(slots), bool) if self.vec else slots < self.cfg.FI
 
     def policy_call(self, ids, theta, spec, t, op_mask=None):
         """One policy call for each HN in ids (same step t): observe, decide, apply."""
         gate = bool(self.cfg.gate)
         obs, fl = self.observe(ids, want_syn=not gate)
+        c = self.cfg
+        if c.obs_off:                                       # game rule: masked obs features read 0
+            obs = obs * (((c.obs_off >> np.arange(obs.shape[1])) & 1) == 0)
+        if c.obs_proj:                                      # game rule: evolved obs projection of the bank
+            bank, bfl = self._obs_bank(ids, obs)
+            obs = obs.copy()
+            obs[:, :OBS_DIM] = bank @ np.asarray(c.obs_proj).reshape(OBS_DIM, -1).T
+            fl += bfl + len(ids) * 2 * bank.shape[1] * OBS_DIM
+        if c.op_off:                                        # game rule: disabled ops (NOOP always on)
+            assert not c.op_off & (1 << NOOP), "NOOP cannot be disabled"
+            om = ((c.op_off >> np.arange(N_OPS)) & 1) == 0
+            op_mask = om if op_mask is None else (np.asarray(op_mask, bool) & om)
         op, slot, amt, cnt, h = spec.act(theta, obs, self.seed, t, ids, op_mask, return_h=True)
         typ = spec.last_type if spec.gsyn else np.zeros(len(ids), np.int64)
         tagp = spec.last_tagp if (spec.mi or spec.tc) else np.zeros(len(ids))
@@ -1429,9 +1647,9 @@ class Net:
                     rows = pos[rows]                        # -> index into ids
                     hp = spec.syn_hproj(theta, h)
                     keys = ids[rows].astype(np.int64) * self._kb() + slots
-                    sa = spec.syn_act(theta, hp[rows], feat, self.seed, t, keys,
+                    sa = spec.syn_act(theta, hp[rows], self._fmask(feat), self.seed, t, keys,
                                       self._cut_ok(slots))
-                    dz, act = sa[0], sa[1]
+                    dz, act = sa[0], self._void_edit(sa[1])
                     dd = sa[2] if spec.delay else None
                     sf = (sa[2], sa[3]) if spec.stf else None
                     fp = sa[2] if spec.ingate else None
@@ -1450,9 +1668,9 @@ class Net:
                 rows, slots, srcs, feat = S
                 hp = spec.syn_hproj(theta, h)
                 keys = ids[rows].astype(np.int64) * self._kb() + slots
-                sa = spec.syn_act(theta, hp[rows], feat, self.seed, t, keys,
+                sa = spec.syn_act(theta, hp[rows], self._fmask(feat), self.seed, t, keys,
                                   self._cut_ok(slots))
-                dz, act = sa[0], sa[1]
+                dz, act = sa[0], self._void_edit(sa[1])
                 dd = sa[2] if spec.delay else None
                 sf = (sa[2], sa[3]) if spec.stf else None
                 fp = sa[2] if spec.ingate else None
@@ -1533,6 +1751,8 @@ class Net:
         n = len(A)
         chA = self.ch[A].copy()
         WuT, fin = self._frozen_in(A)
+        if self.nm:
+            return self._frozen_nm(A)
         if self.cfg.stf:
             return self._frozen_stf(A, idx, a, b, wu, chA, WuT, fin)
         if self.cfg.gate_syn or self.mi or self.tc:
@@ -1693,6 +1913,7 @@ class Net:
         """query_fn(U (B, T, din)) -> X (B, n): the frozen net run on B independent episodes, each
         from x = 0 (stf: u = U), state after the last step; and fwd flops per copy-step (same
         counts as frozen()). Plain, --gate-syn and --stf neurons; no delays."""
+        assert not self.nm, "evolved neuron (--nm-k): frozen() path only"
         assert self.cfg.delay == 0 and not self.cfg.obs_ema, "frozen_query: no delay / obs-ema"
         A = np.flatnonzero(self.alive)
         n = len(A)
@@ -1770,6 +1991,7 @@ class Net:
         """make_step(B) -> step(u (B, din)) -> x (B, n): B independent copies of the frozen net from
         x = 0, advanced one step per call (closed-loop tasks); fwd flops per copy-step (same counts
         as frozen_query). Plain, --gate-syn (+ --in-gate) and --stf neurons; no delays."""
+        assert not self.nm, "evolved neuron (--nm-k): frozen() path only"
         assert self.cfg.delay == 0 and not self.cfg.obs_ema, "frozen_batch: no delay / obs-ema"
         A = np.flatnonzero(self.alive)
         n = len(A)
@@ -1839,6 +2061,7 @@ class Net:
     def frozen_stepper(self):
         """make_states_fn(B) of the frozen net for the free-run harness (B independent copies
         from x = 0; per-synapse delays via a ring buffer) and fwd flops per copy-step."""
+        assert not self.nm, "evolved neuron (--nm-k): frozen() path only"
         import scipy.sparse as sp
         A = np.flatnonzero(self.alive)
         n = len(A)

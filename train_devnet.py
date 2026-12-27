@@ -44,6 +44,7 @@ from multiprocessing import Pool
 import numpy as np
 
 from evo_devo_net.devnet import game as G
+from evo_devo_net.devnet import gamegene as GGM
 from evo_devo_net.genome.es import EliteGA, ep_seed, rs_pick
 
 _C = {}
@@ -142,18 +143,21 @@ def offer_conf(spec):
                       "warm_start": "declared non-identical continuation: old params keep their index"}}
 
 
-def _init(cfgs, rcfg=None):
+def _init(cfgs, rcfg=None, gg=0):
     if not isinstance(cfgs, (list, tuple)):
         cfgs = [cfgs]
     _C["cfgs"] = list(cfgs)
     _C["refine"] = rcfg or {}
     _C["specs"] = [G.spec_for(c) for c in cfgs]
+    _C["gg"] = GGM.GeneSpace(cfgs[0]) if gg else None     # --game-gene
 
 
 def _work(job):
     th, s, test = job[:3]
     si = job[3] if len(job) > 3 else 0
     _C["cfg"], _C["spec"] = _C["cfgs"][si], _C["specs"][si]
+    if _C.get("gg") is not None:                     # --game-gene: decode q -> game, extract theta
+        th, _C["cfg"], _C["spec"] = _C["gg"].resolve(th, _C["cfgs"][si])
     if _C["cfg"].task == "mg":
         return G.episode_mg(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "iclreg":
@@ -207,11 +211,18 @@ def main():
     p.add_argument("--refine-seq", dest="refine_seq", type=int, default=100)
     p.add_argument("--refine-batch", dest="refine_batch", type=int, default=32)
     p.add_argument("--refine-lr", dest="refine_lr", type=float, default=2e-3)
+    p.add_argument("--game-gene", dest="game_gene", type=int, default=0, help="1: evolve the game (gamegene.py)")
+    p.add_argument("--gg-sigma", dest="gg_sigma", type=float, default=0.3, help="ES sigma of the game gene q")
+    p.add_argument("--gf-sigma", dest="gf_sigma", type=float, default=0.0, help="ES sigma of the evolved game functions (0: --sigma)")
     a = p.parse_args()
     cfg = G.Cfg(**{k: getattr(a, k) for k in G.Cfg().dict()})
     cfgs = size_cfgs(cfg, a.scale_fit)
     cfg = cfgs[0]
     spec = G.spec_for(cfg)
+    gg = GGM.GeneSpace(cfg) if a.game_gene else None
+    assert gg is None or not a.rs_init or a.init_theta, "--game-gene: no --rs-init (use --init-theta or --rs-init 0)"
+    assert not (gg and a.fit_refine), "--game-gene with --fit-refine: not supported (evolved neuron export)"
+    sig = gg.sigma_vec(a.sigma, a.gg_sigma, a.gf_sigma if a.gf_sigma > 0 else None) if gg else a.sigma
     assert all(G.spec_for(c).P == spec.P for c in cfgs)
     S = len(cfgs)
     rcfg = refine_cfg(a, cfgs)
@@ -246,15 +257,16 @@ def main():
                                 **(offer_conf(spec) if cfg.offer else {}),
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
+                                "game_gene": GGM.conf(gg, a) if gg else None,
                                 "init_theta_src": a.init_theta or None,
                                 "fit_refine": dict(rcfg, sizes=[cfgs[i].H for i in fit_idx], clip=1.0,
                                                    fitness="val acc after BPTT refinement (mix w ridge val)",
                                                    seeds="from episode seed: same for all candidates of an it")
                                 if rcfg["S"] else None,
                                 **(charlm_conf() if cfg.task == "charlm" else {})}))
-    pool = Pool(a.workers, _init, (cfgs, rcfg)) if a.workers > 1 else None
+    pool = Pool(a.workers, _init, (cfgs, rcfg, a.game_gene)) if a.workers > 1 else None
     if pool is None:
-        _init(cfgs, rcfg)
+        _init(cfgs, rcfg, a.game_gene)
     SF = len(fit_idx)
 
     def evaluate(ths, seeds):
@@ -334,14 +346,14 @@ def main():
     start = 0
     if a.resume and ck and os.path.exists(ck):
         z = np.load(ck)
-        es = EliteGA(z["parents"][0], a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
+        es = EliteGA(z["parents"][0], sig, a.ga_mu, 2 * a.pairs, a.seed)
         es.parents = [x.copy() for x in z["parents"]]
         start = int(z["it"]) + 1
         cum.update({k: float(z["cum_" + k]) for k in cum if "cum_" + k in z})
         cum["eps"] = int(cum["eps"])
         log(f"resume from {ck} at it {start}")
     elif a.init_theta:
-        theta = load_init_theta(a.init_theta, spec.P, spec)
+        theta = GGM.load_genome(a.init_theta, gg) if gg else load_init_theta(a.init_theta, spec.P, spec)
         log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
             + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
                f"{spec.n_mi} offer params appended = offer_init)" if spec.offer else "")
@@ -361,9 +373,10 @@ def main():
             f"{a.rs_init}) all-best {sc.max():.4f} median {np.median(sc):.4f} "
             f"| {time.time() - t0:.0f}s")
     else:
-        theta = a.init_scale * spec.init(a.seed * 1000)
+        theta = (gg.lift(a.init_scale * gg.sb.init(a.seed * 1000)) if gg
+                 else a.init_scale * spec.init(a.seed * 1000))
     if not start:
-        es = EliteGA(theta, a.sigma, a.ga_mu, 2 * a.pairs, a.seed)
+        es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed)
     K = a.eval_seeds
     for it in range(start, a.iters):
         if ck and it > start:
@@ -379,7 +392,7 @@ def main():
         sfs = sf_str(res, per)
         es.tell(sc)
         account(res, es.flops())
-        sfs = rf_str(res, top) + sfs
+        sfs = rf_str(res, top) + sfs + (GGM.it_str(gg, es, cands, res, cfgs, fit_idx, K) if gg else "")
 
         def logit(line):
             log(line + sfs)
@@ -466,6 +479,8 @@ def main():
     th = es.parents[0]
     rts = run(pool, [(th, 0, True, si) for si in range(S)])
     r = rts[0]
+    if gg:                                            # --game-gene: decoded game of the TEST genome
+        stest.append(GGM.test_str(gg, th, cfgs, rts))
     if rcfg["S"]:
         stest.append("refine TEST (S %d, fixed seeds) " % rcfg["S"] + " ".join(
             f"size {c.H}: refine_acc_test {x['refine_acc_test']:.4f} refine_bpc_test "
