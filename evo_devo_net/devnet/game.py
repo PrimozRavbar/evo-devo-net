@@ -664,7 +664,7 @@ class Net:
         self.hist[A, kk] = self.x[A]
         self.uhist[kk] = u
         E = int((self.src[A] < self.cap).sum())
-        self.cnt["fwd"] += 2 * E + 8 * len(A) + fl + 2 * k * (self.cap + 1)
+        self.cnt["fwd"] += 2 * E + 8 * len(A) + fl + 2 * k * (len(A) + 1)  # nm messages over alive HNs (audit)
         self.cnt["obs"] += len(A) + self.din
         self.t += 1
 
@@ -1579,13 +1579,13 @@ class Net:
 
     def _field_step(self):
         """--signal field (game rule): diffusing activity field on the grid, F <- decay (F + 0.2
-        laplacian F) + (1 - decay) x at occupied cells (counted as fwd)."""
+        laplacian F) + (1 - decay) x at occupied cells (counted as obs)."""
         c, F = self.cfg, self.field
         Fp = np.pad(F, 1, mode="edge")
         lap = Fp[:-2, 1:-1] + Fp[2:, 1:-1] + Fp[1:-1, :-2] + Fp[1:-1, 2:] - 4 * F
         xg = np.where(self.occ >= 0, self.x[np.maximum(self.occ, 0)], 0.0)
         self.field = c.field_decay * (F + 0.2 * lap) + (1 - c.field_decay) * xg
-        self.cnt["fwd"] += 12 * F.size
+        self.cnt["obs"] += 12 * F.size  # field is read only by policy obs: observation cost (audit)
 
     def _fmask(self, feat):
         """--syn-off game rule: masked base synapse features read 0."""
