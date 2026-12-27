@@ -219,6 +219,7 @@ class Cfg:
     par_tau: int = 10                 # parity: the n bits end tau steps before the episode end
     par_T: int = 30                   # parity: episode length
     suite: str = "iclreg,dyck,parity"  # suite: member tasks (union of input channels)
+    tasks: str = "smnist,psmnist,sfmnist"   # --task multi: member tasks (tasks2/smnist.py)
     forage_mode: str = "multi"        # forage: multi (worth_odd teacher world) | poison (2 patches, 1 cue)
     sel_stab: int = 0                 # 1: WIRE draws sources ~exp(-d/wire_lam) over the grid, random w
     wire_lam: float = 4.0             # sel_stab: length constant (Chebyshev cells) of the source draw
@@ -248,7 +249,7 @@ def input_dim_for(cfg):
         return cfg.icl_d + 2
     if cfg.task == "dyck":
         return 2 * cfg.dyck_k
-    if cfg.task == "parity":
+    if cfg.task in ("parity", "smnist", "psmnist", "sfmnist", "multi"):
         return 1
     if cfg.task == "charlm":
         from evo_devo_net.tasks2.charlm import input_dim
@@ -1909,10 +1910,12 @@ class Net:
         return states_fn, (2 * E + 8 * n + 5 * Eg + fin + (3 * n if mi is not None else 0)
                            + self._tc_fs(tc, n))
 
-    def frozen_query(self, chunk=256):
+    def frozen_query(self, chunk=256, mean=False):
         """query_fn(U (B, T, din)) -> X (B, n): the frozen net run on B independent episodes, each
         from x = 0 (stf: u = U), state after the last step; and fwd flops per copy-step (same
-        counts as frozen()). Plain, --gate-syn and --stf neurons; no delays."""
+        counts as frozen()). Plain, --gate-syn and --stf neurons; no delays. mean=True: X (B, 2n) =
+        [last state, mean state over the T steps] (the accumulation, n per copy-step, is NOT in
+        the returned fwd flops: the caller counts it as readout)."""
         assert not self.nm, "evolved neuron (--nm-k): frozen() path only"
         assert self.cfg.delay == 0 and not self.cfg.obs_ema, "frozen_query: no delay / obs-ema"
         A = np.flatnonzero(self.alive)
@@ -1950,6 +1953,7 @@ class Net:
                 uin = Uc[:, :, chA]                         # own channel per HN
             if stf:
                 uf = np.broadcast_to(Uf, (B,) + Uf.shape).copy()
+            xm = np.zeros((B, n)) if mean else None
             for t in range(Uc.shape[1]):
                 ut = dq[:, t] if WuT is not None else wu * uin[:, t]
                 if G is not None:
@@ -1971,6 +1975,10 @@ class Net:
                 x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
                 if tc is not None:                          # c += r (x - c)
                     cs[:, :n] += tc[1] * (x[:, :n] - cs[:, :n])
+                if mean:
+                    xm += x[:, :n]
+            if mean:
+                return np.concatenate([x[:, :n], xm / Uc.shape[1]], 1)
             return x[:, :n]
 
         def query_fn(U):
@@ -2445,6 +2453,62 @@ def episode_charlm(theta, spec, cfg, ep_seed, test=False, post=None, ridge=True)
         out.update(acc_test=ev["acc_test"], bpc_test=ev["bpc_test"])
     if post is not None:
         post(net, out)
+    return out
+
+
+# ---------------------------------------------------------------- task: sequential (p/f)MNIST
+SMNIST_DEV_TEST_SEED = 2032           # fixed development stream for the reported test
+
+
+def episode_smnist(theta, spec, cfg, ep_seed, test=False):
+    """Develop on T_d pixels (tasks2/smnist.py dev_stream, own dev seed, no resets), freeze, run the
+    frozen net on each image from x = 0, ridge on [final, mean] state (10 classes). Training: data
+    from the episode's data seed, score = val accuracy. test=True: fixed dev stream
+    SMNIST_DEV_TEST_SEED, fixed readout seed SM.SMNIST_SEED, full 10k test; also step-0 (seed net,
+    readout only) acc_test. --task multi: one SEPARATE development per member of cfg.tasks with the
+    same genome and seeds (each on its own task stream); score = mean member val accuracy; counts
+    summed over members; per-member scores as acc_val_<task> / acc_test_<task>."""
+    from evo_devo_net.tasks2 import smnist as SM
+    dseed, rseed = (SMNIST_DEV_TEST_SEED, SM.SMNIST_SEED) if test else data_seeds(ep_seed)
+    tasks = [t for t in cfg.tasks.split(",") if t] if cfg.task == "multi" else [cfg.task]
+    out, agg = {}, dict(fwd=0.0, readout=0.0, fwd_dev=0.0, obs=0.0, pol=0.0, learn=0.0, calls=0,
+                         obs_syn=0.0, pol_syn=0.0, n_syn=0)
+    vals, tests, s0 = [], [], []
+    for task in tasks:
+        net = Net(cfg, ep_seed)
+        if test:
+            q0, f0 = net.frozen_query(mean=True)
+            r0 = SM.evaluate_smnist(q0, task, rseed, True)
+            s0.append(r0["acc_test"])
+            out[f"step0_acc_test_{task}"] = r0["acc_test"]
+            out["step0_N"] = net.N
+        net.develop(theta, spec, SM.dev_stream(task, cfg.T_d, dseed))
+        net.frozen_flag = True                      # scoring: any write asserts
+        q, fwd_step = net.frozen_query(mean=True)
+        ev = SM.evaluate_smnist(q, task, rseed, test)
+        o = {}
+        _common_out(net, cfg, o)
+        nA = o["N"]
+        rd = ev["readout_flops"] + nA * ev["T"]     # ridge + mean-state accumulation
+        out[f"acc_val_{task}"] = ev["acc_val"]
+        out[f"N_{task}"] = nA
+        vals.append(ev["acc_val"])
+        if test:
+            out[f"acc_test_{task}"] = ev["acc_test"]
+            tests.append(ev["acc_test"])
+        agg["fwd"] += net.cnt["fwd"] + fwd_step * ev["T"]
+        agg["readout"] += rd
+        for k in ("fwd_dev", "obs", "pol", "learn", "calls", "obs_syn", "pol_syn", "n_syn", "gate_evals",
+                  "gate_fires", "gate_fl", "hn_steps"):
+            if k in o:
+                agg[k] = agg.get(k, 0) + o[k]
+        if task == tasks[0]:
+            out.update(o)
+            out.update(fwd_step=fwd_step, alpha=ev["alpha"])
+    out.update(agg)
+    out.update(score=float(np.mean(vals)), acc_val=float(np.mean(vals)))
+    if test:
+        out.update(acc_test=float(np.mean(tests)), step0_acc_test=float(np.mean(s0)))
     return out
 
 

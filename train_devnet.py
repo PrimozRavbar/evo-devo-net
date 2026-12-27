@@ -11,6 +11,10 @@ step0 acc_test, same breakdown.
 --task charlm (tiny Shakespeare next char, tasks2/charlm.py): fitness val accuracy (ridge on states);
 it lines also log bpc_val, input-group coverage and the input-active fraction; TEST line: acc_test,
 bpc_test, step0 acc_test, same breakdown, CONTROL refs. Use with --in-vec --in-layout group --in-C 5.
+--task smnist | psmnist | sfmnist | multi (--tasks smnist,psmnist,sfmnist; tasks2/smnist.py): 784 pixel
+steps, din 1; fitness val accuracy of a ridge on [final, mean] state (2000 fit / 1000 val); multi =
+one separate development per member with the same genome, fitness = mean member val accuracy.
+TEST: ridge fit on 20000, full 10k test, per-member acc_test and step0. Use --in-vec (layout full).
 --task suite (--suite iclreg,dyck,parity): one development per evaluation on the interleaved member
 streams; fitness = mean normalised s over the members (tasks2/suite_ref.py); it lines log per-task
 val loss and s of the top parent; TEST scores every member on its fixed test seed.
@@ -91,7 +95,8 @@ def refine_cfg(a, cfgs):
 def test_score(cfg, r):
     """(name, value) of the task's main TEST score."""
     k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
-         "suite": "s_test", "mg": "vpt_inst_test", "charlm": "acc_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
+         "suite": "s_test", "mg": "vpt_inst_test", "charlm": "acc_test", "smnist": "acc_test", "psmnist": "acc_test",
+         "sfmnist": "acc_test", "multi": "acc_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
                                                        else "nrmse_test")
     return k, r[k]
 
@@ -172,6 +177,8 @@ def _work(job):
             return G.episode_charlm(th, _C["spec"], _C["cfg"], s, test=test, post=post,
                                     ridge=test or rc["mix"] > 0)
         return G.episode_charlm(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task in ("smnist", "psmnist", "sfmnist", "multi"):
+        return G.episode_smnist(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "forage":
@@ -451,7 +458,7 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
-        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm"):
+        if cfg.task.startswith("pop") or cfg.task in ("dyck", "parity", "charlm") + ("smnist", "psmnist", "sfmnist", "multi"):
             cl = (f"| top bpc_val {np.mean([r['bpc_val'] for r in top]):.3f} coverage "
                   f"{np.mean([r.get('coverage', 0) for r in top]):.1f} in_active "
                   f"{np.mean([r['in_active'] for r in top]):.3f} " if cfg.task == "charlm" else "")
@@ -597,6 +604,26 @@ def main():
             f"{ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) readout_flops {r['readout']:.3g} "
             f"readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step {r['fwd_step']}{gstr([r])} | {CL.REFS} "
             f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task in ("smnist", "psmnist", "sfmnist", "multi"):
+        from evo_devo_net.tasks2 import smnist as SMN
+        ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
+        mem = [t for t in cfg.tasks.split(",") if t] if cfg.task == "multi" else [cfg.task]
+        per = " ".join(f"{t} acc_test {r['acc_test_' + t]:.4f} acc_val {r['acc_val_' + t]:.4f} step0 "
+                       f"{r['step0_acc_test_' + t]:.4f} N {r['N_' + t]}" for t in mem)
+        log(f"TEST top parent (dev seed {G.SMNIST_DEV_TEST_SEED}, readout seed {SMN.SMNIST_SEED}, fit/val "
+            f"{SMN.N_FIT_TEST}/{SMN.N_VAL_TEST}, full 10k test, features [final, mean] state, psmnist perm "
+            f"seed {SMN.PERM_SEED}): acc_test {r['acc_test']:.4f} acc_val {r['acc_val']:.4f} | step0 (seed "
+            f"net, readout only) acc_test {r['step0_acc_test']:.4f} N0 {r['step0_N']} | {per} | N {r['N']} E "
+            f"{r['E']} P {spec.P} N/P {r['N'] / spec.P:.2f} | learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} "
+            f"(obs_hn {(r['obs'] - r['obs_syn']) / r['fwd_dev']:.3f} pol_hn {ph / r['fwd_dev']:.3f} syn_feat "
+            f"{r['obs_syn'] / r['fwd_dev']:.3f} syn_mod {ps / r['fwd_dev']:.3f}; fwd_dev {r['fwd_dev']:.3g}) "
+            f"readout_flops {r['readout']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f} fwd_step "
+            f"{r['fwd_step']}{gstr([r])} | total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
