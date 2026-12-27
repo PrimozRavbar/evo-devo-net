@@ -26,7 +26,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
 
 NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
-            "par_T", "suite", "forage_mode", "tasks")
+            "par_T", "suite", "forage_mode", "tasks", "n_seed_out", "out_cols")
 assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
 MARGIN = 0.5
 OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",
@@ -136,13 +136,16 @@ REGISTRY = [
     *[g(f"op_{n}", (0, 1), *_bit("op_off", o)) for n, o in
       (("DIVIDE", DIVIDE), ("WIRE", WIRE), ("CUT", CUT), ("EDIT_W", EDIT_W), ("SET_BIAS", SET_BIAS),
        ("SET_LEAK", SET_LEAK), ("DIE", DIE))],
+    # closed-loop tasks (devnet/closed.py): the policy keeps calling during the scored episodes (lifelong)
+    g("lifelong", (0, 1)),
 ]
 Q = sum(x.n for x in REGISTRY)
 _IDX = {x.name: k for k, x in enumerate(REGISTRY)}
 assert len({x.name for x in REGISTRY}) == len(REGISTRY)
 
 
-NM_TASKS = ("charlm", "shd", "gsc", "seqcls")   # shd: per-sample Net.frozen() (game.shd_query)
+NM_TASKS = ("charlm", "shd", "gsc", "seqcls",  # shd: per-sample Net.frozen() (game.shd_query)
+            "fourrooms", "doorkey8", "memory13", "waterworld")   # closed loop: live Net.step (nm path)
 
 
 def fix(d, base):
@@ -171,6 +174,8 @@ def fix(d, base):
         d["in_C"] = 1
     d["n_seed_in"], d["n_seed_hid"] = min(d["n_seed_in"], d["H"]), min(d["n_seed_hid"], d["H"])
     d["in_cols"] = min(d["in_cols"], d["W"])
+    if base.task in NM_TASKS[4:]:         # closed loop: input region must not reach the motor region
+        d["in_cols"] = max(1, min(d["in_cols"], d["W"] - d["out_cols"] - 1))
 
 
 def _sig(x):

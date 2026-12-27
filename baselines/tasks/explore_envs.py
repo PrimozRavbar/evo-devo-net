@@ -10,6 +10,9 @@ Tasks:
   fourrooms / doorkey8 / memory13: MiniGrid-FourRooms-v0, DoorKey-8x8-v0, MemoryS13Random-v0; partial
     7x7 egocentric view, one-hot encoded (object 11 + colour 6 + state 3 per cell = 980) + direction
     one-hot 4 = 984 obs; 7 discrete actions; default reward 1 - 0.9 t/max_steps on success.
+  crafter: pip crafter (Hafner 2021), 64x64x3 pixels 2x2 average-pooled to 32x32x3 /255 = 3072 obs,
+    17 actions, default reward, length 10000. Score = exp(mean_i ln(1 + 100 s_i)) - 1 over the 22
+    achievement success rates s_i (fraction of episodes that unlock it), as in the paper.
 """
 from __future__ import annotations
 
@@ -107,5 +110,46 @@ class MiniGridB:
         return np.stack(O), R, D
 
 
+class CrafterB:
+    discrete = True
+    n_act = 17
+    obs_dim = 3072
+
+    def __init__(self, B, seed):
+        import crafter
+        self.B = B
+        self.envs = [crafter.Env(seed=seed * 1000 + i) for i in range(B)]
+        self.ach = []  # per finished episode: dict achievement -> unlocked (bool)
+
+    @staticmethod
+    def _enc(o):
+        return (o.reshape(32, 2, 32, 2, 3).mean((1, 3)) / 255.0).astype(np.float32).ravel()
+
+    def reset(self):
+        return np.stack([self._enc(e.reset()) for e in self.envs])
+
+    def step(self, a):
+        O, R, D = [], np.zeros(self.B), np.zeros(self.B, bool)
+        for i, e in enumerate(self.envs):
+            o, r, d, info = e.step(int(a[i]))
+            R[i] = r
+            if d:
+                D[i] = True
+                self.ach.append({k: v > 0 for k, v in info["achievements"].items()})
+                o = e.reset()
+            O.append(self._enc(o))
+        return np.stack(O), R, D
+
+
+def crafter_score(ach):
+    if not ach:
+        return float("nan"), {}
+    keys = sorted(ach[0])
+    rates = {k: float(np.mean([a[k] for a in ach])) for k in keys}
+    return float(np.exp(np.mean([np.log(1 + 100 * rates[k]) for k in keys])) - 1), rates
+
+
 def make(name, B, seed):
+    if name == "crafter":
+        return CrafterB(B, seed)
     return WaterWorldB(B, seed) if name == "waterworld" else MiniGridB(name, B, seed)

@@ -47,7 +47,9 @@ from multiprocessing import Pool
 
 import numpy as np
 
+from evo_devo_net.devnet import closed as CL_GAME
 from evo_devo_net.devnet import game as G
+from evo_devo_net.tasks2 import closedloop as CLP
 from evo_devo_net.devnet import gamegene as GGM
 from evo_devo_net.genome.es import EliteGA, ep_seed, rs_pick
 
@@ -96,7 +98,8 @@ def test_score(cfg, r):
     """(name, value) of the task's main TEST score."""
     k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
          "suite": "s_test", "mg": "vpt_inst_test", "charlm": "acc_test", "smnist": "acc_test", "psmnist": "acc_test",
-         "sfmnist": "acc_test", "multi": "acc_test", "shd": "acc_test", "seqcls": "acc_test"}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
+         "sfmnist": "acc_test", "multi": "acc_test", "shd": "acc_test", "seqcls": "acc_test",
+         **{t: "ret_test" for t in CLP.TASKS}}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
                                                        else "nrmse_test")
     return k, r[k]
 
@@ -185,6 +188,8 @@ def _work(job):
         return G.episode_seqcls(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
         return G.episode_parity(th, _C["spec"], _C["cfg"], s, test=test)
+    if CLP.is_closed(_C["cfg"].task):
+        return CL_GAME.episode_closed(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "forage":
         return G.episode_forage(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "suite":
@@ -439,6 +444,19 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
+        if CLP.is_closed(cfg.task):
+            logit(f"it {it} top_parent ret_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
+                f"| top dev_ret {np.mean([r['dev_ret'] for r in top]):+.4f} n_motor "
+                f"{np.mean([r['n_motor'] for r in top]):.0f} | top N {np.mean([r['N'] for r in top]):.0f} E "
+                f"{np.mean([r['E'] for r in top]):.0f} n_in {np.mean([r['n_in'] for r in top]):.0f} "
+                f"leak {np.mean([r['leak_mean'] for r in top]):.2f} ops {top[0]['ops']} fail "
+                f"{top[0]['fail']} syn_ops {top[0]['syn_ops']} | pop N mean "
+                f"{np.mean([r['N'] for r in res]):.0f} max {max(r['N'] for r in res)} | "
+                f"learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum {cum['learn'] / cum['fwd_dev']:.3f} "
+                f"learn/fwd ep {learn_ep / fwd_ep:.3f} readout/fwd cum "
+                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
+                f"{time.time() - t1:.0f}s")
+            continue
         if cfg.task == "forage":
             logit(f"it {it} top_parent score_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
                 f"| top r2_val {np.mean([r['r2_val'] for r in top]):.4f} r2_cl_val "
@@ -553,6 +571,22 @@ def main():
             + (f"| gate-syn: gating synapses {r['n_gate_syn']} of E {r['E']} (wired as gating "
                f"{r['n_gate_wired']}) " if cfg.gate_syn else "")
             + f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if CLP.is_closed(cfg.task):
+        log(f"TEST top parent (closed loop {cfg.task}, dev env seed {CL_GAME.CLOSED_DEV_TEST_SEED}, scored env "
+            f"seed {CL_GAME.CLOSED_TEST_SEED}, {CL_GAME.N_TEST} episodes, lifelong {cfg.lifelong}, no trained "
+            f"head): ret_test {r['ret_test']:+.4f} (sd {r['ret_test_sd']:.3f}) dev_ret {r['dev_ret']:+.4f} "
+            f"dev_eps {r['dev_eps']} | step0 (seed net, frozen) ret_test {r['step0_ret_test']:+.4f} N0 "
+            f"{r['step0_N']} | N {r['N']} E {r['E']} n_motor {r['n_motor']} "
+            + (f"E_in {r['E_in']} " if cfg.in_vec else "") + f"P {spec.P} N/P {r['N'] / spec.P:.2f} | "
+            f"learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} learn/fwd {r['learn'] / r['fwd']:.3f} fwd_dev "
+            f"{r['fwd_dev']:.3g} fwd {r['fwd']:.3g} calls {r['calls']} ops {r['ops']} syn_ops {r['syn_ops']} "
+            f"readout/fwd {r['readout'] / r['fwd']:.3f} fwd_step {r['fwd_step']:.0f}{gstr([r])} "
+            f"| total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:

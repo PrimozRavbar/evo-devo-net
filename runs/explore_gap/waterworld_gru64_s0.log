@@ -1,0 +1,39 @@
+ARGS {'task': 'waterworld', 'arm': 'gru', 'N': 64, 'seed': 0, 'minutes': 15.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 10.0, 'max_episodes': 500, 'log_every': 5}
+LOG task waterworld arm gru seed 0 steps 10240 min 0.21 flops 1.072e+10 episodes 16 ret50 -120.4396
+LOG task waterworld arm gru seed 0 steps 20480 min 0.40 flops 2.144e+10 episodes 32 ret50 -118.1143
+MARK task waterworld arm gru N 64 seed 0 budget 25000 steps 26624 min 0.54 flops 2.787e+10 ret50 -122.3990
+LOG task waterworld arm gru seed 0 steps 30720 min 0.63 flops 3.215e+10 episodes 48 ret50 -122.3990
+LOG task waterworld arm gru seed 0 steps 40960 min 0.88 flops 4.287e+10 episodes 80 ret50 -128.8728
+MARK task waterworld arm gru N 64 seed 0 budget 50000 steps 51200 min 1.16 flops 5.359e+10 ret50 -125.0473
+LOG task waterworld arm gru seed 0 steps 51200 min 1.16 flops 5.359e+10 episodes 96 ret50 -125.0473
+LOG task waterworld arm gru seed 0 steps 61440 min 1.47 flops 6.431e+10 episodes 112 ret50 -120.5102
+LOG task waterworld arm gru seed 0 steps 71680 min 1.87 flops 7.502e+10 episodes 128 ret50 -115.8350
+LOG task waterworld arm gru seed 0 steps 81920 min 2.36 flops 8.574e+10 episodes 160 ret50 -102.2856
+LOG task waterworld arm gru seed 0 steps 92160 min 2.82 flops 9.646e+10 episodes 176 ret50 -93.5287
+MARK task waterworld arm gru N 64 seed 0 budget 100000 steps 100352 min 3.21 flops 1.050e+11 ret50 -79.9153
+LOG task waterworld arm gru seed 0 steps 102400 min 3.29 flops 1.072e+11 episodes 192 ret50 -79.9153
+LOG task waterworld arm gru seed 0 steps 112640 min 3.81 flops 1.179e+11 episodes 224 ret50 -50.3769
+LOG task waterworld arm gru seed 0 steps 122880 min 4.53 flops 1.286e+11 episodes 240 ret50 -51.0481
+LOG task waterworld arm gru seed 0 steps 133120 min 5.04 flops 1.393e+11 episodes 256 ret50 -68.6227
+LOG task waterworld arm gru seed 0 steps 143360 min 5.43 flops 1.500e+11 episodes 272 ret50 -64.2748
+LOG task waterworld arm gru seed 0 steps 153600 min 5.65 flops 1.608e+11 episodes 304 ret50 -38.5576
+LOG task waterworld arm gru seed 0 steps 163840 min 5.86 flops 1.715e+11 episodes 320 ret50 -37.4238
+LOG task waterworld arm gru seed 0 steps 174080 min 6.10 flops 1.822e+11 episodes 336 ret50 -38.9924
+LOG task waterworld arm gru seed 0 steps 184320 min 6.31 flops 1.929e+11 episodes 368 ret50 -37.9308
+LOG task waterworld arm gru seed 0 steps 194560 min 6.54 flops 2.036e+11 episodes 384 ret50 -29.6669
+MARK task waterworld arm gru N 64 seed 0 budget 200000 steps 200704 min 6.84 flops 2.101e+11 ret50 -21.2271
+LOG task waterworld arm gru seed 0 steps 204800 min 7.06 flops 2.144e+11 episodes 400 ret50 -21.2271
+LOG task waterworld arm gru seed 0 steps 215040 min 7.48 flops 2.251e+11 episodes 416 ret50 -12.3902
+LOG task waterworld arm gru seed 0 steps 225280 min 7.99 flops 2.358e+11 episodes 448 ret50 -28.6057
+LOG task waterworld arm gru seed 0 steps 235520 min 8.46 flops 2.465e+11 episodes 464 ret50 -28.9076
+LOG task waterworld arm gru seed 0 steps 245760 min 8.95 flops 2.572e+11 episodes 480 ret50 -30.5442
+LOG task waterworld arm gru seed 0 steps 256000 min 9.41 flops 2.679e+11 episodes 512 ret50 -24.8738
+LOG task waterworld arm gru seed 0 steps 266240 min 9.87 flops 2.787e+11 episodes 528 ret50 -12.9750
+LOG task waterworld arm gru seed 0 steps 276480 min 10.31 flops 2.894e+11 episodes 544 ret50 -17.2068
+LOG task waterworld arm gru seed 0 steps 286720 min 10.85 flops 3.001e+11 episodes 560 ret50 -1.7533
+LOG task waterworld arm gru seed 0 steps 296960 min 11.66 flops 3.108e+11 episodes 592 ret50 3.5628
+LOG task waterworld arm gru seed 0 steps 307200 min 12.33 flops 3.215e+11 episodes 608 ret50 -10.1177
+LOG task waterworld arm gru seed 0 steps 317440 min 12.90 flops 3.323e+11 episodes 624 ret50 -20.0387
+LOG task waterworld arm gru seed 0 steps 327680 min 13.54 flops 3.430e+11 episodes 640 ret50 -15.2287
+LOG task waterworld arm gru seed 0 steps 337920 min 14.35 flops 3.537e+11 episodes 672 ret50 -8.5673
+FINAL task waterworld arm gru seed 0 steps 346112 min 15.00 flops 3.623e+11 episodes 688 ret50 0.8063

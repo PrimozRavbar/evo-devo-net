@@ -1,0 +1,4 @@
+crafter gru 64 1
+crafter esn 256 1
+crafter esn 1024 1
+crafter random 0 1

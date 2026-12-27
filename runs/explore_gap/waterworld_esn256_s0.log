@@ -1,0 +1,57 @@
+ARGS {'task': 'waterworld', 'arm': 'esn', 'N': 256, 'seed': 0, 'minutes': 15.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 10.0, 'max_episodes': 500, 'log_every': 5}
+LOG task waterworld arm esn seed 0 steps 10240 min 0.16 flops 1.750e+09 episodes 16 ret50 -135.3555
+LOG task waterworld arm esn seed 0 steps 20480 min 0.24 flops 3.501e+09 episodes 32 ret50 -135.7110
+MARK task waterworld arm esn N 256 seed 0 budget 25000 steps 26624 min 0.35 flops 4.551e+09 ret50 -134.8433
+LOG task waterworld arm esn seed 0 steps 30720 min 0.41 flops 5.251e+09 episodes 48 ret50 -134.8433
+LOG task waterworld arm esn seed 0 steps 40960 min 0.58 flops 7.002e+09 episodes 80 ret50 -135.3576
+MARK task waterworld arm esn N 256 seed 0 budget 50000 steps 51200 min 0.75 flops 8.752e+09 ret50 -130.5349
+LOG task waterworld arm esn seed 0 steps 51200 min 0.75 flops 8.752e+09 episodes 96 ret50 -130.5349
+LOG task waterworld arm esn seed 0 steps 61440 min 0.92 flops 1.050e+10 episodes 112 ret50 -130.4481
+LOG task waterworld arm esn seed 0 steps 71680 min 1.16 flops 1.225e+10 episodes 128 ret50 -132.4469
+LOG task waterworld arm esn seed 0 steps 81920 min 1.35 flops 1.400e+10 episodes 160 ret50 -132.4011
+LOG task waterworld arm esn seed 0 steps 92160 min 1.58 flops 1.575e+10 episodes 176 ret50 -126.3818
+MARK task waterworld arm esn N 256 seed 0 budget 100000 steps 100352 min 1.83 flops 1.715e+10 ret50 -119.0800
+LOG task waterworld arm esn seed 0 steps 102400 min 1.91 flops 1.750e+10 episodes 192 ret50 -119.0800
+LOG task waterworld arm esn seed 0 steps 112640 min 2.19 flops 1.925e+10 episodes 224 ret50 -110.6613
+LOG task waterworld arm esn seed 0 steps 122880 min 2.51 flops 2.101e+10 episodes 240 ret50 -111.5111
+LOG task waterworld arm esn seed 0 steps 133120 min 2.92 flops 2.276e+10 episodes 256 ret50 -110.8018
+LOG task waterworld arm esn seed 0 steps 143360 min 3.25 flops 2.451e+10 episodes 272 ret50 -102.8390
+LOG task waterworld arm esn seed 0 steps 153600 min 3.80 flops 2.626e+10 episodes 304 ret50 -81.9168
+LOG task waterworld arm esn seed 0 steps 163840 min 4.09 flops 2.801e+10 episodes 320 ret50 -77.7517
+LOG task waterworld arm esn seed 0 steps 174080 min 4.45 flops 2.976e+10 episodes 336 ret50 -75.0104
+LOG task waterworld arm esn seed 0 steps 184320 min 4.80 flops 3.151e+10 episodes 368 ret50 -57.4297
+LOG task waterworld arm esn seed 0 steps 194560 min 5.07 flops 3.326e+10 episodes 384 ret50 -57.6237
+MARK task waterworld arm esn N 256 seed 0 budget 200000 steps 200704 min 5.23 flops 3.431e+10 ret50 -48.8871
+LOG task waterworld arm esn seed 0 steps 204800 min 5.34 flops 3.501e+10 episodes 400 ret50 -48.8871
+LOG task waterworld arm esn seed 0 steps 215040 min 5.52 flops 3.676e+10 episodes 416 ret50 -35.7581
+LOG task waterworld arm esn seed 0 steps 225280 min 5.70 flops 3.851e+10 episodes 448 ret50 -35.3471
+LOG task waterworld arm esn seed 0 steps 235520 min 5.83 flops 4.026e+10 episodes 464 ret50 -41.4755
+LOG task waterworld arm esn seed 0 steps 245760 min 5.96 flops 4.201e+10 episodes 480 ret50 -47.1419
+LOG task waterworld arm esn seed 0 steps 256000 min 6.14 flops 4.376e+10 episodes 512 ret50 -26.5582
+LOG task waterworld arm esn seed 0 steps 266240 min 6.26 flops 4.551e+10 episodes 528 ret50 -31.1580
+LOG task waterworld arm esn seed 0 steps 276480 min 6.41 flops 4.726e+10 episodes 544 ret50 -45.0563
+LOG task waterworld arm esn seed 0 steps 286720 min 6.61 flops 4.901e+10 episodes 560 ret50 -45.4245
+LOG task waterworld arm esn seed 0 steps 296960 min 6.98 flops 5.076e+10 episodes 592 ret50 -12.0246
+LOG task waterworld arm esn seed 0 steps 307200 min 7.28 flops 5.251e+10 episodes 608 ret50 -5.5235
+LOG task waterworld arm esn seed 0 steps 317440 min 7.59 flops 5.426e+10 episodes 624 ret50 -1.1104
+LOG task waterworld arm esn seed 0 steps 327680 min 7.94 flops 5.601e+10 episodes 640 ret50 -0.0054
+LOG task waterworld arm esn seed 0 steps 337920 min 8.29 flops 5.776e+10 episodes 672 ret50 -19.7711
+LOG task waterworld arm esn seed 0 steps 348160 min 8.57 flops 5.951e+10 episodes 688 ret50 -22.5054
+LOG task waterworld arm esn seed 0 steps 358400 min 8.89 flops 6.126e+10 episodes 704 ret50 -16.9135
+LOG task waterworld arm esn seed 0 steps 368640 min 9.23 flops 6.302e+10 episodes 736 ret50 -6.7702
+LOG task waterworld arm esn seed 0 steps 378880 min 9.56 flops 6.477e+10 episodes 752 ret50 -10.8012
+LOG task waterworld arm esn seed 0 steps 389120 min 9.87 flops 6.652e+10 episodes 768 ret50 -3.7282
+LOG task waterworld arm esn seed 0 steps 399360 min 10.19 flops 6.827e+10 episodes 784 ret50 -9.9706
+LOG task waterworld arm esn seed 0 steps 409600 min 10.48 flops 7.002e+10 episodes 816 ret50 -10.5196
+LOG task waterworld arm esn seed 0 steps 419840 min 10.93 flops 7.177e+10 episodes 832 ret50 0.3582
+LOG task waterworld arm esn seed 0 steps 430080 min 11.42 flops 7.352e+10 episodes 848 ret50 4.4108
+LOG task waterworld arm esn seed 0 steps 440320 min 11.87 flops 7.527e+10 episodes 880 ret50 3.0905
+LOG task waterworld arm esn seed 0 steps 450560 min 12.30 flops 7.702e+10 episodes 896 ret50 -1.8993
+LOG task waterworld arm esn seed 0 steps 460800 min 12.68 flops 7.877e+10 episodes 912 ret50 9.0617
+LOG task waterworld arm esn seed 0 steps 471040 min 13.05 flops 8.052e+10 episodes 928 ret50 19.3646
+LOG task waterworld arm esn seed 0 steps 481280 min 13.60 flops 8.227e+10 episodes 960 ret50 25.6242
+LOG task waterworld arm esn seed 0 steps 491520 min 14.09 flops 8.402e+10 episodes 976 ret50 11.7409
+MARK task waterworld arm esn N 256 seed 0 budget 500000 steps 501760 min 14.58 flops 8.577e+10 ret50 8.2411
+LOG task waterworld arm esn seed 0 steps 501760 min 14.58 flops 8.577e+10 episodes 992 ret50 8.2411
+LOG task waterworld arm esn seed 0 steps 512000 min 15.07 flops 8.752e+10 episodes 1024 ret50 -25.4433
+FINAL task waterworld arm esn seed 0 steps 512000 min 15.07 flops 8.752e+10 episodes 1024 ret50 -25.4433

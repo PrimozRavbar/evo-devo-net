@@ -25,7 +25,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from baselines.tasks.explore_envs import make  # noqa: E402
+from baselines.tasks.explore_envs import crafter_score, make  # noqa: E402
 
 torch.set_num_threads(1)
 
@@ -106,11 +106,16 @@ def run(args):
     n_ep, steps, flops = 0, 0, 0.0
     log_every = 0
 
+    def cscore():
+        return f" crafter_score100 {crafter_score(env.ach[-100:])[0]:.3f} n {len(env.ach[-100:])}" if hasattr(env, "ach") else ""
+
     def log(final=False):
         m = np.mean(rets) if rets else float("nan")
         tag = "FINAL" if final else "LOG"
         print(f"{tag} task {args.task} arm {args.arm} seed {args.seed} steps {steps} min {(time.time()-t0)/60:.2f} "
-              f"flops {flops:.3e} episodes {n_ep} ret50 {m:.4f}", flush=True)
+              f"flops {flops:.3e} episodes {n_ep} ret50 {m:.4f}{cscore()}", flush=True)
+        if final and hasattr(env, "ach"):
+            print("ACH last100 rates", " ".join(f"{k}:{v:.2f}" for k, v in crafter_score(env.ach[-100:])[1].items()), flush=True)
 
     if args.arm == "random":
         while time.time() - t0 < args.minutes * 60 and n_ep < args.max_episodes:
@@ -200,7 +205,7 @@ def run(args):
         while marks and steps >= marks[0]:
             m = np.mean(rets) if rets else float("nan")
             print(f"MARK task {args.task} arm {args.arm} N {args.N if args.arm == 'esn' else 64} seed {args.seed} "
-                  f"budget {marks[0]} steps {steps} min {(time.time()-t0)/60:.2f} flops {flops:.3e} ret50 {m:.4f}", flush=True)
+                  f"budget {marks[0]} steps {steps} min {(time.time()-t0)/60:.2f} flops {flops:.3e} ret50 {m:.4f}{cscore()}", flush=True)
             marks.pop(0)
         if log_every % args.log_every == 0:
             log()

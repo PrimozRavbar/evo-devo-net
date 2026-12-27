@@ -236,6 +236,9 @@ class Cfg:
     signal: str = "none"              # signal between HNs in the obs bank: none | nbr | field
     field_decay: float = 0.9          # signal field: per-step decay of the diffusing activity field
     birth: str = "box"                # DIVIDE placement (game rule): box (uniform free cell) | near | far | amount
+    lifelong: int = 0                 # closed-loop tasks: 1 = the policy keeps calling during the scored episodes
+    n_seed_out: int = 0               # closed-loop tasks: seed motor HNs at column W-1 (I/O layout rule)
+    out_cols: int = 1                 # closed-loop tasks: motor region = cells with column >= W - out_cols
     op_off: int = 0                   # bit op: op disabled (masked in the op head); EDIT_W also EDIT_SYN and
                                       # per-synapse edits (played as keep), CUT also per-synapse cuts
 
@@ -263,6 +266,9 @@ def input_dim_for(cfg):
     if cfg.task == "seqcls":
         from evo_devo_net.tasks2.seqcls import input_dim
         return input_dim(cfg.tasks)
+    from evo_devo_net.tasks2 import closedloop as CLP
+    if CLP.is_closed(cfg.task):
+        return CLP.TASKS[cfg.task]["din"]
     if cfg.task == "forage":
         from evo_devo_net.tasks2.forage import input_dim
         return input_dim(cfg.forage_mode)
@@ -426,6 +432,7 @@ class Net:
             self.tct = np.zeros((n, c.FI), np.int64)        # recurrent synapse tag: 0 x, 1 c
             self.cnt.update(tc_wired_c=0, tc_flips=0, tc_rset=0, fwd_tc=0.0)
         self.t = 0
+        self.da = 0.0                                       # global dopamine (closed-loop tasks: reward EMA)
         self.frozen_flag = False                            # set after development: no writes
         # seed net (fixed layout): input-wired HNs at x=0, hidden at x=in_cols (outside input region)
         y0 = c.H // 2 - c.n_seed_in // 2
@@ -434,6 +441,9 @@ class Net:
         y0 = c.H // 2 - c.n_seed_hid // 2
         for k in range(c.n_seed_hid):
             self._new(y0 + k, min(c.in_cols, c.W - 1), t=0)
+        y0 = c.H // 2 - c.n_seed_out // 2                   # closed-loop motor seeds (I/O layout)
+        for k in range(c.n_seed_out):
+            self._new(y0 + k, c.W - 1, t=0)
         ids = np.flatnonzero(self.alive)
         ph = (hash_uniform(self.seed + GAME_STREAM, -1, ids, 1)[:, 0] * c.K).astype(np.int64)
         self.next_call[ids] = c.WIN + ph
@@ -1417,7 +1427,7 @@ class Net:
                 else:
                     f[1] = min(self.fo[j] / c.FI, 2.0)
                     f[2] = 0.25 if d <= 1 else 0.5 if d <= c.R else 0.75 if d <= 2 * c.R else 1.0
-                f[4] = 0.0                                  # dopamine (none during development)
+                f[4] = self.da                              # dopamine (0 unless a closed-loop task sets it)
                 ofl += 2 * W + 4 * W + 1 + 7                # trace reads 2W, cov 4W+1, features 7
                 rows.append(r)
                 kinds.append(kind)
@@ -1568,6 +1578,7 @@ class Net:
         n = len(ids)
         bank = np.zeros((n, OBS_DIM + BANK_X))
         bank[:, :OBS_DIM] = obs[:, :OBS_DIM]
+        bank[:, OBS_DIM + NM_KMAX] = self.da                # global dopamine (0 outside closed-loop tasks)
         if self.nm:
             bank[:, OBS_DIM:OBS_DIM + NM_KMAX] = self.X[ids]
         fl = 0

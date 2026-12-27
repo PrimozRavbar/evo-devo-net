@@ -1,0 +1,2 @@
+ARGS {'task': 'waterworld', 'arm': 'random', 'N': 0, 'seed': 0, 'minutes': 3.0, 'envs': 16, 'steps': 128, 'epochs': 4, 'minibatches': 4, 'lr': 0.0007, 'clip': 0.2, 'ent': 0.01, 'vf': 0.5, 'gamma': 0.99, 'lam': 0.95, 'rscale': 10.0, 'max_episodes': 500, 'log_every': 5}
+FINAL task waterworld arm random seed 0 steps 207744 min 3.00 flops 0.000e+00 episodes 400 ret50 -148.0075
