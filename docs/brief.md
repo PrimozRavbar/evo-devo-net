@@ -239,3 +239,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-27 OFFER (--offer 8) built 2d4ba0d, code audit PASS (learn/fwd_dev 1.21 @N256, 0.71 @N1024; report per size). Pre-check it0: N1024 E/N 5.8 (was 3.8), acc_test 0.345 (parent 0.369). OFFER 2-seed charlm screen launched.
 - 2026-12-27 OFFER screen CUT at it 20/23: size32 val 0.33-0.38 (parent level), no gain. Next: game 3 TWO-COMP.
 - 2026-12-27 TWO-COMP (--twocomp 1) built b95f033, code audit PASS (minor: input tag obs ~1 flop/syn uncounted). Zero check identical; twin CONTROL -0.002. TC 2-seed charlm screen launched.
+- 2026-12-27 TC screen CUT at it 16-17 (parent level, c-tags unused). Batch 1 on charlm (MI, OFFER, TC) all failed. Next: GAME GENE (evolve game settings with the policy; USER hard constraints: never cost accounting, never framework rules).
