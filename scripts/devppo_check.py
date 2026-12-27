@@ -194,6 +194,21 @@ def export(net):
                G=((net.gt[A] == 1) & fill) if net.cfg.gate_syn else np.zeros_like(fill),
                a=net.a[A].copy(), b=net.b[A].copy(), wu=net.wu[A].copy())
     out["GI"] = ((net.gtu[A] == 1) & (out["wu"] != 0)) if net.ig else np.zeros(out["wu"].shape, bool)
+    if getattr(net, "mi", False):                   # --mi: branch tags (drive synapses) and g
+        out["TB"] = (net.tg[A] == 1) & fill & ~out["G"]
+        out["TBI"] = (net.tgu[A] == 1) & (out["wu"] != 0) & ~out["GI"]
+        out["g"] = net.gm[A].copy()
+    return out
+
+
+def mi_twin(ex, seed, p=0.5, g=1.0):
+    """CONTROL (pre-check): the same net (same mask, values, gates) with MI-DEND dendrites: every
+    drive synapse (recurrent and input) tagged B with prob p (rng seed 3000 + seed), g for every HN."""
+    rng = np.random.default_rng(3000 + seed)
+    out = dict(ex)
+    out["TB"] = (rng.random(ex["fill"].shape) < p) & ex["fill"] & ~ex["G"]
+    out["TBI"] = (rng.random(ex["wu"].shape) < p) & (ex["wu"] != 0) & ~ex["GI"]
+    out["g"] = np.full(len(ex["a"]), float(g))
     return out
 
 
@@ -226,13 +241,23 @@ def random_like(ex, seed, rho=0.9, IN0=0.5):
     gim = np.flatnonzero(mask.ravel())
     GI = np.zeros((n, din), bool)
     GI.ravel()[rng.choice(gim, int(ex["GI"].sum()), replace=False)] = True
-    return dict(S=S, W=W, fill=fill, G=G, a=0.1 + 0.9 * rng.random(n), b=np.zeros(n), wu=wu, GI=GI)
+    out = dict(S=S, W=W, fill=fill, G=G, a=0.1 + 0.9 * rng.random(n), b=np.zeros(n), wu=wu, GI=GI)
+    if "g" in ex:                                   # --mi: same #B tags (drive syns), g permuted
+        TB = np.zeros((n, FI), bool)
+        fd = np.flatnonzero((fill & ~G).ravel())
+        TB.ravel()[rng.choice(fd, min(int(ex["TB"].sum()), len(fd)), replace=False)] = True
+        TBI = np.zeros((n, din), bool)
+        md = np.flatnonzero((mask & ~GI).ravel())
+        TBI.ravel()[rng.choice(md, min(int(ex["TBI"].sum()), len(md)), replace=False)] = True
+        out.update(TB=TB, TBI=TBI, g=rng.permutation(ex["g"]))
+    return out
 
 
 def fwd_flops(ex):
-    """Per-step forward flops, same counts as Net.frozen_batch: 2E + 8n + 2 E_in + 5 E_gate + 5 E_in_gate."""
+    """Per-step forward flops, same counts as Net.frozen_batch: 2E + 8n + 2 E_in + 5 E_gate + 5 E_in_gate
+    [+ 3n with --mi]."""
     return (2 * int(ex["fill"].sum()) + 8 * len(ex["a"]) + 2 * int((ex["wu"] != 0).sum())
-            + 5 * int(ex["G"].sum()) + 5 * int(ex["GI"].sum()))
+            + 5 * int(ex["G"].sum()) + 5 * int(ex["GI"].sum()) + (3 * len(ex["a"]) if "g" in ex else 0))
 
 
 # ---------------------------------------------------------------- torch modules
@@ -242,7 +267,9 @@ def torch_modules():
 
     class RecNet(nn.Module):
         """x <- (1-a) x + a tanh((sum_drive W x_S + sum_drive_in wu u) * prod_gate sig(W x_S)
-        * prod_gate_in sig(wu u) + b). Topology (S, fill, G, GI, wu mask) fixed; values trainable."""
+        * prod_gate_in sig(wu u) + b). Topology (S, fill, G, GI, wu mask) fixed; values trainable.
+        --mi export (keys TB, TBI, g): the drive sum s = a + b becomes a + b + g a b (a, b = A-/B-tagged
+        drive sums incl. input synapses); tags and g are fixed buffers."""
 
         def __init__(self, ex, dtype=torch.float32):
             super().__init__()
@@ -262,6 +289,11 @@ def torch_modules():
             self.register_buffer("gi_r", torch.as_tensor(gi_r, dtype=torch.long))
             self.register_buffer("gi_c", torch.as_tensor(gi_c, dtype=torch.long))
             self.register_buffer("dmask", t((ex["wu"] != 0) & ~ex["GI"]))
+            self.mi = "g" in ex                                     # --mi: s = a + b + g a b
+            if self.mi:                                             # tags, g fixed (buffers)
+                self.register_buffer("TB", torch.as_tensor(ex["TB"], dtype=torch.bool))
+                self.register_buffer("bimask", t(ex["TBI"]))
+                self.register_buffer("g", t(ex["g"]))
 
         def n_params(self):
             return int(self.fill.sum() + self.umask.sum()) + 2 * self.n
@@ -280,6 +312,9 @@ def torch_modules():
             else:
                 dr = dr + wx.sum(2)
                 gg = 1.0
+            if self.mi:                                             # B-tagged drive sum
+                bs = torch.where(self.TB, wx, 0.0).sum(2) + u @ (self.wu * self.bimask).T
+                dr = dr + self.g * (dr - bs) * bs
             if self.has_gi:                                         # prod sigmoid over gate inputs
                 z = self.wu[self.gi_r, self.gi_c] * u[:, self.gi_c]  # (B, E_in_gate)
                 lg = torch.zeros_like(x).index_add_(1, self.gi_r, torch.nn.functional.logsigmoid(z))

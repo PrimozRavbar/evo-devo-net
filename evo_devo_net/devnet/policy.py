@@ -38,11 +38,16 @@ GATE_FEAT = 6                         # mean, sd, lag-1, input corr, budget room
 GATE_KEY = 1 << 42                    # hash key offset for gate uniforms
 TYPE_KEY = 1 << 44                    # hash key offset for WIRE type-bit uniforms (--gate-syn)
 TYPE_IN_KEY = 1 << 45                 # hash key offset for input-synapse type flips (--in-gate)
+TAG_KEY = 1 << 46                     # --mi: per-synapse uniforms of the WIRE branch-tag draw
+TFLIP_KEY = 1 << 47                   # --mi: per-synapse uniforms of the syn-head tag flip
+MI_TAG_B0 = -4.0                      # --mi init: tag logits (WIRE tag B, flip) bias -> strongly A
+MI_G_MAX = 2.0                        # --mi: g = MI_G_MAX * tanh(z_g) in [-2, 2] (fixed range)
 
 
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
-                 delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False):
+                 delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False,
+                 mi=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
@@ -50,6 +55,8 @@ class Spec:
         self.stf = bool(stf)
         self.gsyn = bool(gsyn)                               # + WIRE type logit (drive / gate)
         self.ingate = bool(ingate)                           # + syn-head type-flip logit (input)
+        self.mi = bool(mi)                                   # --mi: branch tags A/B + per-HN g
+        assert not mi or (syn and not delay and not stf), "--mi needs --syn-head, no delay/stf"
         assert not ingate or (syn and gsyn and not delay and not stf), "--in-gate: syn, gsyn"
         assert syn or not stf, "--stf needs --syn-head"
         assert not (stf and delay), "--stf and --delay are exclusive"
@@ -85,12 +92,48 @@ class Spec:
         if self.gate:                    # gate: sigmoid(f @ g + g0) vs one CRN uniform
             self.shapes += [(GATE_FEAT,), (1,)]
             self.gate_flops = 2 * GATE_FEAT + 1 + 4 + hash_cost(1, self.cheap) + 1
+        self.gate_idx = len(self.shapes) - 2
+        self.P_base = sum(int(np.prod(s)) for s in self.shapes)
+        self.mi_idx = len(self.shapes)
+        if self.mi:
+            # APPENDED blocks (every non-mi param keeps its index): HN head (hidden, 2) + (2,) ->
+            # [WIRE tag-B logit, z_g]; syn head: tag feature row (sh,), flip output (sh, 1) + (1,).
+            sh = syn_hidden
+            self.shapes += [(hidden, 2), (2,), (sh,), (sh, 1), (1,)]
+            # HN head: 2 outputs (2*hidden + 1 each), tag sigmoid 4, g = 2 tanh 6 (every call)
+            self.flops += 2 * (2 * hidden + 1) + 4 + 6
+            # per synapse: tag feature into hidden (2 sh), flip output (2 sh + 1), 1 uniform,
+            # sigmoid 4, compare 1 (all rows, like --in-gate)
+            self.syn_flops += 2 * sh + 2 * sh + 1 + hash_cost(1, self.cheap) + 4 + 1
         self.P = sum(int(np.prod(s)) for s in self.shapes)
+        self.n_mi = self.P - self.P_base
+
+    def mi_init(self):
+        """Declared init of the appended --mi params (fresh init and warm-start mapping): all
+        weights 0 (so g = 0 exactly and tags do not depend on h at start); tag-B logit bias and
+        flip logit bias MI_TAG_B0 (strongly toward A); z_g bias 0."""
+        if not self.mi:
+            return np.zeros(0)
+        h, sh = self.hidden, self.shapes[self.mi_idx + 2][0]
+        return np.concatenate([np.zeros(2 * h), [MI_TAG_B0, 0.0], np.zeros(sh), np.zeros(sh),
+                               [MI_TAG_B0]])
+
+    def map_theta(self, th):
+        """Warm-start mapping (declared): a theta of the same game without --mi (size P_base) ->
+        this spec: every old param keeps its index, the --mi params are appended with mi_init().
+        Any other size is refused."""
+        th = np.asarray(th, np.float64).ravel()
+        if th.size == self.P:
+            return th
+        if self.mi and th.size == self.P_base:
+            return np.concatenate([th, self.mi_init()])
+        raise ValueError(f"theta P {th.size} != spec P {self.P}" + (f" (or P_base {self.P_base})" if self.mi else ""))
 
     def init(self, seed):
         rng = np.random.default_rng([seed, 999])
-        return np.concatenate([rng.standard_normal(s).ravel() / np.sqrt(s[0]) if len(s) == 2
-                               else np.zeros(s) for s in self.shapes])
+        base = np.concatenate([rng.standard_normal(s).ravel() / np.sqrt(s[0]) if len(s) == 2
+                               else np.zeros(s) for s in self.shapes[:self.mi_idx]])
+        return np.concatenate([base, self.mi_init()])
 
     def unpack(self, theta):
         out, k = [], 0
@@ -129,13 +172,18 @@ class Spec:
         if self.gsyn:                # WIRE type bit: gating with prob sigmoid(type logit)
             ut = self.hu(ep_seed, t, TYPE_KEY + np.asarray(ids), 1)[:, 0]
             self.last_type = (ut < 1 / (1 + np.exp(-z[:, ia + 2]))).astype(np.int64)
+        if self.mi:                  # WIRE tag-B prob (drawn per new synapse) and g (SET_BIAS)
+            Wm, bm = self.unpack(theta)[self.mi_idx:self.mi_idx + 2]
+            zm = h @ Wm + bm
+            self.last_tagp = 1 / (1 + np.exp(-zm[:, 0]))
+            self.last_g = np.clip(MI_G_MAX * np.tanh(zm[:, 1]), -MI_G_MAX, MI_G_MAX)
         if return_h:
             return op, slot, amt, cnt, h
         return op, slot, amt, cnt
 
     def gate_fire(self, theta, f, ep_seed, t, ids):
         """f (n, GATE_FEAT) lazy local features -> bool (n,): Bernoulli(sigmoid(f @ g + g0))."""
-        g, g0 = self.unpack(theta)[-2:]
+        g, g0 = self.unpack(theta)[self.gate_idx:self.gate_idx + 2]
         p = 1.0 / (1.0 + np.exp(-(f @ g + g0[0])))
         u = self.hu(ep_seed, t, GATE_KEY + np.asarray(ids), 1)[:, 0]
         return u < p
@@ -150,7 +198,15 @@ class Spec:
         synapse features; keys (m,) unique per (HN id, slot). Returns dz (m,) in (-1,1) and
         action (m,): 0 keep (no change), 1 edit (w += DW*dz), 2 cut (only where cut_ok)."""
         _, Vf, _, V2, c2 = self.unpack(theta)[4:9]
-        z = np.tanh(hp + feat @ Vf) @ V2 + c2
+        if self.mi:                  # last feature column = own branch tag (appended Vf row)
+            vt, Vt2, ct2 = self.unpack(theta)[self.mi_idx + 2:self.mi_idx + 5]
+            hid = np.tanh(hp + feat[:, :-1] @ Vf + feat[:, -1:] * vt)
+            zt = hid @ Vt2[:, 0] + ct2[0]
+            ut = self.hu(ep_seed, t, TFLIP_KEY + np.asarray(keys), 1)[:, 0]
+            self.last_tflip = ut < 1 / (1 + np.exp(-zt))
+            z = hid @ V2 + c2
+        else:
+            z = np.tanh(hp + feat @ Vf) @ V2 + c2
         u = self.hu(ep_seed, t, SYN_KEY + np.asarray(keys), 4)
         g = -np.log(-np.log(u[:, :3]))
         v = np.stack([g[:, 0], z[:, 1] + g[:, 1], np.where(cut_ok, z[:, 2] + g[:, 2], -np.inf)], 1)

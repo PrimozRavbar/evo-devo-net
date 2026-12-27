@@ -52,10 +52,14 @@ def size_cfgs(cfg, scale_fit):
     return out
 
 
-def load_init_theta(path, P):
-    """parents[0] of a *_ckpt.npz, or a *_theta.npy; P must match."""
+def load_init_theta(path, P, spec=None):
+    """parents[0] of a *_ckpt.npz, or a *_theta.npy; P must match. With spec (--mi): a theta of
+    the same game without --mi (size spec.P_base) is mapped by spec.map_theta (declared: every old
+    param keeps its index, the --mi params are appended with spec.mi_init()); any other P refused."""
     th = np.load(path)["parents"][0] if path.endswith(".npz") else np.load(path)
     th = np.asarray(th, np.float64).ravel()
+    if spec is not None and spec.mi and th.size == spec.P_base:
+        return spec.map_theta(th)
     if th.size != P:
         raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
     return th
@@ -75,6 +79,18 @@ def charlm_conf():
             "charlm_split": f"fit {CL.N_FIT} val {CL.N_VAL} test {CL.N_TEST} wash {CL.WASH}",
             "charlm_refs": CL.REFS,
             "charlm_note": "in-layout full (not used): genome stalls at din 65, N 18-20 (16x16) / 50-58 (32x32)"}
+
+
+def mi_conf(spec):
+    """Declared --mi init values (log config line)."""
+    from evo_devo_net.devnet.policy import MI_G_MAX, MI_TAG_B0
+    return {"mi_init": {"P_base": spec.P_base, "n_mi": spec.n_mi, "tag_wire_logit_bias": MI_TAG_B0,
+                        "tag_flip_logit_bias": MI_TAG_B0, "zg_bias": 0.0, "all_mi_weights": 0.0,
+                        "g_init_every_HN": 0.0, "g_range": [-MI_G_MAX, MI_G_MAX],
+                        "g_path": "SET_BIAS sets g = 2 tanh(z_g) (appended HN-head output)",
+                        "tag_wire": "op-head tag-B prob, one CRN uniform per new synapse (TAG_KEY)",
+                        "tag_flip": "syn head at EDIT_SYN, per synapse (TFLIP_KEY); CUT/DIE -> A",
+                        "forward": "pre = (a + b + g a b) [* gates] + bias; a, b = A/B-tagged drive sums"}}
 
 
 def _init(cfgs):
@@ -158,7 +174,9 @@ def main():
                                 + ("+gate" if cfg.gate else "")
                                 + ("+stf" if cfg.stf else "") + ("+gatesyn" if cfg.gate_syn else "")
                                 + ("+birthorder" if cfg.birth_order else "")
-                                + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else ""), "es": "elite_ga",
+                                + ("+invec" if cfg.in_vec else "") + ("+ingate" if cfg.in_gate else "")
+                                + ("+mi" if cfg.mi else ""), "es": "elite_ga",
+                                **(mi_conf(spec) if cfg.mi else {}),
                                 "scale_fit_grids": [dict(H=c.H, W=c.W, in_cols=c.in_cols, T_d=c.T_d) for c in cfgs]
                                 if a.scale_fit else None,
                                 "init_theta_src": a.init_theta or None,
@@ -185,6 +203,11 @@ def main():
     def gstr(rs):
         """gate stats (pop): full calls/HN/step, fire rate, gate share of learn."""
         ss = ""
+        if cfg.mi:
+            r0 = rs[0]
+            ss += (f" | mi E_B {r0['mi_E_B']} Ein_B {r0['mi_Ein_B']} g_nz {r0['mi_g_nz']} |g| "
+                   f"{r0['mi_g_absmean']:.3f} wired_B {r0['mi_wired_B']} flips {r0['mi_flips']} "
+                   f"gset {r0['mi_gset']}")
         if cfg.sel_stab:
             ss = (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
@@ -218,8 +241,10 @@ def main():
         cum["eps"] = int(cum["eps"])
         log(f"resume from {ck} at it {start}")
     elif a.init_theta:
-        theta = load_init_theta(a.init_theta, spec.P)
-        log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped")
+        theta = load_init_theta(a.init_theta, spec.P, spec)
+        log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
+            + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
+               f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else ""))
     elif a.rs_init:
         ths = [a.init_scale * spec.init(a.seed * 1000 + j) for j in range(a.rs_init)]
         sh = [ep_seed(a.seed, 10 ** 6, 1000 + k) for k in range(2)]

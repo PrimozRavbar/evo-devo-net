@@ -1,0 +1,7 @@
+CONTROL mi_zero_check genome runs/devnet/CLGRP_charlm_screen_s0_theta.npy scale_fit 16,32 seed 0
+size 16 mi 0 P 321 it0-seed acc_val 0.3266 N 256 E 345 E_in 1272 | TEST acc_test 0.3272 acc_val 0.3344 N 256 E 353 | fwd_dev 9.422e+06 learn 6.051e+06 learn/fwd_dev 0.642 fwd_step 7079
+size 16 mi 1 P 348 it0-seed acc_val 0.3266 N 256 E 345 E_in 1272 | TEST acc_test 0.3272 acc_val 0.3344 N 256 E 353 | fwd_dev 1.062e+07 learn 6.192e+06 learn/fwd_dev 0.583 fwd_step 7847 | mi E_B 4 Ein_B 1 g_nz 0 wired_B 8 flips 2 gset 67
+size 16 IDENTICAL scores mi 0 vs mi 1
+size 32 mi 0 P 321 it0-seed acc_val 0.3674 N 1023 E 4067 E_in 5060 | TEST acc_test 0.3689 acc_val 0.3688 N 1024 E 3855 | fwd_dev 2.842e+08 learn 1.258e+08 learn/fwd_dev 0.443 fwd_step 45656
+size 32 mi 1 P 348 it0-seed acc_val 0.3674 N 1023 E 4067 E_in 5060 | TEST acc_test 0.3689 acc_val 0.3688 N 1024 E 3855 | fwd_dev 3.066e+08 learn 1.284e+08 learn/fwd_dev 0.419 fwd_step 48728 | mi E_B 67 Ein_B 4 g_nz 0 wired_B 163 flips 19 gset 952
+size 32 IDENTICAL scores mi 0 vs mi 1

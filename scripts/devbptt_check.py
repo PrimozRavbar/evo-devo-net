@@ -122,6 +122,9 @@ def main():
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--lr", type=float, default=2e-3)
     p.add_argument("--train-leak", type=int, default=0)
+    p.add_argument("--mi-twin", type=float, default=0.0,
+                   help="CONTROL (arm rand): >0 = MI-DEND twin of the random net, tags B w.p. this")
+    p.add_argument("--mi-g", type=float, default=1.0, help="g of every HN in the --mi-twin net")
     p.add_argument("--eval-L", type=int, default=EVAL_L)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=1)
@@ -168,6 +171,11 @@ def main():
         if a.arm == "rand":
             ex = D.random_like(ex, a.seed)
             log("arm rand CONTROL random_like(dev): same N, in-degrees, #gate syn, input mask (rows permuted)")
+            if a.mi_twin > 0:
+                ex = D.mi_twin(ex, a.seed, a.mi_twin, a.mi_g)
+                a.arm = "randmi"
+                log(f"CONTROL mi_twin: same random net, drive synapses tagged B w.p. {a.mi_twin} "
+                    f"(E_B {int(ex['TB'].sum())} E_in_B {int(ex['TBI'].sum())}), g {a.mi_g} every HN")
         r0 = step0(ex)
         log(f"step0 {a.arm} ridge acc_test {r0['acc_test']:.4f} bpc_test {r0['bpc_test']:.3f} "
             f"acc_val {r0['acc_val']:.4f} ridge_flops {r0['readout_flops']:.4g} | {time.time() - t0:.0f}s")
