@@ -1,0 +1,10 @@
+REF fourrooms random_policy mean 0.0490 sd 0.1973 success 0.060
+REF fourrooms const_action 0 mean 0.0000 success 0.000
+REF fourrooms const_action 1 mean 0.0000 success 0.000
+REF fourrooms const_action 2 mean 0.0198 success 0.020
+REF fourrooms const_action 3 mean 0.0000 success 0.000
+REF fourrooms const_action 4 mean 0.0000 success 0.000
+REF fourrooms const_action 5 mean 0.0000 success 0.000
+REF fourrooms const_action 6 mean 0.0000 success 0.000
+REF fourrooms random_net_fixed_motors N 256 nets 5 mean 0.0035 best 0.0177 per-net 0.000 0.000 0.018 0.000 0.000
+REF fourrooms random_net_fixed_motors N 1024 nets 5 mean 0.0077 best 0.0198 per-net 0.000 0.020 0.000 0.019 0.000

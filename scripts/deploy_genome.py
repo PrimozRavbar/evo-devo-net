@@ -54,6 +54,10 @@ def deploy(log, theta="", **over):
         return cfg, spec, G.episode_shd(th, spec, cfg, 0, test=True), path
     if cfg.task == "seqcls":
         return cfg, spec, G.episode_seqcls(th, spec, cfg, 0, test=True), path
+    from evo_devo_net.tasks2 import closedloop as CLP
+    if CLP.is_closed(cfg.task):
+        from evo_devo_net.devnet import closed as CL_GAME
+        return cfg, spec, CL_GAME.episode_closed(th, spec, cfg, 0, test=True), path
     if cfg.task == "iclreg":
         r = G.episode_icl(th, spec, cfg, 0, test=True)
     elif cfg.task == "dyck":
@@ -106,6 +110,9 @@ def main():
                f"r2_val {r['r2_val']:.4f} r2_cl_test {r['r2_cl_test']:.4f} alpha {r['alpha']:.0e} teacher_test "
                f"{r['teacher_test']:+.4f} blind_test {r['blind_test']:+.4f} step0 score_test "
                f"{r['step0_score_test']:+.4f} step0 r2_val {r['step0_r2_val']:.4f}")
+    elif "ret_test" in r:                           # closed-loop tasks (devnet/closed.py)
+        res = (f"ret_test {r['ret_test']:+.4f} (sd {r['ret_test_sd']:.3f}) dev_ret {r['dev_ret']:+.4f} "
+               f"step0 ret_test {r['step0_ret_test']:+.4f} n_motor {r['n_motor']} lifelong {cfg.lifelong}")
     elif cfg.task == "mg":
         res = f"vpt_inst_val {r['vpt_inst_val']:.1f} vpt_inst_test {r['vpt_inst_test']:.1f}"
     else:

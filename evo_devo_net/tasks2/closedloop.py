@@ -9,10 +9,12 @@ an env made with seed s uses env seed s * 1000 + k (deterministic episode sequen
 
 Tasks:
   fourrooms / doorkey8 / memory13: MiniGrid-FourRooms-v0 / DoorKey-8x8-v0 / MemoryS13Random-v0
-    (minigrid 3.3.0), partial 7x7 egocentric view one-hot (object 11 + colour 6 + state 3 = 20 per cell,
-    49 cells) + direction one-hot padded to one 20-channel group = din 1000 (50 groups of 20: use
-    --in-layout group --in-C 20, one cell per input HN); 7 actions; reward 1 - 0.9 t / max_steps on
-    success, else 0; max_steps 100 / 640 / 845.
+    (minigrid 3.3.0), partial 7x7 egocentric view, per cell one-hot of the object over the 7 kinds these
+    envs contain (unseen, empty, wall, door, key, ball, goal; anything else -> unseen) + door state
+    (open / closed / locked) = 10 channels; colour dropped (no task here depends on it); 49 cells + one
+    10-channel group with the direction one-hot = din 500 (--in-layout group --in-C 5 or 10: a group
+    never straddles two cells); 7 actions; reward 1 - 0.9 t / max_steps on success, else 0; max_steps
+    100 / 640 / 845.
   waterworld: PettingZoo SISL waterworld_v4, 1 pursuer (tasks2/waterworld.py encoding, din 182), 2-d thrust.
 CONTROL references (runs/explore_gap/, seed 0, 15 min / 1 thread; ret50 = last 50 training episodes):
   fourrooms: PPO GRU64 0.596 (1.15M steps), random ESN256 + PPO head 0.243 at 500k steps.
@@ -24,7 +26,7 @@ import numpy as np
 
 MG = {"fourrooms": "MiniGrid-FourRooms-v0", "doorkey8": "MiniGrid-DoorKey-8x8-v0",
       "memory13": "MiniGrid-MemoryS13Random-v0"}
-TASKS = {**{k: dict(din=1000, n_out=7, discrete=True) for k in MG},
+TASKS = {**{k: dict(din=500, n_out=7, discrete=True) for k in MG},
          "waterworld": dict(din=182, n_out=2, discrete=False)}
 
 
@@ -32,14 +34,18 @@ def is_closed(task):
     return task in TASKS
 
 
+_OBJ = np.zeros(11, np.int64)          # minigrid OBJECT_TO_IDX -> compact kind (0 unseen)
+for _i, _k in ((1, 1), (2, 2), (4, 3), (5, 4), (6, 5), (8, 6)):
+    _OBJ[_i] = _k
+
+
 def mg_encode(o):
-    img = o["image"]
-    x = np.zeros((50, 20))
+    flat = o["image"].reshape(49, 3)
+    x = np.zeros((50, 10))
     c = np.arange(49)
-    flat = img.reshape(49, 3)
-    x[c, flat[:, 0]] = 1
-    x[c, 11 + flat[:, 1]] = 1
-    x[c, 17 + np.minimum(flat[:, 2], 2)] = 1
+    x[c, _OBJ[flat[:, 0]]] = 1
+    door = flat[:, 0] == 4
+    x[c[door], 7 + np.minimum(flat[door, 2], 2)] = 1
     x[49, o["direction"]] = 1
     return x.ravel()
 
