@@ -9,7 +9,13 @@ and scored +4.1 there, -20.2 on other seeds. Per-candidate se of a child - paren
 small gains are invisible to selection. learn/fwd_dev 1.80-1.88 (limit 2). ~4 h per run.
 SCORING, TEST: 20 fresh developments x 5 fresh episodes (between-development sd 32.6, between-episode sd 16.8), the same for
 start, final and every control. Final genome = best of the 4 last parents on 8 fresh validation developments.
- PASS (i): final - start >= 15, paired one-sided p <= 0.05, AND final mean > +85 (the blind wobble), in both runs.
- PASS (ii): final above zeroed input, yoked, wperm and layerswap, each p <= 0.05, in both runs.
- (i) without "above zeroed input" is reported as "a better blind policy", never as solving the task.
-KILL POINT (resources only, not a verdict on the game): none; both seeds run to full length.
+ Blind reference (CONTROL): the known input-blind net of runs/closed/ww_gg_screen_s1 on the same TEST episodes.
+ PASS (i): final - start >= 15, paired one-sided p <= 0.05, AND final mean above floor = max(85, blind reference mean) by a
+ one-sided one-sample test over developments, p <= 0.05; in both runs.
+ PASS (ii): final above zeroed input, REPLAYED input (recorded from another episode of the same net: same statistics, wrong
+ moment), yoked, wperm and layerswap, each p <= 0.05; in both runs. "Uses its sensors" needs zeroed AND replayed beaten.
+ (i) without that is reported as "a better blind policy", never as solving the task.
+ layerswap: log the share of synapses on input->motor paths that could not move; above 50% "not beaten" says nothing.
+ COST: any scored net with learn/fwd_dev >= 2 fails the hard minimum and is reported as such, whatever its return.
+ A fail does not drop the game or the task (blind start, noisy selection). Both seeds run to full length.
+Audit 2026-12-28: PASS to launch this command; the scoring script needs these changes and a re-audit before it reads TEST.
