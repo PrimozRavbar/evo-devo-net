@@ -155,6 +155,9 @@ def episode_closed(theta, spec, cfg, ep_seed, test=False):
                n_motor=len(m), fwd=net.cnt["fwd"] + ro_dev + ro_sc, fwd_score=net.cnt["fwd"] - fwd0,
                score_steps=steps, readout=ro_dev + ro_sc,
                fwd_step=(net.cnt["fwd"] - fwd0 + ro_sc) / max(steps, 1), alpha=0.0)
+    if net.tk:                                          # log only
+        from .paths import path_stats
+        out["paths"] = path_stats(net, m)
     if test:
         out.update(ret_test=out["ret_val"], ret_test_sd=out["ret_sd"])
     return out
