@@ -340,3 +340,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-28 ES_gsc_look_s3 own TEST, one development: acc_test 0.5157 acc_val 0.5260 N 217 E 660 learn/fwd_dev 0.810 (long s3: 0.5131, E 790, 1.588). Verdict needs all 8 runs.
 - 2026-12-28 ES_gsc_look_s4 own TEST, one development: acc_test 0.5496 acc_val 0.5632 N 256 E 595 learn/fwd_dev 0.743. Verdict needs all 8 runs.
 - 2026-12-28 ES_gsc_look_s5 own TEST, one development: acc_test 0.5453 acc_val 0.5584 N 256 E 484 learn/fwd_dev 0.613. Verdict needs all 8 runs.
+- 2026-12-28 ES_gsc_long_s4 (reference for LOOK AGAIN LATER) own TEST, one development: acc_test 0.5567 acc_val 0.5688 N 254 E 1753 learn/fwd_dev 1.293.
