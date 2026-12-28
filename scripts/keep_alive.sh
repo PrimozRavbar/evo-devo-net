@@ -34,8 +34,16 @@ job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task seqc
 L=runs/seqcls/SQGG_screen_s0_deploy1024.log
 job $L "^DEPLOY" "deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32" $L python scripts/deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32 --W 32 --in-cols 32 --T-d 8000
 
-for f in runs/closed/ww_gg_screen_s1 runs/seqcls/SQGG_screen_s1; do for e in .log _ckpt.npz _theta.npy; do [ -e $f$e ] && git add -f $f$e; done; done
-git add -f runs/seqcls/SQGG_screen_s0_deploy1024.log
-if ! git diff --cached --quiet; then git commit -q -m "Run logs and checkpoints" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01CzejypRDcymkmy4qEUasoN"; fi
+# commit only these run files (never other staged work), then push
+RUNF=()
+for f in runs/closed/ww_gg_screen_s1 runs/seqcls/SQGG_screen_s1; do for e in .log _ckpt.npz _theta.npy; do [ -e $f$e ] && RUNF+=("$f$e"); done; done
+RUNF+=(runs/seqcls/SQGG_screen_s0_deploy1024.log)
+git add -f "${RUNF[@]}"
+if ! git diff --cached --quiet -- "${RUNF[@]}"; then git commit -q -m "Run logs and checkpoints" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CzejypRDcymkmy4qEUasoN" -- "${RUNF[@]}"; fi
 git push -q origin HEAD:claude/bold-ritchie-ledi8j 2>&1 | grep -iE "error|rejected|fatal" || echo "pushed $(git log --oneline -1)"
+
+# keep one background loop that repeats this script every 15 min while the container lives
+if [ -z "$KEEP_ALIVE_LOOP" ] && ! pgrep -f "[k]eep_alive_loop" >/dev/null; then
+  nohup setsid bash -c 'while sleep 900; do KEEP_ALIVE_LOOP=1 bash scripts/keep_alive.sh >> /tmp/keep_alive.out 2>&1; done' keep_alive_loop >/dev/null 2>&1 9>&- &
+  echo "started 15-min loop"; fi
