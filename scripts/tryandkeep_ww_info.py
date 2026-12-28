@@ -6,6 +6,7 @@ source HN was constant over the pairs used, 'constant HN' = the source varied bu
 Last, on the input streams alone: share of channels that never change within P pairs taken every S steps.
 Usage: OMP_NUM_THREADS=1 python scripts/tryandkeep_ww_info.py --log PATH"""
 import argparse
+import dataclasses
 import os
 import sys
 import time
@@ -70,9 +71,11 @@ def varied(net, i, ids, is_u):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--log", required=True)
+    ap.add_argument("--offer-tk", dest="tk", type=int, default=CFG.offer_tk, help="pairs P (one every tk_every steps)")
     a = ap.parse_args()
-    log = S.K.Log(a.log)
-    S.CFG = CFG
+    log, CFG_ = S.K.Log(a.log), dataclasses.replace(CFG, offer_tk=a.tk)
+    S.CFG = CFG_
+    log.say(f"info config pairs {CFG_.offer_tk} every {CFG_.tk_every} steps")
     orig, held, rows, streams = (TK.features, TK.offer_feats), [True], {}, []
 
     def feats(net, i, ids, w, is_u):
@@ -88,7 +91,7 @@ def main():
         return r
     for p in range(5):
         th, sp, sc = S.theta(p, seed=4242, n1=3)
-        net, env, t0 = G.Net(CFG, p), Env(DEV_SEED), time.time()
+        net, env, t0 = G.Net(CFG_, p), Env(DEV_SEED), time.time()
         TK.features, TK.offer_feats = feats, offer
         try:
             r = C.live(net, env, CFG.T_d, None, 2, th, sp)[0]

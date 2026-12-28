@@ -222,6 +222,8 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--log", default="")
     p.add_argument("--resume", type=int, default=1)
+    p.add_argument("--save-parents", dest="save_parents", type=int, default=0,
+                   help="1: after every iteration write the parents, best first, to <log>_parents/it<k>.npy (log only)")
     p.add_argument("--scale-fit", dest="scale_fit", default="", help='e.g. "16,32" (see doc)')
     p.add_argument("--init-theta", dest="init_theta", default="", help="*_ckpt.npz or *_theta.npy")
     p.add_argument("--fit-refine", dest="fit_refine", type=int, default=0, help="BPTT steps (charlm, see doc)")
@@ -362,6 +364,14 @@ def main():
                 f"{ev / max(sum(r['hn_steps'] for r in rs), 1):.5f} gate_fl/fwd_dev "
                 f"{sum(r['gate_fl'] for r in rs) / sum(r['fwd_dev'] for r in rs):.3f}")
 
+    def pstr(rs):
+        """--offer-tk, closed loop (log only): motors with a path from the input, top parent's nets and all candidates."""
+        if "paths" not in rs[0]:
+            return ""
+        one = [f"{r['paths']['reached']}/{r['paths']['motors']}" for r in rs]
+        return (f" | motors reached from input: top {' '.join(one[:K])} pop {' '.join(one[K:])} | top ch/motor "
+                f"{np.mean([r['paths']['ch_per_motor'] for r in rs[:K]]):.1f}")
+
     def account(res, es_fl):
         for r in res:
             cum["fwd"] += r["fwd"]
@@ -423,6 +433,10 @@ def main():
         top = res[:K]                                         # last generation's top parent (first size)
         sfs = sf_str(res, per)
         es.tell(sc)
+        if a.save_parents:
+            d = a.log.replace(".log", "_parents")
+            os.makedirs(d, exist_ok=True)
+            np.save(f"{d}/it{it}.npy", np.array(es.parents))
         account(res, es.flops())
         sfs = rf_str(res, top) + sfs + (GGM.it_str(gg, es, cands, res, cfgs, fit_idx, K) if gg else "")
 
@@ -465,7 +479,7 @@ def main():
                 f"{np.mean([r['N'] for r in res]):.0f} max {max(r['N'] for r in res)} | "
                 f"learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum {cum['learn'] / cum['fwd_dev']:.3f} "
                 f"learn/fwd ep {learn_ep / fwd_ep:.3f} readout/fwd cum "
-                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
+                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)}{pstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
         if cfg.task == "xtask":
