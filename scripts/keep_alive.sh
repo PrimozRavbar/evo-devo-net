@@ -37,6 +37,9 @@ sq() {  # sq <seed>
 xt() {  # xt <name> <seed> <iters>: 6-task cross-task run from the SQGG s0 genome (audited 2026-12-28)
   local L=runs/xtask/$1
   job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task xtask --xtasks shd,gsc,waterworld,fourrooms,breakout,freeway --sq-fit 600 --sq-val 300 --xt-k 0 ${COMMON/CLGRP_charlm_screen_s0_theta.npy/..\/seqcls\/SQGG_screen_s0_theta.npy} --in-cols 16 --in-C 5 --sigma 0.15 --eval-seeds 1 --iters $3 --seed $2 --log $L.log; }
+L=runs/closed/CONTROL_twins_ww_s1.log
+[ -e runs/closed/ww_gg_screen_s1_ckpt.npz ] && grep -q "^TEST top parent" runs/closed/ww_gg_screen_s1.log && \
+  job $L "^RESULT.*stats: " "closed_twins.py --log runs/closed/ww_gg_screen_s1.log" $L python scripts/closed_twins.py --log runs/closed/ww_gg_screen_s1.log --episodes 30 --draws 3
 xt XT6_start 0 0
 xt XT6_screen_s0 0 10
 xt XT6_screen_s1 1 10
@@ -56,7 +59,7 @@ sq 2
 sq 3
 
 # commit only these run files (never other staged work), then push
-for f in runs/seqcls/CONTROL_*.log runs/seqcls/SQGG_*_size*.log; do [ -e $f ] && RUNF+=($f); done
+for f in runs/seqcls/CONTROL_*.log runs/seqcls/SQGG_*_size*.log runs/closed/CONTROL_*.log; do [ -e $f ] && RUNF+=($f); done
 git add -f "${RUNF[@]}"
 if ! git diff --cached --quiet -- "${RUNF[@]}"; then git commit -q -m "Run logs and checkpoints" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01CzejypRDcymkmy4qEUasoN" -- "${RUNF[@]}"; fi

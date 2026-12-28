@@ -6,6 +6,8 @@ Grows the genome's net exactly as the reported TEST, freezes it, and scores it a
            whole input vectors permuted over HNs
   stats: random cells given only population numbers of the grown net (mean |w|, mean |w_u|, sign / tag / type
          fractions, fan-in per HN, mean bias, mean rate); leaks as newborn
+  seednet: the undeveloped seed net. With the evolved lifelong gene on, every arm also runs as <arm>+life: the policy
+  keeps editing during scoring (as the reported TEST does), from that starting net.
 Usage: python scripts/closed_twins.py --log runs/closed/ww_gg_screen_s1.log --episodes 50 --draws 5"""
 import argparse
 import os
@@ -30,14 +32,18 @@ def grow(log):
     th, cfg, spec = GG.GeneSpace(base).resolve(load_theta(log)[0], base)
     net = G.Net(cfg, 0)
     n_out = CLP.TASKS[cfg.task]["n_out"]
-    C.live(net, CLP.make(cfg.task, C.CLOSED_DEV_TEST_SEED), cfg.T_d, None, n_out, th, spec)
+    t = C.live(net, CLP.make(cfg.task, C.CLOSED_DEV_TEST_SEED), cfg.T_d, None, n_out, th, spec)[3]
     net.frozen_flag = True
+    net.go = (th, spec, t)                              # for the lifelong arms
     return net, n_out
 
 
 def twin(log, arm, seed):
     net, n_out = grow(log)
-    if arm == "grown":
+    if arm == "grown" or arm == "seednet":
+        if arm == "seednet":
+            net = G.Net(net.cfg, 0)
+            net.frozen_flag = True
         return net, n_out
     rng, A = np.random.default_rng(seed + 777), np.flatnonzero(net.alive)
     m = np.zeros(net.src.shape, bool)
@@ -88,10 +94,15 @@ def main():
     ap.add_argument("--draws", type=int, default=5)
     a = ap.parse_args()
     res = {}
-    for arm in ("grown", "rewire", "shuffle", "stats"):
-        for d in range(1 if arm == "grown" else a.draws):
-            net, n_out = twin(a.log, arm, d)
-            r = C.live(net, CLP.make(net.cfg.task, EVAL_SEED), 0, a.episodes, n_out)[0]
+    life = twin(a.log, "seednet", 0)[0].cfg.lifelong
+    print(f"CONTROL twins {a.log} evolved lifelong gene {life}", flush=True)
+    arms = ["grown", "seednet", "rewire", "shuffle", "stats"]
+    for arm in (["grown+life", "rewire+life", "shuffle+life", "stats+life"] if life else []) + arms:
+        for d in range(1 if arm.split("+")[0] in ("grown", "seednet") else a.draws):
+            net, n_out = twin(a.log, arm.split("+")[0], d)
+            th, spec, t = net.go if arm.endswith("+life") else (None, None, 0)
+            net.frozen_flag = th is None
+            r = C.live(net, CLP.make(net.cfg.task, EVAL_SEED), 0, a.episodes, n_out, th, spec, t)[0]
             res.setdefault(arm, []).append(np.mean(r))
             print(f"CONTROL twins {net.cfg.task} {arm} draw {d} N {net.N} E {net.edges()} ret {np.mean(r):.3f} se "
                   f"{np.std(r) / np.sqrt(len(r)):.3f}", flush=True)
