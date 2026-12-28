@@ -46,7 +46,15 @@ ES SCREEN ON GSC (rule written 2026-12-28 before the GSC check or any ES run had
  --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout group --in-C 5 --in-cols 8 --protect-io 1 --offer 8 --offer-tk 32
  --tk-every 32 --pairs 4 --ga-mu 4 --eval-seeds 2 --workers 1 --seed S --iters 30
  --init-theta runs/trykeep/gsc_best_theta.npy --log runs/trykeep/ES_gsc_sS.log
- PASS = in BOTH seeds the final TEST accuracy is (i) at least 0.02 above the start policy's TEST under the same protocol and
- (ii) above all 19 yoked twins of the final net. Reported beside it, not part of the rule: random net N 1024 + trained head
- 0.736, GRU 0.8871, learn/fwd_dev (max, must be < 2x), N, and the step-4 controls. Pass -> 4 seeds and the game becomes a
- choice of the game gene (USER 2026-12-27: rules evolve with the policy). The screen itself has the game gene off.
+ RULE v2 (pre-launch audit: v1, "0.02 above the start on one net", would pass an unchanged genome ~30% of the time, because
+ the sd between developments of one genome is 0.022-0.029). Written before any ES run started:
+ a. Final genome = best of the 4 last parents by validation on 8 fresh net + development seeds.
+ b. Start and final genome are scored on TEST on the same 10 fresh net + development seeds. On the same seeds, one yoked
+    twin, one wperm and one inswap net per seed (CONTROL).
+ c. PASS (i) = paired mean gain final - start >= 0.02 AND one-sided paired t-test p <= 0.05, in BOTH runs.
+ d. PASS (ii) = final above yoked, wperm and inswap by the same paired test, in both runs. Only yoked beaten -> the claim is
+    "ES improved the genome", not "individual synapse choices matter".
+ The automatic TEST line of train_devnet is informative only. The scoring script needs an audit before it reads TEST.
+ Declared: the ES here is the project's elite (mu + lambda) ES with antithetic children, selection by rank of the return.
+ Report for every scored net: learn/fwd_dev (max must be < 2x), N. Beside it: random net N 1024 + trained head 0.736, GRU
+ 0.8871. Pass -> 4 seeds, and the game becomes a choice of the game gene (USER 2026-12-27). The screen has the gene off.
