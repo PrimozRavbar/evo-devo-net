@@ -1,0 +1,1 @@
+refine shd arm grown seed 0 lr 0.001 | N 254 synapses 6223 + 1270 in | trained params 48407 | epoch 0 (no backprop, ridge alpha 1e-09) acc_val 0.8161 acc_test 0.8463 flops 1.89e+11 | 34s
