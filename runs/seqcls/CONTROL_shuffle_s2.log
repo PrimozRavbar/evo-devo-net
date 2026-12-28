@@ -19,3 +19,11 @@ CONTROL shuffle: runs/seqcls/SQGG_screen_s2.log | N 256 E 154 tagged 82 | input 
   rewire draw 2 scale 1.0 acc_test 0.8251 acc_val 0.8050 | 68s
   rewire draw 3 scale 1.0 acc_test 0.8299 acc_val 0.8135 | 69s
   stats draw 1 scale 1.0 acc_test 0.7063 acc_val 0.5800 | 13s
+  stats draw 2 scale 1.0 acc_test 0.7257 acc_val 0.5261 | 13s
+  stats draw 3 scale 1.0 acc_test 0.7072 acc_val 0.6031 | 13s
+RESULT CONTROL intact acc_test mean 0.8220 each 0.8220
+RESULT CONTROL no_rec acc_test mean 0.8149 each 0.8149
+RESULT CONTROL newborn acc_test mean 0.6179 each 0.6307 0.6051 0.6179
+RESULT CONTROL shuffle_all acc_test mean 0.7300 each 0.7217 0.7279 0.7403
+RESULT CONTROL rewire acc_test mean 0.8266 each 0.8246 0.8251 0.8299
+RESULT CONTROL stats acc_test mean 0.7130 each 0.7063 0.7257 0.7072
