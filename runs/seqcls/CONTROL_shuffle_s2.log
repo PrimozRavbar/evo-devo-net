@@ -1,1 +1,8 @@
 CONTROL shuffle: runs/seqcls/SQGG_screen_s2.log | N 256 E 154 tagged 82 | input channels/HN mean 681.29 min 168 max 700 | |w| mean 1.212 | grown in 8s
+  intact acc_test 0.8220 acc_val 0.7964 | 80s
+  no_rec acc_test 0.8149 acc_val 0.7956 | 74s
+  newborn draw 0 scale 0.25 acc_test 0.5804 acc_val 0.4987 | 19s
+  newborn draw 0 scale 0.5 acc_test 0.5826 acc_val 0.4953 | 18s
+  newborn draw 0 scale 1.0 acc_test 0.6087 acc_val 0.5021 | 17s
+  newborn draw 0 scale 2.0 acc_test 0.6277 acc_val 0.5218 | 16s
+  newborn draw 1 scale 2.0 acc_test 0.6307 acc_val 0.5064 | 16s
