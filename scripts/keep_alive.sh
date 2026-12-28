@@ -60,9 +60,13 @@ tk 3 long_ 120
 if grep -q "^TEST top parent" runs/trykeep/ES_gsc_long_s2.log 2>/dev/null && grep -q "^TEST top parent" runs/trykeep/ES_gsc_long_s3.log 2>/dev/null; then
   job runs/trykeep/SCORE_gsc_long.log "^RESULT OVERALL (ii)" "SCORE_gsc_long.log" runs/trykeep/SCORE_gsc_long.out python scripts/tryandkeep_score.py --iters 120 --steps a,b,c --start runs/trykeep/gsc_best_theta.npy --runs runs/trykeep/ES_gsc_long_s2.log,runs/trykeep/ES_gsc_long_s3.log --log runs/trykeep/SCORE_gsc_long.log
 fi
+tf() {  # tf <seed> <A|B> <fit clips>: FIT SIZE TEST (docs/game_try_and_keep.md)
+  local L=runs/trykeep/ES_gsc_fit$2_s$1
+  job $L.log "^TEST top parent" "$L.log" $L.out env SEQCLS_ANY_PROTOCOL=1 python train_devnet.py --task seqcls --tasks gsc --sq-fit $3 --sq-val 1000 --H 16 --W 16 --T-d 4000 --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout group --in-C 5 --in-cols 8 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --pairs 4 --ga-mu 4 --eval-seeds 2 --workers 1 --seed $1 --iters 40 --init-theta runs/trykeep/ES_gsc_long_s2_theta.npy --log $L.log; }
 if grep -q "^TEST top parent" runs/trykeep/ES_ww_s0.log 2>/dev/null && grep -q "^TEST top parent" runs/trykeep/ES_ww_s1.log 2>/dev/null; then
   job runs/trykeep/SCORE_ww.log "^RESULT.*(ii) in every run" "tryandkeep_ww_score.py" runs/trykeep/SCORE_ww.out python scripts/tryandkeep_ww_score.py --steps a,b,c --start runs/trykeep/ww_start_theta.npy --runs runs/trykeep/ES_ww_s0.log,runs/trykeep/ES_ww_s1.log --log runs/trykeep/SCORE_ww.log
 fi
+for s in 4 5 6 7; do tf $s A 8000; tf $s B 600; done
 xt XT6_start 0 0
 xt XT6_screen_s0 0 10
 xt XT6_screen_s1 1 10

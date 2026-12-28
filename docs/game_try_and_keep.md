@@ -69,11 +69,15 @@ LONG GSC RUNS (written 2026-12-28 before launch): same command as the audited ES
  10 TEST developments are the same as in the first scoring. "Partners matter" may be claimed only if BOTH inswap and yoked are
  beaten in both runs, with the spectral radius of each arm beside it; wperm speaks only about placement within an HN.
 
-FIT SIZE TEST (written 2026-12-28 before launch; same game, only the ES score changes). Question: does ES with the readout fitted
- on 8000 clips improve a genome where the 600-clip score does not?
- Runs: from the final genome of ES_gsc_long_s2 (--init-theta), 40 iterations, ES seeds 4 and 5, two arms per seed:
+FIT SIZE TEST (written 2026-12-28 before launch, rule corrected by the auditor; same game, only the ES score changes). Question:
+ does ES with the readout fitted on 8000 clips improve a genome where the 600-clip score does not?
+ Runs: from the final genome of ES_gsc_long_s2 (--init-theta), 40 iterations, ES seeds 4-7, two arms per seed:
  A --sq-fit 8000 --sq-val 1000, B (reference) --sq-fit 600 --sq-val 1000. All other flags as ES_gsc_long.
- Logs runs/trykeep/ES_gsc_fitA_s4.log, _fitB_s4.log, _fitA_s5.log, _fitB_s5.log.
- Score: each run's top parent, 10 fresh nets (seeds shared by all arms), VALIDATION clips, readout fitted on 8000; TEST not read.
- PASS: A above B, paired one-sided p <= 0.05, in both seeds. Reported beside it: the start genome, the sparse random net with
- A's own counts, learn/fwd_dev, wall time. PASS -> a full run with arm A's score, then TEST. FAIL -> keep 600 clips.
+ Logs runs/trykeep/ES_gsc_fitA_s4.log ... _fitB_s7.log. All 8 run to full length and are reported.
+ Score: each run's top parent, 10 fresh nets (seeds shared by all arms and the start), VALIDATION clips, readout fitted on 8000.
+ The TEST line train_devnet.py prints at the end of each run is printed, not used.
+ PASS: over the 4 seeds, mean gain of A >= 0.02 over B AND over the start genome, each with a paired one-sided test over seeds
+ p <= 0.05. The claim holds "from this start" only. PASS -> a full run with arm A's score, then TEST. FAIL -> keep 600 clips.
+ Beside it: sparse random net with A's own counts, learn/fwd_dev, and the TOTAL ES bill (development + clip forward + ridge, all
+ evaluations). A and B have the same iterations, NOT the same cost: per evaluation A 1.07e10 ops / 5.1 s, B 3.19e9 / 1.8 s.
+ One A run costs ~1.0e13 ops, the whole GRU BPTT training (0.887) 8.9e12.
