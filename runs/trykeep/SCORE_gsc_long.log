@@ -1,0 +1,13 @@
+tryandkeep_score steps a,b,c cfg {"runs": ["ES_gsc_long_s2", "ES_gsc_long_s3"], "start": "3385a8c42f24ab58", "val": [990001, 8], "test": [990002, 10]}
+estimate on 1 core: step a 112 of 112 units left, 4 min | step b 90 of 90 units left, 15 min
+DATA {"key": "a_replay_ES_gsc_long_s2_c0_k0", "theta": "997a983e4550a54a", "score": 0.001312335958005209, "sec": 3.08}
+DATA {"key": "a_replay_ES_gsc_long_s2_c0_k1", "theta": "997a983e4550a54a", "score": 0.1450443694538182, "sec": 3.17}
+DATA {"key": "a_replay_ES_gsc_long_s2_c1_k0", "theta": "4c376e3bbe13853e", "score": -0.036182977127858985, "sec": 4.2}
+DATA {"key": "a_replay_ES_gsc_long_s2_c1_k1", "theta": "4c376e3bbe13853e", "score": 0.08880139982502187, "sec": 3.39}
+DATA {"key": "a_replay_ES_gsc_long_s2_c2_k0", "theta": "d6f34c03597c7712", "score": -0.02368453943257092, "sec": 2.7}
+DATA {"key": "a_replay_ES_gsc_long_s2_c2_k1", "theta": "d6f34c03597c7712", "score": 0.10754905636795403, "sec": 2.39}
+DATA {"key": "a_replay_ES_gsc_long_s2_c3_k0", "theta": "635053101c2e4504", "score": -0.04868141482314716, "sec": 2.69}
+DATA {"key": "a_replay_ES_gsc_long_s2_c3_k1", "theta": "635053101c2e4504", "score": 0.051306086739157576, "sec": 2.3}
+DATA {"key": "a_replay_ES_gsc_long_s2_c4_k0", "theta": "1c39c239c3b6f291", "score": -0.04868141482314716, "sec": 2.51}
+DATA {"key": "a_replay_ES_gsc_long_s2_c4_k1", "theta": "1c39c239c3b6f291", "score": 0.057555305586801664, "sec": 3.06}
+DATA {"key": "a_replay_ES_gsc_long_s2_c5_k0", "theta": "fce8696d4dfaaacc", "score": -0.01743532058492694, "sec": 2.88}
