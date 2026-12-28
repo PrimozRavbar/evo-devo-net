@@ -15,6 +15,9 @@ ES SCREEN (written before launch; rule corrected by the auditor). Same command a
      back to short intervals; the interval distribution is logged.
  (b) SCORE, look - long: "not worse" if the one-sided 95% lower bound is above -0.05; "worse" if the one-sided 95% upper bound is
      below 0; otherwise "undecided".
+     If both hold (a small but certain loss), the verdict is "worse" and "the same result for less" may not be said.
+     Welch test over run means (separate evolutions); paired bounds printed, not used.
+     Declared: ES_gsc_long_s2 / _s3 are scored on the same 10 TEST seeds in SCORE_gsc_long.log before this comparison is run.
  (c) MEMORY: final above mperm and above mzero, paired p <= 0.05, in every run -> "this genome depends on m", never "memory improves
      the game". Printed with looks per synapse; losing means little unless that is well above 1 (~1.4 at interval 4).
  "The same result for less" may be said only if (a) holds and (b) is "not worse". No launch before the scorer handles --look 1.
