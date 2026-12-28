@@ -4,7 +4,8 @@ its own development env seed, then frozen and scored on whole env episodes (G.da
   select  24 random policies (12 at init scale 1, 12 at scale 3; generator of scripts/tryandkeep_check.py), each developed
           on the same SEL[0] seeds and scored on the same SEL[1] episodes per net. Start policy = best mean return, NOTHING
           else. Logged beside it, never used: motors reached from the input, return with the input zeroed.
-          --export PATH writes its theta for train_devnet.py --init-theta.
+          --export PATH writes its theta for train_devnet.py --init-theta. --export-top K writes the K policies with the
+          best mean return (same criterion, best first; ties: lower policy number) to <log>_top<K>.npz for --init-parents.
   noise   sd of the return between episodes and between developments, and of the parent - child difference on common seeds
           (children = theta +/- sigma noise), for 2 random policies that are not among the 24, or for --theta PATH.
   sight   --run ES_LOG (made with --save-parents 1): for every saved iteration's top parent, on seeds no selection uses:
@@ -90,7 +91,7 @@ def line(u):
             f"max {max(u['learn_fwd_dev']):.2f}")
 
 
-def select(log, export):
+def select(log, export, top=0):
     us = [log.unit(f"sel_p{p}", lambda: unit(theta(p), seeds(SEL_STREAM, SEL[0]), SEL[1])) for p in range(N_POL)]
     m = [float(np.mean(u["ret"])) for u in us]
     for p, u in enumerate(us):
@@ -101,6 +102,15 @@ def select(log, export):
     if export:
         np.save(export, theta(b))
         log.say(f"exported theta of policy {b} -> {export}")
+    if top:
+        assert 1 <= top <= N_POL
+        o = np.argsort(-np.array(m), kind="stable")[:top]
+        f = os.path.splitext(log.path)[0] + f"_top{top}.npz"
+        np.savez(f, parents=np.array([theta(int(p)) for p in o]), policies=o, ret=np.array(m)[o])
+        for p in o:
+            log.say(f"top {top} policy {p}: {line(us[p])}")
+        log.say(f"exported the {top} policies with the best mean validation return {' '.join(map(str, o))} -> {f}; zeroed input and "
+                "motors reached were not used")
 
 
 def noise_step(log, path):
@@ -140,6 +150,7 @@ def main():
     ap.add_argument("--steps", required=True, choices=("select", "noise", "sight"))
     ap.add_argument("--log", required=True)
     ap.add_argument("--export", default="")
+    ap.add_argument("--export-top", dest="top", type=int, default=0, help="select: also write the best K policies (npz)")
     ap.add_argument("--theta", default="", help="noise: measure around this theta")
     ap.add_argument("--run", default="", help="sight: ES log (read only)")
     ap.add_argument("--every", type=int, default=5)
@@ -150,7 +161,7 @@ def main():
     assert not old or old[0].split(" cfg ")[1].strip() == cfg, "log of another config"
     log.say(f"tryandkeep_ww {a.steps} SEL {SEL} NOISE {NOISE} SIGHT {SIGHT} cfg {cfg}")
     if a.steps == "select":
-        select(log, a.export)
+        select(log, a.export, a.top)
     elif a.steps == "noise":
         noise_step(log, a.theta)
     else:
