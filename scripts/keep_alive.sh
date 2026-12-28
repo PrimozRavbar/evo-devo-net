@@ -44,6 +44,7 @@ tk() {  # tk <seed> [name] [iters] [extra flags]: TRY-AND-KEEP ES screen on GSC 
   local L=runs/trykeep/ES_gsc_${2:-}s$1
   job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task seqcls --tasks gsc --sq-fit 600 --sq-val 300 --H 16 --W 16 --T-d 4000 --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout group --in-C 5 --in-cols 8 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --pairs 4 --ga-mu 4 --eval-seeds 2 --workers 1 --seed $1 --iters ${3:-30} ${4:-} --init-theta runs/trykeep/gsc_best_theta.npy --log $L.log; }
 job runs/trykeep/RANGE_gsc.log "^DONE" "RANGE_gsc.log" runs/trykeep/RANGE_gsc.out python scripts/partner_range_check.py --logs runs/trykeep/ES_gsc_long_s2.log,runs/trykeep/ES_gsc_long_s3.log --out runs/trykeep/RANGE_gsc.log
+job runs/trykeep/RANGE_ww_reach.log "^DONE" "RANGE_ww_reach.log" runs/trykeep/RANGE_ww_reach.out python scripts/ww_reach_check.py --out runs/trykeep/RANGE_ww_reach.log
 tk 0
 tk 1
 # score both runs (RULE v2, script audited 2026-12-28) once both have finished
