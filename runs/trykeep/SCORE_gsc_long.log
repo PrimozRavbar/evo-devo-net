@@ -15,3 +15,10 @@ DATA {"key": "a_replay_ES_gsc_long_s2_c5_k1", "theta": "fce8696d4dfaaacc", "scor
 DATA {"key": "a_replay_ES_gsc_long_s2_c6_k0", "theta": "47d360de7f9564b5", "score": -0.02368453943257092, "sec": 2.56}
 DATA {"key": "a_replay_ES_gsc_long_s2_c6_k1", "theta": "47d360de7f9564b5", "score": 0.04505686789151349, "sec": 2.95}
 DATA {"key": "a_replay_ES_gsc_long_s2_c7_k0", "theta": "8a600492844e2af9", "score": -0.02993375828021501, "sec": 2.05}
+DATA {"key": "a_replay_ES_gsc_long_s2_c7_k1", "theta": "8a600492844e2af9", "score": 0.07005374328208973, "sec": 2.29}
+DATA {"key": "a_replay_ES_gsc_long_s2_c8_k0", "theta": "f7bdf18e82828616", "score": -0.06742907136607931, "sec": 1.98}
+DATA {"key": "a_replay_ES_gsc_long_s2_c8_k1", "theta": "f7bdf18e82828616", "score": 0.026309211348581444, "sec": 1.91}
+DATA {"key": "a_replay_ES_gsc_long_s2_c9_k0", "theta": "122ce2354f525ab2", "score": -0.08617672790901136, "sec": 2.3}
+DATA {"key": "a_replay_ES_gsc_long_s2_c9_k1", "theta": "122ce2354f525ab2", "score": 0.09505061867266586, "sec": 2.29}
+DATA {"key": "a_replay_ES_gsc_long_s2_c10_k0", "theta": "a50e8cdcb6537685", "score": -0.09242594675665544, "sec": 3.03}
+DATA {"key": "a_replay_ES_gsc_long_s2_c10_k1", "theta": "a50e8cdcb6537685", "score": 0.032558430196225424, "sec": 2.13}
