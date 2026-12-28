@@ -1,3 +1,4 @@
 CONTROL shuffle: runs/seqcls/SQGG_screen_s0.log | N 254 E 6223 tagged 5126 | input channels/HN mean 5.00 min 5 max 5 | |w| mean 1.445 | grown in 6s
   stats draw 1 scale 1.0 acc_test 0.8242 acc_val 0.7827 | 85s
 CONTROL shuffle: runs/seqcls/SQGG_screen_s0.log | N 254 E 6223 tagged 5126 | input channels/HN mean 5.00 min 5 max 5 | |w| mean 1.445 | grown in 2s
+  stats draw 1 scale 1.0 acc_test 0.8242 acc_val 0.7827 | 23s
