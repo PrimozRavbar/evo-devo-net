@@ -66,7 +66,7 @@ def tc_rate(z):
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
                  delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False,
-                 mi=False, offer=False, twocomp=False):
+                 mi=False, offer=False, twocomp=False, offer_feat=OFFER_FEAT):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
@@ -76,6 +76,7 @@ class Spec:
         self.ingate = bool(ingate)                           # + syn-head type-flip logit (input)
         self.mi = bool(mi)                                   # --mi: branch tags A/B + per-HN g
         self.offer = bool(offer)                             # --offer: synapse-offer head
+        self.offer_feat = offer_feat                         # features per candidate (--offer-tk: 6)
         self.tc = bool(twocomp)                              # --twocomp: slow trace c, per-synapse tags
         assert not twocomp or (syn and not mi and not offer and not delay and not stf), \
             "--twocomp: syn, no mi/offer/delay/stf"
@@ -142,13 +143,13 @@ class Spec:
             self.syn_flops += 2 * sh + 2 * sh + 1 + hash_cost(1, self.cheap) + 6 + 1
         self.offer_flops = 0
         if self.offer:
-            # APPENDED blocks (every old param keeps its index): Vo (OFFER_FEAT, sh), Vout (sh, 2),
+            # APPENDED blocks (every old param keeps its index): Vo (offer_feat, sh), Vout (sh, 2),
             # bout (2,) -> [accept logit, initial weight]; first layer shares hp = h @ Vh + c1.
             sh = syn_hidden
-            self.shapes += [(OFFER_FEAT, sh), (sh, 2), (2,)]
+            self.shapes += [(offer_feat, sh), (sh, 2), (2,)]
             # per candidate: feat@Vo 2F sh, + hp sh, tanh 2 sh, out 2 sh 2 + 2, sigmoid 4,
             # 1 uniform, compare 1, clip 2
-            self.offer_flops = (2 * OFFER_FEAT * sh + sh + 2 * sh + 2 * sh * 2 + 2 + 4
+            self.offer_flops = (2 * offer_feat * sh + sh + 2 * sh + 2 * sh * 2 + 2 + 4
                                 + hash_cost(1, self.cheap) + 1 + 2)
         self.P = sum(int(np.prod(s)) for s in self.shapes)
         self.n_mi = self.P - self.P_base                     # appended params (--mi / --offer / --twocomp)
@@ -171,7 +172,8 @@ class Spec:
             return np.zeros(0)
         sh = self.shapes[self.mi_idx][1]
         rng = np.random.default_rng([OFFER_INIT_SEED])
-        return np.concatenate([rng.standard_normal((OFFER_FEAT, sh)).ravel() / np.sqrt(OFFER_FEAT),
+        F = self.offer_feat
+        return np.concatenate([rng.standard_normal((F, sh)).ravel() / np.sqrt(F),
                                rng.standard_normal((sh, 2)).ravel() / np.sqrt(sh), [OFFER_ACC_B0, 0.0]])
 
     def tc_init(self):

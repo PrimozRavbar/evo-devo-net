@@ -66,6 +66,8 @@ def act(net, y, t, discrete):
 
 def reset_state(net):
     """Episode start: zero the dynamic state (not the structure / parameters)."""
+    if net.tk:
+        net.tk_ep = 0                                       # no history pair across episodes
     net.x[:] = 0.0
     if net.nm:
         net.X[:] = 0.0
@@ -101,6 +103,8 @@ def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
         ro += fl + fa
         u, r, done = env.step(y)
         net.da += DA_RATE * (r - net.da)
+        if net.tk and not net.frozen_flag:                  # dopamine is an HN obs: 3 per step
+            net.cnt["obs"] += 3
         R += r
         steps += 1
         if theta is not None:
