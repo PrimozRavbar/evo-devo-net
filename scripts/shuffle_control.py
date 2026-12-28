@@ -128,6 +128,17 @@ def arm(p, net, name, seed, scale=1.0):
         for i in range(n):
             nz = np.flatnonzero(p["wu"][i])
             p["wu"][i, nz] = p["wu"][i, rng.permutation(nz)]
+    if name == "wu_profile":         # channel profile shared by all HNs kept (own gain); each HN's deviation from it permuted
+        mk, W = p["wu"] != 0, p["wu"]
+        mean = W.sum(0) / np.maximum(mk.sum(0), 1)
+        for i in range(n):
+            nz = np.flatnonzero(mk[i])
+            g = float(W[i, nz] @ mean[nz] / max(mean[nz] @ mean[nz], 1e-12))
+            W[i, nz] = g * mean[nz] + (W[i, nz] - g * mean[nz])[rng.permutation(len(nz))]
+    if name == "wu_shift":           # each HN's vector rolled over its own channels: smoothness kept, channel identity lost
+        for i in range(n):
+            nz = np.flatnonzero(p["wu"][i])
+            p["wu"][i, nz] = np.roll(p["wu"][i, nz], rng.integers(len(nz) // 8, max(len(nz) - len(nz) // 8, len(nz) // 8 + 1)))
     if name == "wu_random":          # grown cells and wiring; input weights redrawn: own mean |w_u|, random signs
         nz = p["wu"] != 0
         mu = np.abs(p["wu"]).sum(1, keepdims=True) / np.maximum(nz.sum(1, keepdims=True), 1)
