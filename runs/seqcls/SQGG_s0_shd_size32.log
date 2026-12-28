@@ -1,0 +1,2 @@
+CONTROL shuffle: runs/seqcls/SQGG_screen_s0.log | N 1014 E 50877 tagged 35004 | input channels/HN mean 5.00 min 5 max 5 | |w| mean 1.650 | grown in 57s
+  grown size 32 N 1014 learn/fwd_dev 0.483 acc_test 0.8476 acc_val 0.6972 | 218s
