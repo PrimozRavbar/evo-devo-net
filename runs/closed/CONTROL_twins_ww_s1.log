@@ -6,3 +6,12 @@ CONTROL twins waterworld rewire draw 1 N 256 E 980 ret 85.046 se 7.764
 CONTROL twins waterworld rewire draw 2 N 256 E 980 ret 85.046 se 7.764
 CONTROL twins waterworld shuffle draw 0 N 256 E 980 ret 64.637 se 6.190
 CONTROL twins waterworld shuffle draw 1 N 256 E 980 ret 88.882 se 7.931
+CONTROL twins waterworld shuffle draw 2 N 256 E 980 ret 94.152 se 7.849
+CONTROL twins waterworld stats draw 0 N 256 E 980 ret 85.892 se 7.788
+CONTROL twins waterworld stats draw 1 N 256 E 980 ret 69.176 se 7.444
+CONTROL twins waterworld stats draw 2 N 256 E 980 ret 71.487 se 8.897
+RESULT CONTROL twins runs/closed/ww_gg_screen_s1.log grown: mean 85.046 each 85.05
+RESULT CONTROL twins runs/closed/ww_gg_screen_s1.log seednet: mean 80.556 each 80.56
+RESULT CONTROL twins runs/closed/ww_gg_screen_s1.log rewire: mean 85.046 each 85.05 85.05 85.05
+RESULT CONTROL twins runs/closed/ww_gg_screen_s1.log shuffle: mean 82.557 each 64.64 88.88 94.15
+RESULT CONTROL twins runs/closed/ww_gg_screen_s1.log stats: mean 75.518 each 85.89 69.18 71.49
