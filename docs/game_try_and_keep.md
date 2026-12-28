@@ -58,3 +58,9 @@ ES SCREEN ON GSC (rule written 2026-12-28 before the GSC check or any ES run had
  Declared: the ES here is the project's elite (mu + lambda) ES with antithetic children, selection by rank of the return.
  Report for every scored net: learn/fwd_dev (max must be < 2x), N. Beside it: random net N 1024 + trained head 0.736, GRU
  0.8871. Pass -> 4 seeds, and the game becomes a choice of the game gene (USER 2026-12-27). The screen has the gene off.
+
+LONG GSC RUNS (written 2026-12-28 before launch): same command as the audited ES screen, only --iters 120 instead of 30 and new
+ ES seeds 2 and 3; logs runs/trykeep/ES_gsc_long_s2.log, _s3.log. Question: nets reach the N 256 cap within ~30 iterations; does
+ ES keep improving after that, and does partner / weight placement start to matter? RULE v2 unchanged ((i) vs the same start
+ genome, (ii) vs yoked, wperm, inswap; both runs). Extra line, reported whatever it says: final mean vs the random net N 1024
+ + trained head (0.736). Scoring needs the script to accept --iters 120 (flag only), re-audited before it reads TEST.
