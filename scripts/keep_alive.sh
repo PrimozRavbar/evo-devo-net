@@ -24,10 +24,10 @@ job() {  # job <log> <finished-pattern> <unique process pattern> <stdout file> <
   local log=$1 fin=$2 pat=$3 out=$4; shift 4
   for e in .log _ckpt.npz _theta.npy; do [ -e "${log%.log}$e" ] && RUNF+=("${log%.log}$e"); done
   if grep -q "$fin" "$log" 2>/dev/null; then echo "FINISHED  $log"
-  elif pgrep -f -- "$pat" >/dev/null; then echo "ALIVE     $log"
+  elif pgrep -f -- "^python .*$pat" >/dev/null; then echo "ALIVE     $log"
   elif [ "$(pgrep -fc '^python (train_devnet|scripts/)')" -ge $MAXP ]; then echo "QUEUED    $log"; return
   else echo "LAUNCH    $log"; nohup setsid "$@" >> "$out" 2>&1 9>&- & sleep 20
-    pgrep -f -- "$pat" >/dev/null || { echo "FAILED TO START $log"; tail -n 3 "$out"; }; fi
+    pgrep -f -- "^python .*$pat" >/dev/null || { echo "FAILED TO START $log"; tail -n 3 "$out"; }; fi
   echo "    $(date -r "$log" '+last write %F %T') | $(tail -n 1 "$log" | cut -c1-160)"; }
 
 COMMON="--game-gene 1 --H 16 --W 16 --R 4 --FI 16 --IN0 0.5 --W-WIRE 1.0 --DW 0.5 --WMAX 2.0 --in-vec 1 --in-gate 1 --in-layout group --syn-head 1 --syn-hidden 4 --gate 1 --gate-syn 1 --hidden 8 --K 100 --WIN 10 --T-d 2000 --init-theta runs/devnet/CLGRP_charlm_screen_s0_theta.npy --rs-init 0 --pairs 4 --ga-mu 4 --workers 1"
