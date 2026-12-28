@@ -1,4 +1,4 @@
-# Game OUTPUT ZONE (design v1, 2026-12-28; needs a design audit; not built, not run)
+# Game OUTPUT ZONE (design v1, 2026-12-28; design audit FAIL; ON HOLD: needs the USER's yes, see docs/brief.md; not built)
 Reason (general, about the task interface): so far the trained ridge head reads every HN, so any large set of random cells
 already gives good features (random nets: SHD 0.82-0.85, GSC 0.736) and connections are optional. In standard networks and
 in closed-loop tasks the outside world reads a fixed set of output units, and signals must travel through the net to them.
