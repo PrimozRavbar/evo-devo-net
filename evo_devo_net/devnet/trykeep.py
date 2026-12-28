@@ -10,7 +10,7 @@ HISTORY: one adjacent same-episode pair (t-1, t) per block of S steps, at a hash
 next step with a same-episode predecessor if an env episode has just started, else the block has no pair). Each HN
 stores (x(t-1), x(t), drive(t)); input HNs store (u(t-1), u(t)) of the channels of their own I/O mask, one shared copy
 per channel. Ring of P pairs, with a running sum and sum of squares per ring. A synapse uses the pairs both ends were
-alive for, n = min(P, own pairs, source pairs). There is no dense history (hist / uhist are neither written nor charged).
+alive for, n = min(P, own pairs, source pairs). Speech streams (shd / gsc): a clip counts as an env episode. There is no dense history (hist / uhist are neither written nor charged).
 HN obs: the usual 16, with mean / sd / lag-1 from the pairs, src corr mean / max and u corr from the held-synapse corrs,
 lag-10 autocorr = 0 (not observable from pairs); + obs 16 = global dopamine.
 COST (all in cnt["obs"], split in cnt["tk_fl"]): per pair, 7 per stored value (write 1, running sum 2, sum of
@@ -25,6 +25,7 @@ from evo_devo_net.genome.policy import hash_uniform
 
 TK_FEAT = 6
 VAR0 = 1e-10                          # variance below this: constant signal, corr 0
+SPEECH = ("shd", "gsc")               # --task shd | gsc | seqcls (its members): readout = ridge, no motor HNs, dopamine 0
 TK_STREAM = 733_000_003               # hash stream of the pair offsets
 
 
@@ -34,8 +35,9 @@ def init(net):
     assert c.offer and not c.gate and not c.gate_syn and not c.in_gate and not c.twocomp and not c.nm_k \
         and not c.birth_order and not c.syn_off and not c.obs_proj and c.signal == "none", \
         "--offer-tk: --offer, plain neuron, no gate / gate-syn / in-gate / twocomp / nm / birth-order / syn-off / obs-proj"
-    assert CLP.is_closed(c.task) and c.protect_io == 1 and c.n_seed_out >= CLP.TASKS[c.task]["n_out"], \
-        "--offer-tk: closed-loop task, --protect-io 1 and every motor group seeded (--n-seed-out >= actions)"
+    assert c.protect_io == 1 and (c.task in SPEECH and c.n_seed_out == 0 or CLP.is_closed(c.task)
+                                  and c.n_seed_out >= CLP.TASKS[c.task]["n_out"]), \
+        "--offer-tk: --protect-io 1; closed-loop task with every motor group seeded, or shd / gsc without motor HNs"
     assert c.offer_tk >= 2 and c.tk_every >= 2
     P = c.offer_tk
     net.tk_x = np.zeros((net.cap, 3, P))                    # x(t-1), x(t), drive(t)
@@ -49,6 +51,12 @@ def init(net):
     net.tk_off, net.tk_done = 0, True
     net.tk_pu = np.zeros(net.din)
     net.cnt.update(tk_fl=0.0, tk_pairs=0, tk_store=0.0, tk_corr=0.0)
+
+
+def clip_starts(net, ds):
+    """Clip starts of the module's dev_stream (whole clips of T_BINS frames, concatenated; the net's state is NOT reset at
+    a clip start, as in every seqcls development). None without the flag: the old call, unchanged."""
+    return np.arange(net.cfg.T_d) % ds.T_BINS == 0 if net.tk else None
 
 
 def born(net, i):

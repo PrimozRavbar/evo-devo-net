@@ -34,3 +34,9 @@ PRE-CHECK v2, fixed before building:
  input synapses, 42% of recurrent candidates, 12% of held recurrent synapses, because untrained nets lose the ball after
  6-11 steps and see almost the same episode again and again. A FAIL therefore means "no usable evidence during
  development", not "the game does not work".
+
+SPEECH VERSION (cbfa947; written before the check was run): same rules on GSC first, SHD second; ridge readout unchanged.
+Informativeness (5 random policies): share of all-zero correlations GSC 0.6-12.5%, SHD 5-34% (Breakout input side: 89-92%).
+learn/fwd_dev GSC 1.20-1.60, SHD 1.43-1.80. PASS = above EVERY one of 19 equally selected yoked twins AND above the random
+net + trained head (GSC 0.736). The two parts are reported separately: untrained policies grow only N 9-124, so missing the
+absolute bar says little; "above every twin" is the question this check asks. One pre-check of random policies, p <= 0.05.
