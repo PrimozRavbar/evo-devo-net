@@ -35,7 +35,7 @@ from evo_devo_net.genome.es import ep_seed  # noqa: E402
 
 VAL, TEST = (8, 4), (10, 10)                               # (developments, episodes per net)
 VAL_STREAM, TEST_STREAM = 990_014, 990_015                 # first argument of ep_seed; ES runs use --seed (0, 1)
-RUN = dict(pairs=4, ga_mu=4, eval_seeds=8, iters=30, sigma=V.SIGMA, game_gene=None, scale_fit="", save_parents=1, rs_init=0)
+RUN = dict(pairs=4, ga_mu=4, eval_seeds=8, iters=30, sigma=V.SIGMA, game_gene=None, scale_fit="", save_parents=1)
 N_VAL_ES = 2                                               # --n-val of the ES
 MIN_GAIN, BLIND, ALPHA, MAX_COST, PPO = 15.0, 85.0, 0.05, 2.0, 145.6
 ARMS = ("zeroed", "yoked", "wperm", "layerswap")
