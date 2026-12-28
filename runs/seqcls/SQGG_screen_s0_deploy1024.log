@@ -1,0 +1,1 @@
+DEPLOY theta runs/seqcls/SQGG_screen_s0_theta.npy | H 32 W 32 in_cols 32 T_d 8000 K 100 task seqcls | N 1014 E 50877 P 314 N/P 3.23 T_d_decoded 8000 nm_k 4 | shd: acc_test 0.8476 acc_val 0.6972 step0 0.6312 N 1014 gsc: acc_test 0.5503 acc_val 0.5631 step0 0.1981 N 864 | mean norm test 0.5227 (dev net + ridge only) | learn/fwd_dev 0.481 readout/fwd 8.53 | 1079s

@@ -2,3 +2,5 @@ refine shd arm grown seed 0 lr 0.001 | N 254 synapses 6223 + 1270 in | trained p
   epoch 1 loss 0.082 acc_val 0.7725 acc_test 0.8348 train flops 3.33e+11 | 122s
   epoch 2 loss 0.066 acc_val 0.7665 acc_test 0.8317 train flops 4.76e+11 | 204s
   epoch 3 loss 0.061 acc_val 0.7767 acc_test 0.8472 train flops 6.2e+11 | 278s
+  epoch 4 loss 0.060 acc_val 0.7767 acc_test 0.8366 train flops 7.64e+11 | 351s
+  epoch 5 loss 0.057 acc_val 0.7853 acc_test 0.8481 train flops 9.07e+11 | 424s
