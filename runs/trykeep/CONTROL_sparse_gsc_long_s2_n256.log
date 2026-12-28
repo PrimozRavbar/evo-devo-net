@@ -1,0 +1,11 @@
+CONTROL sparse random net, counts of runs/trykeep/ES_gsc_long_s2.log: N 256 E 870 E_in 307
+  draw 0 rho 0.9 in 1.0 leak 0.5 acc_val 0.5529 acc_test 0.5305 fwd_step 4402
+  draw 0 rho 0.95 in 1.0 leak 0.2 acc_val 0.5812 acc_test 0.5685 fwd_step 4402
+  draw 0 rho 0.99 in 0.5 leak 0.1 acc_val 0.5948 acc_test 0.5771 fwd_step 4402
+  draw 1 rho 0.9 in 1.0 leak 0.5 acc_val 0.5593 acc_test 0.5349 fwd_step 4402
+  draw 1 rho 0.95 in 1.0 leak 0.2 acc_val 0.5996 acc_test 0.5719 fwd_step 4402
+  draw 1 rho 0.99 in 0.5 leak 0.1 acc_val 0.5876 acc_test 0.5685 fwd_step 4402
+  draw 2 rho 0.9 in 1.0 leak 0.5 acc_val 0.5515 acc_test 0.5358 fwd_step 4402
+  draw 2 rho 0.95 in 1.0 leak 0.2 acc_val 0.5817 acc_test 0.5693 fwd_step 4402
+  draw 2 rho 0.99 in 0.5 leak 0.1 acc_val 0.5926 acc_test 0.5766 fwd_step 4402
+  draw 3 rho 0.9 in 1.0 leak 0.5 acc_val 0.5413 acc_test 0.5348 fwd_step 4402
