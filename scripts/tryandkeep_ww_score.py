@@ -33,7 +33,7 @@ from evo_devo_net.devnet import trykeep as TK  # noqa: E402
 from evo_devo_net.devnet.paths import layerswap  # noqa: E402
 from evo_devo_net.genome.es import ep_seed  # noqa: E402
 
-VAL, TEST = (8, 4), (10, 10)                               # (developments, episodes per net)
+VAL, TEST = (8, 4), (20, 5)                                # (developments, episodes per net)
 VAL_STREAM, TEST_STREAM = 990_014, 990_015                 # first argument of ep_seed; ES runs use --seed (0, 1)
 RUN = dict(pairs=4, ga_mu=4, eval_seeds=8, iters=30, sigma=V.SIGMA, game_gene=None, scale_fit="", save_parents=1)
 N_VAL_ES = 2                                               # --n-val of the ES
