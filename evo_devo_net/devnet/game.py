@@ -245,6 +245,9 @@ class Cfg:
                                       # from softmax(y / motor_temp) with the game's CRN hash uniforms (I/O rule)
     protect_io: int = 0               # 1: DIE refused (counted fail) for HNs in the input region (column < in_cols)
                                       # or, with n_seed_out > 0, the motor region (I/O layout rule; game gene)
+    xtasks: str = ""                  # --task xtask: member tasks (tasks2/xtask.py), comma separated
+    xt_k: int = 0                     # --task xtask ES fitness: members sampled per evaluation (0 = all); the
+                                      # subset is drawn from the episode seed (same for all candidates of an it)
     op_off: int = 0                   # bit op: op disabled (masked in the op head); EDIT_W also EDIT_SYN and
                                       # per-synapse edits (played as keep), CUT also per-synapse cuts
 

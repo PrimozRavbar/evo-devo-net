@@ -16,6 +16,14 @@ Tasks:
     never straddles two cells); 7 actions; reward 1 - 0.9 t / max_steps on success, else 0; max_steps
     100 / 640 / 845.
   waterworld: PettingZoo SISL waterworld_v4, 1 pursuer (tasks2/waterworld.py encoding, din 182), 2-d thrust.
+  breakout / freeway: MinAtar (sticky_action_prob 0.1, difficulty ramping on, all 6 actions, as the CONTROL
+    scripts/gapcheck_minatar.py); obs = the 10x10xC boolean state flattened (row, col, channel): din 400
+    (C 4) / 700 (C 7), one input group per pixel with --in-C C; reward as the game (+1 per brick / crossing).
+    Env episode k of seed s: Environment.seed((s * 1000 + k) mod 2^32) before reset (sticky draws + game randomness).
+  crafter: pip crafter 1.8 (Hafner 2021), Env(seed=s): 64x64x3 pixels average-pooled 4x4 -> 16x16x3 / 255
+    = din 768 (one group per pooled pixel with --in-C 3; the CONTROL refs used 2x2 -> 32x32x3), 17
+    actions, default reward (achievement unlocks + health change), length 10000; the k-th reset of an
+    env made with seed s is crafter's own deterministic (seed, episode) world.
 CONTROL references (runs/explore_gap/, seed 0, 15 min / 1 thread; ret50 = last 50 training episodes):
   fourrooms: PPO GRU64 0.596 (1.15M steps), random ESN256 + PPO head 0.243 at 500k steps.
   waterworld: PPO GRU64 +0.81, ESN256 + head -25.4, uniform random -148.0, zero thrust +18.73 (32 eps).
@@ -27,7 +35,11 @@ import numpy as np
 MG = {"fourrooms": "MiniGrid-FourRooms-v0", "doorkey8": "MiniGrid-DoorKey-8x8-v0",
       "memory13": "MiniGrid-MemoryS13Random-v0"}
 TASKS = {**{k: dict(din=500, n_out=7, discrete=True) for k in MG},
-         "waterworld": dict(din=182, n_out=2, discrete=False)}
+         "waterworld": dict(din=182, n_out=2, discrete=False),
+         "breakout": dict(din=400, n_out=6, discrete=True),
+         "freeway": dict(din=700, n_out=6, discrete=True),
+         "crafter": dict(din=768, n_out=17, discrete=True)}
+MINATAR = ("breakout", "freeway")
 
 
 def is_closed(task):
@@ -83,8 +95,53 @@ class WaterWorldEnv:
         return u[0], float(r[0]), bool(done)
 
 
+class MinAtarEnv:
+    def __init__(self, task, seed):
+        from minatar import Environment
+        self.env = Environment(task, sticky_action_prob=0.1)
+        self.seed, self.k = int(seed), 0
+
+    def reset(self):
+        self.env.seed((self.seed * 1000 + self.k) % (1 << 32))
+        self.k += 1
+        self.env.reset()
+        return self.env.state().astype(np.float64).ravel()
+
+    def step(self, y):
+        r, d = self.env.act(int(np.argmax(y)))
+        return self.env.state().astype(np.float64).ravel(), float(r), bool(d)
+
+
+class CrafterEnv:
+    def __init__(self, seed):
+        import crafter
+        self.env = crafter.Env(seed=int(seed))
+        # crafter picks the creature to despawn from a set (iteration order = object address), so equal seeds
+        # diverge; ordering by position makes an episode a function of (seed, actions), same probabilities.
+        orig = self.env._balance_chunk
+        self.env._balance_chunk = lambda chunk, objs: orig(
+            chunk, sorted(objs, key=lambda o: (type(o).__name__, *map(int, o.pos))))
+
+    @staticmethod
+    def enc(o):
+        return (o.reshape(16, 4, 16, 4, 3).mean((1, 3)) / 255.0).ravel()
+
+    def reset(self):
+        return self.enc(self.env.reset())
+
+    def step(self, y):
+        o, r, d, _ = self.env.step(int(np.argmax(y)))
+        return self.enc(o), float(r), bool(d)
+
+
 def make(task, seed):
-    return WaterWorldEnv(seed) if task == "waterworld" else MiniGridEnv(task, seed)
+    if task == "waterworld":
+        return WaterWorldEnv(seed)
+    if task in MINATAR:
+        return MinAtarEnv(task, seed)
+    if task == "crafter":
+        return CrafterEnv(seed)
+    return MiniGridEnv(task, seed)
 
 
 def readout_flops(n_motor, n_out):

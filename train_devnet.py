@@ -98,7 +98,7 @@ def test_score(cfg, r):
     """(name, value) of the task's main TEST score."""
     k = {"iclreg": "nmse_test", "dyck": "acc_test", "parity": "acc_test", "forage": "score_test",
          "suite": "s_test", "mg": "vpt_inst_test", "charlm": "acc_test", "smnist": "acc_test", "psmnist": "acc_test",
-         "sfmnist": "acc_test", "multi": "acc_test", "shd": "acc_test", "seqcls": "acc_test",
+         "sfmnist": "acc_test", "multi": "acc_test", "shd": "acc_test", "seqcls": "acc_test", "xtask": "s_test",
          **{t: "ret_test" for t in CLP.TASKS}}.get(cfg.task, "acc_test" if cfg.task.startswith("pop")
                                                        else "nrmse_test")
     return k, r[k]
@@ -184,6 +184,9 @@ def _work(job):
         return G.episode_smnist(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "shd":
         return G.episode_shd(th, _C["spec"], _C["cfg"], s, test=test)
+    if _C["cfg"].task == "xtask":
+        from evo_devo_net.devnet import xtask as XTG
+        return XTG.episode_xtask(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "seqcls":
         return G.episode_seqcls(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
@@ -280,6 +283,8 @@ def main():
                                 "seqcls_refs": {k: getattr(__import__("evo_devo_net.tasks2.seqcls", fromlist=["REFS"]), k)
                                                 for k in ("REFS", "REFS_TEST", "SQ_FIT", "SQ_VAL")}
                                 if cfg.task == "seqcls" else None,
+                                "xtask": __import__("evo_devo_net.tasks2.xtask", fromlist=["conf"]).conf()
+                                if cfg.task == "xtask" else None,
                                 "init_theta_src": a.init_theta or None,
                                 "fit_refine": dict(rcfg, sizes=[cfgs[i].H for i in fit_idx], clip=1.0,
                                                    fitness="val acc after BPTT refinement (mix w ridge val)",
@@ -461,6 +466,19 @@ def main():
                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
                 f"{time.time() - t1:.0f}s")
             continue
+        if cfg.task == "xtask":
+            from evo_devo_net.tasks2 import xtask as XT
+            ms = top[0]["members"]
+            tp = " ".join(f"{t} raw {np.mean([r['raw_' + t] for r in top]):+.4f} s "
+                          f"{np.mean([r['s_' + t] for r in top]):+.3f} N {np.mean([r['N_' + t] for r in top]):.0f}"
+                          for t in ms)
+            logit(f"it {it} top_parent s_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
+                f"| members {','.join(ms)} | top {tp} | top N {np.mean([r['N'] for r in top]):.0f} E "
+                f"{np.mean([r['E'] for r in top]):.0f} | pop N mean {np.mean([r['N'] for r in res]):.0f} max "
+                f"{max(r['N'] for r in res)} | learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum "
+                f"{cum['learn'] / cum['fwd_dev']:.3f} learn/fwd ep {learn_ep / fwd_ep:.3f} readout/fwd cum "
+                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | {time.time() - t1:.0f}s")
+            continue
         if cfg.task == "forage":
             logit(f"it {it} top_parent score_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
                 f"| top r2_val {np.mean([r['r2_val'] for r in top]):.4f} r2_cl_val "
@@ -590,6 +608,22 @@ def main():
             f"learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} learn/fwd {r['learn'] / r['fwd']:.3f} fwd_dev "
             f"{r['fwd_dev']:.3g} fwd {r['fwd']:.3g} calls {r['calls']} ops {r['ops']} syn_ops {r['syn_ops']} "
             f"readout/fwd {r['readout'] / r['fwd']:.3f} fwd_step {r['fwd_step']:.0f}{gstr([r])} "
+            f"| total {time.time() - t0:.0f}s")
+        if a.log:
+            np.save(a.log.replace(".log", "_theta.npy"), th)
+        if pool:
+            pool.close()
+        return
+    if cfg.task == "xtask":
+        from evo_devo_net.tasks2 import xtask as XT
+        per = " ".join(f"{t}: test {r['test_' + t]:+.4f} s_test {r['s_test_' + t]:+.3f} step0 {r['step0_' + t]:+.4f} "
+                       f"s_step0 {r['s_step0_' + t]:+.3f} val {r['raw_' + t]:+.4f} N {r['N_' + t]} E {r['E_' + t]} "
+                       f"refs RAND/BP {XT.REFS_TEST[t][0]}/{XT.REFS_TEST[t][1]}" for t in XT.members(cfg.xtasks))
+        log(f"TEST top parent HEADLINE xtask (seqcls: dev net + ridge, closed loop: motor HNs = actions, no "
+            f"trained head; fixed TEST seeds per member): {per} | mean s_test {r['s_test']:+.4f} mean s_step0 "
+            f"{r['s_step0_test']:+.4f} mean s_val {r['s_val']:+.4f} | P {spec.P} N/P {r['N'] / spec.P:.2f} | "
+            f"learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} learn/fwd {r['learn'] / r['fwd']:.3f} fwd_dev "
+            f"{r['fwd_dev']:.3g} fwd {r['fwd']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f}{gstr([r])} "
             f"| total {time.time() - t0:.0f}s")
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)

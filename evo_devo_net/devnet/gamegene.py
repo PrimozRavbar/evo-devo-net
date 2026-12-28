@@ -26,7 +26,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
 
 NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
-            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols")
+            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k")
 assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
 MARGIN = 0.5
 OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",
@@ -149,7 +149,8 @@ assert len({x.name for x in REGISTRY}) == len(REGISTRY)
 
 
 NM_TASKS = ("charlm", "shd", "gsc", "seqcls",  # shd: per-sample Net.frozen() (game.shd_query)
-            "fourrooms", "doorkey8", "memory13", "waterworld")   # closed loop: live Net.step (nm path)
+            "fourrooms", "doorkey8", "memory13", "waterworld",   # closed loop: live Net.step (nm path)
+            "breakout", "freeway", "crafter", "xtask")           # xtask: members are seqcls / closed loop
 
 
 def fix(d, base):
@@ -157,7 +158,8 @@ def fix(d, base):
     need --in-vec in the base game (else plain / 0 / full); nm_k > 0 -> twocomp heads, no mi / offer (nm only on NM_TASKS); in_gate needs gate_syn; offer -> sel_stab 0;
     in_layout group needs in_C | din (else in_C 1, which always divides); seed sizes <= H; in_cols <= W;
     obs_set ORs its mask into obs_off; signal != none -> obs projection on (identity start if the gene's
-    projection is off); nm_act only with nm_k > 0 (else tanh).
+    projection is off); nm_act only with nm_k > 0 (else tanh). --task xtask: in_C and the closed-loop
+    in_cols clamp are resolved per member (devnet/xtask.py), not here.
     (The game reads gate_win as min(gate_win, WIN).)"""
     d["obs_off"] |= OBS_SETS[d["_obs_set"]]
     if d["signal"] != "none":             # signals are read through the obs bank
@@ -174,11 +176,11 @@ def fix(d, base):
         d["in_gate"] = 0
     if d["offer"]:
         d["sel_stab"] = 0
-    if d["in_layout"] != "full" and G.input_dim_for(base) % d["in_C"]:
+    if d["in_layout"] != "full" and base.task != "xtask" and G.input_dim_for(base) % d["in_C"]:
         d["in_C"] = 1
     d["n_seed_in"], d["n_seed_hid"] = min(d["n_seed_in"], d["H"]), min(d["n_seed_hid"], d["H"])
     d["in_cols"] = min(d["in_cols"], d["W"])
-    if base.task in NM_TASKS[4:]:         # closed loop: input region must not reach the motor region
+    if base.task in NM_TASKS[4:-1]:       # closed loop: input region must not reach the motor region
         d["in_cols"] = max(1, min(d["in_cols"], d["W"] - d["out_cols"] - 1))
 
 
