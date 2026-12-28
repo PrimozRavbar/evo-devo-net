@@ -2,12 +2,12 @@
   step 0  CONTROL calibration: a hand-wired ball tracker through the same scoring; it must PASS, its yoked twins must FAIL.
   step 1  24 random policies (12 at init scale 1, 12 at scale 3) grow a net (T_d 4000), 10 selection episodes each; the
           best one is re-scored on 60 fresh episodes, and again with the input zeroed.
-  step 2  CONTROL yoked twins (devnet/trykeep.yoked): 10 draws x 24 policies, each draw with the same best-of-24
+  step 2  CONTROL yoked twins (devnet/trykeep.yoked): 19 draws x 24 policies, each draw with the same best-of-24
           selection on the same 10 episodes and the same 60 fresh episodes.
-  step 3  PASS = grown >= 1.5 AND grown - mean(selected twins) > 2 se AND zeroed input <= grown / 2, with
-          se = sqrt(var(grown episodes) / 60 + var(selected-twin means) / draws). The design does not define se; this
-          is the se of the difference of means. It ignores that ONE net was selected: in step 0 (2026-12-28) 2 of 10 twins
-          passed it when judged against the other 9 (0 of 10 with 2 sd of the twins; printed as a diagnostic).
+  step 3  PASS = grown >= 1.5 AND grown > EVERY selected twin AND zeroed input <= grown / 2. Rank test: with 19 draws a
+          net that is just another twin is the top one at most 1 time in 20 (p <= 0.05), no se needed.
+          Rule changed 2026-12-28 after step 0 and before any policy was run: the first rule (above the twins' mean by
+          2 se) let 2 of 10 tracker twins pass. Step 0 was then repeated with new env seeds and new twin draws.
 Nets are frozen while scored (any write asserts). An episode is cut at EP_CAP steps (counted in the log).
 Resumable: every finished unit is one "DATA {json}" line of the log; a rerun skips it. Recorded developments (needed by
 the twins) are cached next to the log and regrown if missing (development is deterministic).
@@ -30,7 +30,7 @@ from evo_devo_net.devnet import trykeep as TK  # noqa: E402
 from evo_devo_net.devnet.policy import OFFER_ACC_B0  # noqa: E402
 from evo_devo_net.tasks2 import closedloop as CLP  # noqa: E402
 
-DEV_SEED, SEL_SEED, FRESH_SEED = 61001, 61002, 61003     # env seeds; none is a TEST or ES seed
+DEV_SEED, SEL_SEED, FRESH_SEED = 61011, 61012, 61013     # env seeds; none is a TEST or ES seed
 N_POL, N_SEL, N_FRESH, N_OUT, EP_CAP = 24, 10, 60, 6, 5000
 BAR = 1.5
 # hand-wired tracker (CONTROL): ball / trail weight of the input HNs of pixel rows 3-8, dead band. Started from the
@@ -102,7 +102,7 @@ def tracker(yoke=None):
                 net._new(y, x, 0)
     relay = [net._new(y, 11, 0) for y in (4, 6, 8, 10)]
     net.a[net.alive], net.wu[:] = 1.0, 0.0
-    rng = np.random.default_rng([555, yoke or 0])
+    rng = np.random.default_rng([556, yoke or 0])
     A, px = np.flatnonzero(net.alive), {}
     for i in A[net.pos[A, 1] < c.in_cols]:
         px.setdefault(int(net._in_mask(i)[0]) // 4, int(i))   # pixel -> its first reader
@@ -161,13 +161,10 @@ class Log:
 
 def verdict(log, name, g, z, tw):
     t = np.array([x["ret"] for x in tw])
-    se = float(np.sqrt(g["var"] / g["n"] + t.var(ddof=1) / len(t)))
-    ok = (g["ret"] >= BAR, g["ret"] - t.mean() > 2 * se, z["ret"] <= g["ret"] / 2)
-    log.say(f"RESULT {name}: grown {g['ret']:.3f} (>= {BAR}: {ok[0]}) | selected twins mean {t.mean():.3f} each "
-            f"{' '.join(f'{x:.2f}' for x in t)}, diff {g['ret'] - t.mean():.3f} vs 2 se {2 * se:.3f}: {ok[1]} | zeroed input "
-            f"{z['ret']:.3f} (<= half: {ok[2]}) | episodes cut {g['cut']} -> {'PASS' if all(ok) else 'FAIL'}"
-            f" | diagnostic, not the rule: diff vs 2 sd of the selected twins {2 * t.std(ddof=1):.3f}, above their max "
-            f"{g['ret'] > t.max()}")
+    ok = (g["ret"] >= BAR, g["ret"] > t.max(), z["ret"] <= g["ret"] / 2)
+    log.say(f"RESULT {name}: grown {g['ret']:.3f} se {(g['var'] / g['n']) ** .5:.3f} (>= {BAR}: {ok[0]}) | selected twins "
+            f"mean {t.mean():.3f} max {t.max():.3f} (grown above all {len(t)}: {ok[1]}) each {' '.join(f'{x:.2f}' for x in t)} | "
+            f"zeroed input {z['ret']:.3f} (<= half: {ok[2]}) | episodes cut {g['cut']} -> {'PASS' if all(ok) else 'FAIL'}")
     return all(ok)
 
 
@@ -188,7 +185,7 @@ def step0(log, draws):
     for d in range(draws):
         k += verdict(log, f"CONTROL calibration twin {d} as grown", fr[d], zr[d], fr[:d] + fr[d + 1:])
     log.say(f"RESULT CONTROL calibration: tracker {'PASS' if a else 'FAIL'}, twins passing {k}/{draws} -> "
-            f"{'OK' if a and not k else 'failed'}")
+            f"{'OK' if a and k <= 1 else 'failed'} (one twin is always the top twin, so <= 1 is expected)")
 
 
 def rec_path(log, p):
@@ -247,7 +244,7 @@ def step2(log, draws):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", default="0,1,2,3")
-    ap.add_argument("--draws", type=int, default=10, help="yoked draws (spec: 10; fewer must be declared)")
+    ap.add_argument("--draws", type=int, default=19, help="yoked draws (19 -> p <= 0.05; fewer must be declared)")
     ap.add_argument("--log", required=True)
     a = ap.parse_args()
     log, st = Log(a.log), a.steps.split(",")

@@ -14,14 +14,18 @@ Rules (changes to the existing OFFER game):
 Dropped: variant 1b (pre * post * later dopamine per synapse), a per-HN-credit grey area only the USER can allow.
 Fallback, conditionally passed: MARKS (2 bounded policy-written numbers per HN, 0 at birth and on id reuse, shown raw,
 only for drawn candidates and own sources, counted).
+BUILT: d22ae54, --offer 8 --offer-tk 32 --tk-every 32, K 250; measured learn/fwd_dev 1.52-1.94 (N 17-157, 5 random policies);
+64 pairs at K 200 cost 2.43-3.13 (over the 2x limit).
 COST: v1 estimate (0.26) was wrong; auditor estimates 1-1.6x for these observations, and existing code measured 2.4-4.9x
 on Breakout at N 6-58 (400-channel input history). Measure first; hard minimum < 2x of development forward.
 PRE-CHECK v2, fixed before building:
- 0. Calibration: a hand-wired ball tracker (CONTROL) must pass the check below and its twins must fail it.
+ 0. Calibration (CONTROL): a ball tracker (hand-wired, 13 numbers tuned by random search) must pass the check below; of
+    its own twins at most 1 of 19 may pass when judged against the others.
  1. 24 random policies (12 at init scale 1, 12 at scale 3), N 256, T_d 4000, 10 episodes each.
  2. Main twin = YOKED: same development and timing, but the policy's accept / keep / cut decisions and weights are
-    permuted among that call's own candidates / synapses. Keeps N, fan-in, distances. 10 yoked draws of the 24, each with
+    permuted among that call's own candidates / synapses. Keeps N, fan-in, distances. 19 yoked draws of the 24, each with
     the same best-of-24 selection and the same 60 fresh episodes. Fewer draws only if time forces it, and declared.
- 3. PASS = grown >= 1.5 AND above the mean of the selected twins by > 2 se AND zeroed input <= half of grown.
+ 3. PASS = grown >= 1.5 AND above EVERY one of the 19 selected twins (rank test, p <= 0.05) AND zeroed input <= half of
+    grown. (Changed after step 0, before any policy ran: "mean + 2 se" let 2 of 10 tracker twins pass.)
  References: best constant action 0.525, uniform random 0.545, blind open-loop sequences 0.65-0.85, random net + trained
  head 5.37, ball tracker 8.4, CNN 8.76. A fail does not drop the game (untrained policies cannot reject it).
