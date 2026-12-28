@@ -34,6 +34,12 @@ COMMON="--game-gene 1 --H 16 --W 16 --R 4 --FI 16 --IN0 0.5 --W-WIRE 1.0 --DW 0.
 sq() {  # sq <seed>
   local L=runs/seqcls/SQGG_screen_s$1
   job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task seqcls --tasks shd,gsc --sq-fit 600 --sq-val 300 $COMMON --in-cols 16 --in-C 5 --sigma 0.15 --eval-seeds 1 --iters 30 --seed $1 --log $L.log; }
+xt() {  # xt <name> <seed> <iters>: 6-task cross-task run from the SQGG s0 genome (audited 2026-12-28)
+  local L=runs/xtask/$1
+  job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task xtask --xtasks shd,gsc,waterworld,fourrooms,breakout,freeway --sq-fit 600 --sq-val 300 --xt-k 0 ${COMMON/CLGRP_charlm_screen_s0_theta.npy/..\/seqcls\/SQGG_screen_s0_theta.npy} --in-cols 16 --in-C 5 --sigma 0.15 --eval-seeds 1 --iters $3 --seed $2 --log $L.log; }
+xt XT6_start 0 0
+xt XT6_screen_s0 0 10
+xt XT6_screen_s1 1 10
 sq 1
 L=runs/closed/ww_gg_screen_s1
 job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task waterworld $COMMON --in-cols 4 --in-C 13 --n-seed-out 7 --n-val 2 --sigma 0.05 --eval-seeds 2 --iters 40 --seed 1 --log $L.log
@@ -42,6 +48,8 @@ job $L "^DEPLOY" "deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32" 
 refine() {  # refine <arm> <seed>: short BPTT of the grown / random SHD net (no checkpoint, ~20 min, restarts if killed)
   local L=runs/seqcls/refine_shd_$1_s$2.log
   job $L "^RESULT" "refine_shd.py --arm $1 --epochs 6 --lr 1e-3 --seed $2" $L python scripts/refine_shd.py --arm $1 --epochs 6 --lr 1e-3 --seed $2; }
+L=runs/seqcls/CONTROL_stats_s0.log
+job $L "^RESULT" "shuffle_control.py --arms stats" $L python scripts/shuffle_control.py --arms stats
 refine grown 0
 refine newborn 0
 sq 2

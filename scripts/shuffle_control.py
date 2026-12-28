@@ -4,7 +4,8 @@ SAME evolved neuron function, N and fan-in per HN, through the same ridge protoc
 Arms: intact; no_rec (w = 0); rewire (random sources, own weights); shuffle_all (random sources; weights + tags
 permuted over all synapses; bias, leak, rate permuted over HNs; input weights permuted, each HN on a random
 group); newborn (N undeveloped cells: newborn input vector / leak / rate, bias 0, random sources, weights
-U(-1,1) W_WIRE). shuffle_all and newborn: recurrent scale picked by val on draw 0 from SCALES.
+U(-1,1) W_WIRE; much weaker input than the grown net, so NOT a fair 'random net'); stats (random newborn cells given
+only ~5 population numbers of the grown net, see arm()). shuffle_all and newborn: recurrent scale picked by val on draw 0 from SCALES.
 Usage: python scripts/shuffle_control.py [--check] [--n-fit 0] [--draws 3]   (n-fit 0 = full TEST protocol)"""
 import argparse
 import dataclasses
@@ -91,7 +92,7 @@ def arm(p, net, name, seed, scale=1.0):
     rng, n, m = np.random.default_rng(seed + 555), len(p["a"]), p["S"] >= 0
     if name == "no_rec":
         p["w"][:] = 0
-    elif name in ("rewire", "shuffle_all", "newborn"):
+    elif name in ("rewire", "shuffle_all", "newborn", "stats"):
         p["S"] = rand_sources(p, rng)
     C, nu = net.cfg.in_C, net.din // net.cfg.in_C
 
@@ -106,6 +107,16 @@ def arm(p, net, name, seed, scale=1.0):
             p[k] = p[k][rng.permutation(n)]
         nz = p["wu"][p["wu"] != 0]
         inputs(rng.choice(nz, (n, C)))
+    if name == "stats":
+        # nothing but population statistics of the grown net: mean |w|, mean |w_u|, sign fractions (one sign per input
+        # vector), tag fraction, on newborn cells (audit 2026-12-28)
+        nz = p["wu"] != 0
+        w0, ne = p["w"][m], int(m.sum())
+        p["w"][m] = np.where(rng.random(ne) < (w0 > 0).mean(), 1, -1) * rng.uniform(0, 2, ne) * np.abs(w0).mean()
+        p["tag"][m] = rng.random(ne) < p["tag"][m].mean()
+        mu, pos = np.abs(p["wu"][nz]).mean(), (p["wu"][nz] > 0).mean()
+        p["a"], p["b"], p["rr"] = rng.uniform(0.1, 1.0, n), np.zeros(n), np.full(n, TC_R0)
+        inputs(np.where(rng.random((n, 1)) < pos, 1, -1) * rng.uniform(0, 2, (n, C)) * mu)
     if name == "newborn":
         p["w"][m] = rng.uniform(-1, 1, int(m.sum())) * net.cfg.W_WIRE
         p["tag"][:] = False
@@ -121,6 +132,7 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--n-fit", type=int, default=0)
     ap.add_argument("--draws", type=int, default=3)
+    ap.add_argument("--arms", default="newborn,shuffle_all,rewire,stats")
     ap.add_argument("--size", type=int, default=0, help="deploy the genome unchanged on a size x size grid (T_d scaled by area)")
     ap.add_argument("--intact-only", action="store_true", help="score the grown net only (not a control)")
     a = ap.parse_args()
@@ -139,7 +151,7 @@ def main():
     if a.check:
         U = SH.seqs(SH.data()[0][:4])
         t1 = time.time()
-        F0 = G.shd_query(net)[0](U)
+        F0 = G.shd_query(net, batched=False)[0](U)
         t2 = time.time()
         F1 = query(p, net)(U)
         print(f"check max|batched - original| {np.abs(F0 - F1).max():.2e} (orig {(t2 - t1) / 4 * 1e3:.0f} ms/sample)")
@@ -158,10 +170,12 @@ def main():
         ev(p, f"grown size {a.size or net.cfg.H} N {net.N} learn/fwd_dev "
               f"{(net.cnt['obs'] + net.cnt['pol']) / net.cnt['fwd']:.3f}")
         return
-    res = {"intact": [ev(p, "intact")["acc_test"]], "no_rec": [ev(arm(p, net, "no_rec", 0), "no_rec")["acc_test"]]}
-    for name in ("newborn", "shuffle_all", "rewire"):
+    res = {}
+    if a.arms == ap.get_default("arms"):
+        res = {"intact": [ev(p, "intact")["acc_test"]], "no_rec": [ev(arm(p, net, "no_rec", 0), "no_rec")["acc_test"]]}
+    for name in a.arms.split(","):
         sc = 1.0
-        if name != "rewire":
+        if name in ("newborn", "shuffle_all"):
             sc = max(SCALES, key=lambda s: ev(arm(p, net, name, 0, s), f"{name} draw 0 scale {s}")["acc_val"])
         res[name] = [ev(arm(p, net, name, d, sc), f"{name} draw {d} scale {sc}")["acc_test"] for d in range(1, a.draws + 1)]
     for k, v in res.items():
