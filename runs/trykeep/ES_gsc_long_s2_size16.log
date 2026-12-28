@@ -1,0 +1,1 @@
+DEPLOY theta runs/trykeep/ES_gsc_long_s2_theta.npy | H 16 W 16 in_cols 8 T_d 4000 K 250 task seqcls | N 256 E 870 P 325 N/P 0.79 T_d_decoded 4000 nm_k 0 | gsc: acc_test 0.5591 acc_val 0.5629 step0 0.0747 N 256 | mean norm test -0.1460 (dev net + ridge only) | learn/fwd_dev 1.459 readout/fwd 1.61 | 22s

@@ -40,6 +40,8 @@ def deploy(log, theta="", **over):
     """Returns (cfg, spec, result dict, theta path). over: Cfg overrides (None = keep)."""
     conf = load_config(log)
     keys = G.Cfg().dict()
+    if isinstance(conf.get("offer"), dict):                 # --offer is logged as its constants
+        conf = {**conf, "offer": conf["offer"]["M"]}
     kw = {k: type(keys[k])(conf[k]) for k in keys if k in conf}
     kw.update({k: v for k, v in over.items() if v is not None})
     kw["fit_alpha"] = 0.0
