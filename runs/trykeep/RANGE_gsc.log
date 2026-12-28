@@ -3,3 +3,10 @@ DATA {"run": "ES_gsc_long_s2", "arm": "grown", "net": 0, "acc_val": 0.5493333333
 DATA {"run": "ES_gsc_long_s2", "arm": "srconly", "net": 0, "acc_val": 0.575, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 7.539130434782609, "rad": 1.2061637787502968}
 DATA {"run": "ES_gsc_long_s2", "arm": "inonly", "net": 0, "acc_val": 0.5363333333333333, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 3.5031055900621118, "rad": 1.355968515765663}
 DATA {"run": "ES_gsc_long_s2", "arm": "inswap", "net": 0, "acc_val": 0.565, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 7.539130434782609, "rad": 1.2061637787502968}
+DATA {"run": "ES_gsc_long_s2", "arm": "wide", "net": 0, "acc_val": 0.5683333333333334, "N": 256, "E": 884, "E_in": 321, "kept": 0, "mean_dist": 7.573529411764706, "rad": 1.2569182130936503}
+DATA {"run": "ES_gsc_long_s2", "arm": "rescale", "net": 0, "acc_val": 0.5506666666666666, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 3.5031055900621118, "rad": 1.206163778750302}
+DATA {"run": "ES_gsc_long_s2", "arm": "samedist", "net": 0, "acc_val": 0.5446666666666666, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 3.5031055900621118, "rad": 1.3550817422672847}
+DATA {"run": "ES_gsc_long_s2", "arm": "grown", "net": 1, "acc_val": 0.5523333333333333, "N": 256, "E": 826, "E_in": 329, "kept": 0, "mean_dist": 3.5048426150121066, "rad": 1.3997094457417514}
+DATA {"run": "ES_gsc_long_s2", "arm": "srconly", "net": 1, "acc_val": 0.5926666666666667, "N": 256, "E": 826, "E_in": 329, "kept": 0, "mean_dist": 7.340193704600484, "rad": 1.2168796506720332}
+DATA {"run": "ES_gsc_long_s2", "arm": "inonly", "net": 1, "acc_val": 0.5706666666666667, "N": 256, "E": 826, "E_in": 329, "kept": 0, "mean_dist": 3.5048426150121066, "rad": 1.3997094457417514}
+DATA {"run": "ES_gsc_long_s2", "arm": "inswap", "net": 1, "acc_val": 0.5856666666666667, "N": 256, "E": 826, "E_in": 329, "kept": 0, "mean_dist": 7.340193704600484, "rad": 1.2168796506720332}
