@@ -46,6 +46,8 @@ OFFER_KEY = 1 << 48                   # --offer: per-candidate accept uniforms
 OFFER_FEAT = 5                        # --offer candidate features: cov, fan-out, dist bucket, is_u, dopamine
 OFFER_ACC_B0 = -2.0                   # --offer init: accept-logit bias (p ~ 0.12 at start)
 OFFER_INIT_SEED = 4848                # --offer init: fixed seed of the appended head weights
+INTERVALS = (1, 2, 4, 8, 16)          # --look: calls until the next look / draw
+LOOK_INIT_SEED = 4849                 # --look init: fixed seed of the m output's weights
 TC_TAG_KEY = 1 << 49                  # --twocomp: per-synapse uniforms of the WIRE c-tag draw
 TC_FLIP_KEY = 1 << 50                 # --twocomp: per-synapse uniforms of the syn-head tag flip
 TC_TAG_B0 = -0.5                      # --twocomp init: tag logits (WIRE c-tag, flip) bias; p = max(0, tanh(z)) = 0
@@ -63,10 +65,15 @@ def tc_rate(z):
     return TC_R0 * 10.0 ** (TC_R_DEC * np.tanh(z))
 
 
+def interval_idx(z):
+    """--look: index into INTERVALS, 5 equal bins of tanh(z); z = 0 -> 2 (4 calls)."""
+    return np.minimum((2.5 * (np.tanh(z) + 1)).astype(np.int64), len(INTERVALS) - 1)
+
+
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
                  delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False,
-                 mi=False, offer=False, twocomp=False, offer_feat=OFFER_FEAT):
+                 mi=False, offer=False, twocomp=False, offer_feat=OFFER_FEAT, look=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
@@ -151,6 +158,17 @@ class Spec:
             # 1 uniform, compare 1, clip 2
             self.offer_flops = (2 * offer_feat * sh + sh + 2 * sh + 2 * sh * 2 + 2 + 4
                                 + hash_cost(1, self.cheap) + 1 + 2)
+        self.look, self.n_look = bool(look), 0
+        if self.look:
+            # APPENDED after the --offer blocks: synapse head: m feature row (sh,), outputs [z_m, z_interval] (sh, 2) +
+            # (2,); HN head: draw-interval output (hidden, 1) + (1,).
+            assert offer and syn, "--look: syn, offer"
+            sh, k = syn_hidden, len(self.shapes)
+            self.shapes += [(sh,), (sh, 2), (2,), (hidden, 1), (1,)]
+            self.n_look = sum(int(np.prod(s)) for s in self.shapes[k:])
+            # per look: m into hidden 2 sh, 2 outputs 2 (2 sh + 1), tanh of m 1, interval bin 5
+            self.syn_flops += 2 * sh + 2 * (2 * sh + 1) + 1 + 5
+            self.flops += 2 * hidden + 1 + 5                # per HN call: 1 output, interval bin
         self.P = sum(int(np.prod(s)) for s in self.shapes)
         self.n_mi = self.P - self.P_base                     # appended params (--mi / --offer / --twocomp)
 
@@ -189,7 +207,23 @@ class Spec:
     def ext_init(self):
         if self.tc:
             return self.tc_init()
-        return self.mi_init() if self.mi else self.offer_init()
+        return self.mi_init() if self.mi else np.concatenate([self.offer_init(), self.look_init()])
+
+    def look_init(self):
+        """Declared init of the appended --look params (fresh init and warm start from a theta without --look): m output
+        weights N(0,1)/sqrt(sh) from the fixed seed LOOK_INIT_SEED, everything else 0: m is written but not used yet, and
+        every interval is 4 until the ES moves it."""
+        if not self.look:
+            return np.zeros(0)
+        sh = self.shapes[self.mi_idx][1]
+        out = np.zeros((sh, 2))
+        out[:, 0] = np.random.default_rng([LOOK_INIT_SEED]).standard_normal(sh) / np.sqrt(sh)
+        return np.concatenate([np.zeros(sh), out.ravel(), np.zeros(2 + self.hidden + 1)])
+
+    def look_draw(self, theta, h):
+        """--look: interval index (n,) until the HN draws candidates again."""
+        W, b = self.unpack(theta)[self.mi_idx + 6:self.mi_idx + 8]
+        return interval_idx(h @ W[:, 0] + b[0])
 
     def map_theta(self, th):
         """Warm-start mapping (declared): a theta of the same game without --mi (size P_base) ->
@@ -198,6 +232,8 @@ class Spec:
         th = np.asarray(th, np.float64).ravel()
         if th.size == self.P:
             return th
+        if self.look and th.size == self.P - self.n_look:
+            return np.concatenate([th, self.look_init()])
         if (self.mi or self.offer or self.tc) and th.size == self.P_base:
             return np.concatenate([th, self.ext_init()])
         raise ValueError(f"theta P {th.size} != spec P {self.P}"
@@ -288,6 +324,11 @@ class Spec:
                 ut = self.hu(ep_seed, t, TFLIP_KEY + np.asarray(keys), 1)[:, 0]
                 self.last_tflip = ut < 1 / (1 + np.exp(-zt))
             z = hid @ V2 + c2
+        elif self.look:              # last feature column = own m; outputs [z_m, z_interval]
+            vm, Vl, bl = self.unpack(theta)[self.mi_idx + 3:self.mi_idx + 6]
+            hid = np.tanh(hp + feat[:, :-1] @ Vf + feat[:, -1:] * vm)
+            z, zl = hid @ V2 + c2, hid @ Vl + bl
+            self.last_m, self.last_iv = np.tanh(zl[:, 0]), interval_idx(zl[:, 1])
         else:
             z = np.tanh(hp + feat @ Vf) @ V2 + c2
         u = self.hu(ep_seed, t, SYN_KEY + np.asarray(keys), 4)

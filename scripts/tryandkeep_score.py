@@ -63,7 +63,7 @@ def read_run(path, start):
     """A FINISHED ES run (read only): dict(name, seed, parents before the last iteration, its log line, saved theta)."""
     lines = open(path).read().splitlines()
     c0 = max(i for i, x in enumerate(lines) if x.startswith("config "))
-    conf, body = json.loads(lines[c0][7:]), lines[c0:]
+    conf, body = {**G.Cfg().dict(), **json.loads(lines[c0][7:])}, lines[c0:]    # a field newer than the log = its default
     want = {k: v for k, v in es_cfg().dict().items() if k != "offer"}        # train_devnet logs --offer as its constants
     bad = {k: (conf[k], v) for k, v in {**want, **RUN}.items() if (tuple(conf[k]) if isinstance(v, tuple) else conf[k]) != v}
     assert not bad and conf["offer"]["M"] == S.CFG.offer, f"{path}: flags differ from the rule: {bad}"

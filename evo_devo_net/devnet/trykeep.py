@@ -51,6 +51,9 @@ def init(net):
     net.tk_off, net.tk_done = 0, True
     net.tk_pu = np.zeros(net.din)
     net.cnt.update(tk_fl=0.0, tk_pairs=0, tk_store=0.0, tk_corr=0.0)
+    if net.lk:
+        from . import look as LK
+        LK.init(net)
 
 
 def clip_starts(net, ds):
@@ -186,6 +189,9 @@ def offer_feats(net, i, cands):
 def observe(net, ids):
     """HN obs (n, 17) and, in net._syn, the held-synapse rows for the syn head. Returns (obs, flops)."""
     c = net.cfg
+    if net.lk:
+        from . import look as LK
+        return LK.observe(net, ids)
     o, S = np.zeros((len(ids), 17)), []
     fl = sfl = 0
     for r, i in enumerate(ids):
@@ -231,11 +237,11 @@ def rec_pre(net, i, t, syn, op):
     from .policy import DIE
     e = dict(t=int(t), i=int(i), rec=[], inp=[], made=([], []), lost=[])
     if syn is not None:
-        for sl, sr, dz, a in zip(*syn):
+        for sl, sr, dz, a, *iv in zip(*syn):                # iv: --look, the interval index
             if sl >= net.cfg.FI:
-                e["inp"].append((int(a), float(dz)))
+                e["inp"].append((int(a), float(dz), *map(int, iv)))
             elif net.src[i, sl] == sr:                      # source not dead since the decision
-                e["rec"].append((int(a), float(dz)))
+                e["rec"].append((int(a), float(dz), *map(int, iv)))
     if op == DIE:
         e["_h"] = np.flatnonzero((net.src == i).any(1)).tolist()
     net._made = e["made"]
@@ -268,8 +274,10 @@ def yoked(cfg, ep_seed, rec, draw, check=True):
     stream), recurrent and input apart. So N, positions, recurrent fan-in and input count match after every call.
     Two repairs keep that exact, counted in net.yk: 'short' = accepts that found fewer candidates than needed and
     took a uniform eligible HN / mask channel; 'die' = synapses dropped / re-sourced because the dead HN had other
-    readers in the twin."""
+    readers in the twin. --look: a call's recorded looks go to as many of the twin's own synapses, the ones due soonest,
+    each with a permuted (decision, interval) pair; mismatches are counted in net.yk['due'] (look.yoked_due)."""
     from . import game as G
+    from . import look as LK
     net = G.Net(cfg, ep_seed)
     rng = np.random.default_rng([777, int(ep_seed), int(draw)])
     net.yk = dict(short=0, die=0, made=0)
@@ -282,14 +290,21 @@ def yoked(cfg, ep_seed, rec, draw, check=True):
         return c
 
     def syn(i, slots, srcs, dec):
-        if not dec:
+        if not dec and not (net.lk and len(slots)):
             return
+        if net.lk:
+            q = LK.yoked_due(net, i, slots, len(dec), rng)
+            slots, srcs = slots[q], srcs[q]
         assert len(dec) == len(slots), "yoked twin: fan-in diverged"
         p = rng.permutation(len(dec))
+        if net.lk:
+            LK.write(net, i, slots, np.zeros(len(dec)), [dec[q][2] for q in p])
         net.apply_syn(i, slots, srcs, np.array([dec[q][1] for q in p]), np.array([dec[q][0] for q in p]))
 
     for e in rec:
         i, t = e["i"], e["t"]
+        if net.lk:
+            net.lk_c[i] += 1
         cands = net._offer_cands(i, t)[0]                   # drawn before the cuts, as in the game
         sl, ch = np.flatnonzero(net.src[i] < net.cap), np.flatnonzero(net.wu[i])
         syn(i, sl, net.src[i, sl], e["rec"])
