@@ -57,6 +57,9 @@ tw 0
 tw 1
 tk 2 long_ 120
 tk 3 long_ 120
+if grep -q "^TEST top parent" runs/trykeep/ES_gsc_long_s2.log 2>/dev/null && grep -q "^TEST top parent" runs/trykeep/ES_gsc_long_s3.log 2>/dev/null; then
+  job runs/trykeep/SCORE_gsc_long.log "^RESULT OVERALL (ii)" "SCORE_gsc_long.log" runs/trykeep/SCORE_gsc_long.out python scripts/tryandkeep_score.py --iters 120 --steps a,b,c --start runs/trykeep/gsc_best_theta.npy --runs runs/trykeep/ES_gsc_long_s2.log,runs/trykeep/ES_gsc_long_s3.log --log runs/trykeep/SCORE_gsc_long.log
+fi
 if grep -q "^TEST top parent" runs/trykeep/ES_ww_s0.log 2>/dev/null && grep -q "^TEST top parent" runs/trykeep/ES_ww_s1.log 2>/dev/null; then
   job runs/trykeep/SCORE_ww.log "^RESULT.*(ii) in every run" "tryandkeep_ww_score.py" runs/trykeep/SCORE_ww.out python scripts/tryandkeep_ww_score.py --steps a,b,c --start runs/trykeep/ww_start_theta.npy --runs runs/trykeep/ES_ww_s0.log,runs/trykeep/ES_ww_s1.log --log runs/trykeep/SCORE_ww.log
 fi
