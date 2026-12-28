@@ -4,3 +4,5 @@ refine shd arm grown seed 0 lr 0.001 | N 254 synapses 6223 + 1270 in | trained p
   epoch 3 loss 0.061 acc_val 0.7767 acc_test 0.8472 train flops 6.2e+11 | 278s
   epoch 4 loss 0.060 acc_val 0.7767 acc_test 0.8366 train flops 7.64e+11 | 351s
   epoch 5 loss 0.057 acc_val 0.7853 acc_test 0.8481 train flops 9.07e+11 | 424s
+  epoch 6 loss 0.059 acc_val 0.7725 acc_test 0.8282 train flops 1.05e+12 | 493s
+RESULT refine shd arm grown seed 0 lr 0.001 best-by-val epoch 0 acc_val 0.8161 acc_test 0.8463 train flops 1.89e+11 | before backprop acc_test 0.8463
