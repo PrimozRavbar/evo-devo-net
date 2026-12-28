@@ -40,6 +40,11 @@ xt() {  # xt <name> <seed> <iters>: 6-task cross-task run from the SQGG s0 genom
 L=runs/closed/CONTROL_twins_ww_s1.log
 [ -e runs/closed/ww_gg_screen_s1_ckpt.npz ] && grep -q "^TEST top parent" runs/closed/ww_gg_screen_s1.log && \
   job $L "^RESULT.*stats: " "closed_twins.py --log runs/closed/ww_gg_screen_s1.log" $L python scripts/closed_twins.py --log runs/closed/ww_gg_screen_s1.log --episodes 30 --draws 3
+tk() {  # tk <seed>: TRY-AND-KEEP ES screen on GSC (docs/game_try_and_keep.md, rule v2)
+  local L=runs/trykeep/ES_gsc_s$1
+  job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task seqcls --tasks gsc --sq-fit 600 --sq-val 300 --H 16 --W 16 --T-d 4000 --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout group --in-C 5 --in-cols 8 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --pairs 4 --ga-mu 4 --eval-seeds 2 --workers 1 --seed $1 --iters 30 --init-theta runs/trykeep/gsc_best_theta.npy --log $L.log; }
+tk 0
+tk 1
 xt XT6_start 0 0
 xt XT6_screen_s0 0 10
 xt XT6_screen_s1 1 10
