@@ -1,0 +1,498 @@
+diff --git a/evo_devo_net/devnet/game.py b/evo_devo_net/devnet/game.py
+index e5ced0f..3259592 100644
+--- a/evo_devo_net/devnet/game.py
++++ b/evo_devo_net/devnet/game.py
+@@ -245,6 +245,9 @@ class Cfg:
+                                       # from softmax(y / motor_temp) with the game's CRN hash uniforms (I/O rule)
+     protect_io: int = 0               # 1: DIE refused (counted fail) for HNs in the input region (column < in_cols)
+                                       # or, with n_seed_out > 0, the motor region (I/O layout rule; game gene)
++    xtasks: str = ""                  # --task xtask: member tasks (tasks2/xtask.py), comma separated
++    xt_k: int = 0                     # --task xtask ES fitness: members sampled per evaluation (0 = all); the
++                                      # subset is drawn from the episode seed (same for all candidates of an it)
+     op_off: int = 0                   # bit op: op disabled (masked in the op head); EDIT_W also EDIT_SYN and
+                                       # per-synapse edits (played as keep), CUT also per-synapse cuts
+ 
+diff --git a/evo_devo_net/devnet/gamegene.py b/evo_devo_net/devnet/gamegene.py
+index 54a2b5e..519b3a0 100644
+--- a/evo_devo_net/devnet/gamegene.py
++++ b/evo_devo_net/devnet/gamegene.py
+@@ -26,7 +26,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
+ 
+ NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
+             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
+-            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols")
++            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k")
+ assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
+ MARGIN = 0.5
+ OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",
+@@ -149,7 +149,8 @@ assert len({x.name for x in REGISTRY}) == len(REGISTRY)
+ 
+ 
+ NM_TASKS = ("charlm", "shd", "gsc", "seqcls",  # shd: per-sample Net.frozen() (game.shd_query)
+-            "fourrooms", "doorkey8", "memory13", "waterworld")   # closed loop: live Net.step (nm path)
++            "fourrooms", "doorkey8", "memory13", "waterworld",   # closed loop: live Net.step (nm path)
++            "breakout", "freeway", "crafter", "xtask")           # xtask: members are seqcls / closed loop
+ 
+ 
+ def fix(d, base):
+@@ -157,7 +158,8 @@ def fix(d, base):
+     need --in-vec in the base game (else plain / 0 / full); nm_k > 0 -> twocomp heads, no mi / offer (nm only on NM_TASKS); in_gate needs gate_syn; offer -> sel_stab 0;
+     in_layout group needs in_C | din (else in_C 1, which always divides); seed sizes <= H; in_cols <= W;
+     obs_set ORs its mask into obs_off; signal != none -> obs projection on (identity start if the gene's
+-    projection is off); nm_act only with nm_k > 0 (else tanh).
++    projection is off); nm_act only with nm_k > 0 (else tanh). --task xtask: in_C and the closed-loop
++    in_cols clamp are resolved per member (devnet/xtask.py), not here.
+     (The game reads gate_win as min(gate_win, WIN).)"""
+     d["obs_off"] |= OBS_SETS[d["_obs_set"]]
+     if d["signal"] != "none":             # signals are read through the obs bank
+@@ -174,11 +176,11 @@ def fix(d, base):
+         d["in_gate"] = 0
+     if d["offer"]:
+         d["sel_stab"] = 0
+-    if d["in_layout"] != "full" and G.input_dim_for(base) % d["in_C"]:
++    if d["in_layout"] != "full" and base.task != "xtask" and G.input_dim_for(base) % d["in_C"]:
+         d["in_C"] = 1
+     d["n_seed_in"], d["n_seed_hid"] = min(d["n_seed_in"], d["H"]), min(d["n_seed_hid"], d["H"])
+     d["in_cols"] = min(d["in_cols"], d["W"])
+-    if base.task in NM_TASKS[4:]:         # closed loop: input region must not reach the motor region
++    if base.task in NM_TASKS[4:-1]:       # closed loop: input region must not reach the motor region
+         d["in_cols"] = max(1, min(d["in_cols"], d["W"] - d["out_cols"] - 1))
+ 
+ 
+diff --git a/evo_devo_net/devnet/xtask.py b/evo_devo_net/devnet/xtask.py
+new file mode 100644
+index 0000000..e00034a
+--- /dev/null
++++ b/evo_devo_net/devnet/xtask.py
+@@ -0,0 +1,77 @@
++"""--task xtask: one genome, one cross-task ES fitness over seqcls and closed-loop members (tasks2/xtask.py).
++
++Each evaluated member gets its OWN development from the seed net with the same decoded game and policy
++(the per-member Cfg differs only in the task and the fixed I/O layout rules of tasks2/xtask: in_C, motor
++seeds, closed-loop input-column clamp, scored episodes). Members are scored exactly as their single-task
++episodes: seqcls via game.episode_seqcls (one member; dev net + ridge, frozen scoring asserts), closed loop
++via closed.episode_closed (motor HNs = actions; frozen unless the lifelong gene is on). Fitness = mean over
++the evaluated members of s_t = (score_t - RAND_t) / (BP_t - RAND_t). Counts (fwd, fwd_dev, obs, pol,
++learn, readout, calls, ...) are summed over members; the normalisation arithmetic (3 flops per member + 1)
++is added to readout. Per-member keys: s_<t>, raw_<t>, N_<t>, E_<t> (+ test_<t>, s_test_<t>, step0_<t>)."""
++import dataclasses
++
++import numpy as np
++
++from evo_devo_net.tasks2 import xtask as XT
++
++from . import closed as CL
++from . import game as G
++
++SUM_KEYS = ("fwd", "fwd_dev", "obs", "pol", "learn", "readout", "calls", "obs_syn", "pol_syn", "n_syn",
++            "gate_evals", "gate_fires", "gate_fl", "hn_steps", "fail")
++
++
++def member_cfg(cfg, t):
++    io = dict(task=t, in_C=XT.IN_C[t])
++    if t in XT.SEQCLS:
++        io.update(task="seqcls", tasks=t)
++    else:
++        io.update(n_seed_out=XT.N_SEED_OUT, out_cols=1, n_val=XT.NVAL[t],
++                  in_cols=max(1, min(cfg.in_cols, cfg.W - 2)))
++    return dataclasses.replace(cfg, **io)
++
++
++def member_episode(theta, spec, cfg, t, ep_seed, test=False):
++    """(raw score, normalised score, out dict, raw test, step0 raw) of one member."""
++    c = member_cfg(cfg, t)
++    if t in XT.SEQCLS:
++        o = G.episode_seqcls(theta, spec, c, ep_seed, test=test)
++        raw = o[f"acc_val_{t}"]
++        rt = o.get(f"acc_test_{t}")
++        s0 = o.get(f"step0_acc_test_{t}")
++        o["N"], o["E"] = o[f"N_{t}"], o[f"E_{t}"]
++    else:
++        o = CL.episode_closed(theta, spec, c, ep_seed, test=test)
++        raw = o["ret_val"]
++        rt = o.get("ret_test")
++        s0 = o.get("step0_ret_test")
++    return raw, XT.norm(t, raw), o, rt, s0
++
++
++def episode_xtask(theta, spec, cfg, ep_seed, test=False):
++    assert (cfg.sq_fit, cfg.sq_val) == (600, 300), "xtask: seqcls members need the REFS protocol 600 / 300"
++    ts = XT.members(cfg.xtasks) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed)
++    out, sv, st = {}, [], []
++    for j, t in enumerate(ts):
++        raw, s, o, rt, s0 = member_episode(theta, spec, cfg, t, ep_seed, test)
++        out.update({f"raw_{t}": raw, f"s_{t}": s, f"N_{t}": o["N"], f"E_{t}": o["E"]})
++        sv.append(s)
++        if test:
++            out.update({f"test_{t}": rt, f"s_test_{t}": XT.norm(t, rt, test=True), f"step0_{t}": s0,
++                        f"s_step0_{t}": XT.norm(t, s0, test=True)})
++            st.append(XT.norm(t, rt, test=True))
++        if j == 0:
++            out.update({k: v for k, v in o.items() if k not in ("score", "acc_val", "acc_test")})
++            Ns, Es = [o["N"]], [o["E"]]
++        else:
++            for k in SUM_KEYS:
++                if k in o:
++                    out[k] = out.get(k, 0) + o[k]
++            Ns.append(o["N"])
++            Es.append(o["E"])
++    out["readout"] = out.get("readout", 0.0) + 3 * len(ts) + 1
++    out.update(N=int(round(np.mean(Ns))), E=int(round(np.mean(Es))), members=ts,
++               score=float(np.mean(sv)), s_val=float(np.mean(sv)))
++    if test:
++        out.update(s_test=float(np.mean(st)), s_step0_test=float(np.mean([out[f"s_step0_{t}"] for t in ts])))
++    return out
+diff --git a/evo_devo_net/tasks2/closedloop.py b/evo_devo_net/tasks2/closedloop.py
+index 0eb7f26..8d2a26c 100644
+--- a/evo_devo_net/tasks2/closedloop.py
++++ b/evo_devo_net/tasks2/closedloop.py
+@@ -16,6 +16,14 @@ Tasks:
+     never straddles two cells); 7 actions; reward 1 - 0.9 t / max_steps on success, else 0; max_steps
+     100 / 640 / 845.
+   waterworld: PettingZoo SISL waterworld_v4, 1 pursuer (tasks2/waterworld.py encoding, din 182), 2-d thrust.
++  breakout / freeway: MinAtar (sticky_action_prob 0.1, difficulty ramping on, all 6 actions, as the CONTROL
++    scripts/gapcheck_minatar.py); obs = the 10x10xC boolean state flattened (row, col, channel): din 400
++    (C 4) / 700 (C 7), one input group per pixel with --in-C C; reward as the game (+1 per brick / crossing).
++    Env episode k of seed s: Environment.seed((s * 1000 + k) mod 2^32) before reset (sticky draws + game randomness).
++  crafter: pip crafter 1.8 (Hafner 2021), Env(seed=s): 64x64x3 pixels average-pooled 4x4 -> 16x16x3 / 255
++    = din 768 (one group per pooled pixel with --in-C 3; the CONTROL refs used 2x2 -> 32x32x3), 17
++    actions, default reward (achievement unlocks + health change), length 10000; the k-th reset of an
++    env made with seed s is crafter's own deterministic (seed, episode) world.
+ CONTROL references (runs/explore_gap/, seed 0, 15 min / 1 thread; ret50 = last 50 training episodes):
+   fourrooms: PPO GRU64 0.596 (1.15M steps), random ESN256 + PPO head 0.243 at 500k steps.
+   waterworld: PPO GRU64 +0.81, ESN256 + head -25.4, uniform random -148.0, zero thrust +18.73 (32 eps).
+@@ -27,7 +35,11 @@ import numpy as np
+ MG = {"fourrooms": "MiniGrid-FourRooms-v0", "doorkey8": "MiniGrid-DoorKey-8x8-v0",
+       "memory13": "MiniGrid-MemoryS13Random-v0"}
+ TASKS = {**{k: dict(din=500, n_out=7, discrete=True) for k in MG},
+-         "waterworld": dict(din=182, n_out=2, discrete=False)}
++         "waterworld": dict(din=182, n_out=2, discrete=False),
++         "breakout": dict(din=400, n_out=6, discrete=True),
++         "freeway": dict(din=700, n_out=6, discrete=True),
++         "crafter": dict(din=768, n_out=17, discrete=True)}
++MINATAR = ("breakout", "freeway")
+ 
+ 
+ def is_closed(task):
+@@ -83,8 +95,48 @@ class WaterWorldEnv:
+         return u[0], float(r[0]), bool(done)
+ 
+ 
++class MinAtarEnv:
++    def __init__(self, task, seed):
++        from minatar import Environment
++        self.env = Environment(task, sticky_action_prob=0.1)
++        self.seed, self.k = int(seed), 0
++
++    def reset(self):
++        self.env.seed((self.seed * 1000 + self.k) % (1 << 32))
++        self.k += 1
++        self.env.reset()
++        return self.env.state().astype(np.float64).ravel()
++
++    def step(self, y):
++        r, d = self.env.act(int(np.argmax(y)))
++        return self.env.state().astype(np.float64).ravel(), float(r), bool(d)
++
++
++class CrafterEnv:
++    def __init__(self, seed):
++        import crafter
++        self.env = crafter.Env(seed=int(seed))
++
++    @staticmethod
++    def enc(o):
++        return (o.reshape(16, 4, 16, 4, 3).mean((1, 3)) / 255.0).ravel()
++
++    def reset(self):
++        return self.enc(self.env.reset())
++
++    def step(self, y):
++        o, r, d, _ = self.env.step(int(np.argmax(y)))
++        return self.enc(o), float(r), bool(d)
++
++
+ def make(task, seed):
+-    return WaterWorldEnv(seed) if task == "waterworld" else MiniGridEnv(task, seed)
++    if task == "waterworld":
++        return WaterWorldEnv(seed)
++    if task in MINATAR:
++        return MinAtarEnv(task, seed)
++    if task == "crafter":
++        return CrafterEnv(seed)
++    return MiniGridEnv(task, seed)
+ 
+ 
+ def readout_flops(n_motor, n_out):
+diff --git a/evo_devo_net/tasks2/xtask.py b/evo_devo_net/tasks2/xtask.py
+new file mode 100644
+index 0000000..c585374
+--- /dev/null
++++ b/evo_devo_net/tasks2/xtask.py
+@@ -0,0 +1,67 @@
++"""--task xtask (--xtasks shd,gsc,waterworld,fourrooms,breakout,freeway,crafter): ONE genome, one cross-task ES
++fitness (USER 2026-12-28). Per member t: s_t = (score_t - RAND_t) / (BP_t - RAND_t); fitness = mean of s_t over
++the members evaluated (all, or --xt-k of them drawn from the episode seed: identical for every candidate of an
++iteration, so antithetic pairs and re-scored parents see the same subset). TEST scores every member.
++Members: seqcls (dev net + ridge on [final, mean] state; devnet/game.episode_seqcls, one member) and closed
++loop (design C: motor HNs = actions, no trained head; devnet/closed.episode_closed).
++REFS are FIXED before launch (logged in the config line); every number below is read from a CONTROL log:
++  shd / gsc (val, ES protocol --sq-fit 600 --sq-val 300): tasks2/seqcls.REFS (RAND = random ESN N256 best config
++    val acc on the same subset, BP = GRU H128 BPTT fm 15 min frozen + ridge), runs/shd_ctl/sub_{shd,gsc}_*.log;
++    TEST: tasks2/seqcls.REFS_TEST (runs/shd_ctl/esn256_grid2.log, gru128_fm_lr3e-3.log, gsc_esn256.log,
++    gsc_gru128_fm.log).
++  waterworld: RAND = zero-thrust policy +18.73 (32 eps, the bar; uniform random -148.0 runs/explore_gap/
++    waterworld_random0_s0.log), BP = PPO GRU64 60 min ret50 +145.63 (runs/explore_gap/waterworld_gru64_60min_s0.log).
++  fourrooms: RAND = random policy 0.0490 (runs/explore_gap/closed_refs_fourrooms.log, same encoding / closed
++    TEST seed), BP = PPO GRU64 15 min ret50 0.5958 (runs/explore_gap/fourrooms_gru64_s0.log).
++  breakout / freeway: RAND = uniform random policy ret100 0.40 / 0.10 (runs/gapcheck/minatar_*_noop.log; that arm
++    is uniform random actions), BP = PPO CNN 10 min ret100 8.76 / 61.00 (runs/gapcheck/minatar_*_cnn.log).
++  crafter: RAND = random policy ret50 1.42 (runs/explore_gap/crafter_random0_s0.log), BP = PPO GRU64 15 min ret50
++    3.64 (runs/explore_gap/crafter_gru64_s0.log). Score = mean episode return (not the achievement score); the
++    refs saw 32x32x3 pooled pixels, the game sees 16x16x3 (closedloop.py).
++IO (fixed I/O layout game rules, not genes): in_C per member = channels of one input group (shd/gsc 5 as the
++seqcls screens, waterworld 13, fourrooms 10 = one view cell, breakout 4 / freeway 7 / crafter 3 = one pixel); the
++genome's in_C gene is not used in xtask. Closed members: n_seed_out N_SEED_OUT motor seeds, out_cols 1, input
++columns clamped to W - out_cols - 1 (as gamegene.fix for closed tasks), NVAL scored episodes in the ES fitness."""
++import numpy as np
++
++REFS = {                                 # (RAND, BP) of the ES fitness (val)
++    "shd": (0.4203, 0.6910),
++    "gsc": (0.2993, 0.8327),
++    "waterworld": (18.73, 145.63),
++    "fourrooms": (0.0490, 0.5958),
++    "breakout": (0.40, 8.76),
++    "freeway": (0.10, 61.00),
++    "crafter": (1.42, 3.64),
++}
++REFS_TEST = {**REFS, "shd": (0.6170, 0.8057), "gsc": (0.6009, 0.8871)}
++SEQCLS = ("shd", "gsc")
++IN_C = {"shd": 5, "gsc": 5, "waterworld": 13, "fourrooms": 10, "breakout": 4, "freeway": 7, "crafter": 3}
++NVAL = {"waterworld": 2, "fourrooms": 10, "breakout": 5, "freeway": 1, "crafter": 2}
++N_SEED_OUT = 7
++SUBSET_STREAM = 61_000_017
++
++
++def members(xtasks):
++    ts = [t for t in xtasks.split(",") if t]
++    assert ts and len(set(ts)) == len(ts) and all(t in REFS for t in ts), xtasks
++    return ts
++
++
++def subset(xtasks, k, ep_seed):
++    """Members evaluated for this episode seed (all if k <= 0 or k >= n); sorted in member order."""
++    ts = members(xtasks)
++    if k <= 0 or k >= len(ts):
++        return ts
++    rng = np.random.default_rng([int(ep_seed) & ((1 << 62) - 1), SUBSET_STREAM])
++    pick = set(rng.choice(len(ts), size=k, replace=False).tolist())
++    return [t for i, t in enumerate(ts) if i in pick]
++
++
++def norm(t, score, test=False):
++    r, b = (REFS_TEST if test else REFS)[t]
++    return (score - r) / (b - r)
++
++
++def conf():
++    return {"REFS": REFS, "REFS_TEST": REFS_TEST, "IN_C": IN_C, "NVAL": NVAL, "N_SEED_OUT": N_SEED_OUT,
++            "sources": __doc__.split("REFS are FIXED")[1].split("IO (fixed")[0].strip()}
+diff --git a/tests/test_xtask.py b/tests/test_xtask.py
+new file mode 100644
+index 0000000..f3bafc6
+--- /dev/null
++++ b/tests/test_xtask.py
+@@ -0,0 +1,127 @@
++"""--task xtask (devnet/xtask.py, tasks2/xtask.py) and the new closed-loop tasks (breakout, freeway, crafter):
++q0 identity per new task, frozen scoring writes nothing, op counts summed over members, fitness = mean of
++normalised member scores with the fixed refs, member subset identical for a given episode seed."""
++import os
++import sys
++
++import numpy as np
++import pytest
++
++from evo_devo_net.devnet import closed as C
++from evo_devo_net.devnet import game as G
++from evo_devo_net.devnet import gamegene as GG
++from evo_devo_net.devnet import xtask as XG
++from evo_devo_net.tasks2 import closedloop as CLP
++from evo_devo_net.tasks2 import xtask as XT
++
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++KEYS = ("alive", "pos", "a", "b", "wu", "src", "w", "gt", "gtu", "tct", "rr")
++NEW = ("breakout", "freeway", "crafter")
++
++
++def base(**kw):
++    d = dict(H=12, W=12, T_d=150, K=25, WIN=10, syn_head=1, in_cols=3, in_vec=1, in_layout="group", in_C=5,
++             gate=1, gate_syn=1, in_gate=1, hidden=8, n_val=1, sq_fit=600, sq_val=300)
++    d.update(kw)
++    return G.Cfg(**d)
++
++
++def closed_base(t, **kw):
++    return base(task=t, in_C=XT.IN_C[t], n_seed_out=7, **kw)
++
++
++def theta(c, seed=0, scale=3.0):
++    return scale * G.spec_for(c).init(seed)
++
++
++def test_env_shapes_and_determinism():
++    for t in NEW:
++        T = CLP.TASKS[t]
++        e1, e2 = CLP.make(t, 5), CLP.make(t, 5)
++        u1, u2 = e1.reset(), e2.reset()
++        assert u1.shape == (T["din"],) and np.array_equal(u1, u2)
++        y = np.eye(T["n_out"])[1]
++        for _ in range(20):
++            a, b = e1.step(y), e2.step(y)
++            assert np.array_equal(a[0], b[0]) and a[1] == b[1]
++        assert T["din"] % XT.IN_C[t] == 0
++
++
++@pytest.mark.parametrize("t", NEW)
++def test_gene_q0_identity_new_closed(t):
++    sys.path.insert(0, ROOT)
++    import train_devnet as T
++    b = base(task=t, in_C=1, n_seed_out=7)   # in_C: a gene choice (1, 5, 13)
++    th = theta(b, 5)
++    T._init([b], None, 0)
++    r0 = T._work((th, 4242, False, 0))
++    T._init([b], None, 1)
++    assert GG.decode(T._C["gg"].q0, b) == b
++    r1 = T._work((T._C["gg"].lift(th), 4242, False, 0))
++    T._init([b], None, 0)
++    assert r0.keys() == r1.keys()
++    for k in r0:
++        assert r0[k] == r1[k] or (isinstance(r0[k], float) and np.isnan(r0[k]) and np.isnan(r1[k])), k
++
++
++def test_gene_q0_identity_xtask_and_members_match_single_task():
++    """xtask q0 decodes to the base; a member of xtask scores exactly as the same game played as that
++    single task with the member's I/O rules."""
++    b = base(task="xtask", xtasks="fourrooms,breakout")
++    gs = GG.GeneSpace(b)
++    assert GG.decode(gs.q0, b) == b
++    g = gs.lift(theta(b, 3))
++    th, c, sp = gs.resolve(g, b)
++    r = XG.episode_xtask(th, sp, c, 77)
++    for t in ("fourrooms", "breakout"):
++        mc = XG.member_cfg(c, t)
++        o = C.episode_closed(th, sp, mc, 77)
++        assert r[f"raw_{t}"] == o["ret_val"] and r[f"s_{t}"] == XT.norm(t, o["ret_val"])
++    assert r["score"] == np.mean([r["s_fourrooms"], r["s_breakout"]])
++
++
++def test_xtask_frozen_scoring_and_counts_summed():
++    b = base(task="xtask", xtasks="breakout,crafter")
++    th, sp = theta(b, 1), G.spec_for(b)
++    snaps = []
++    orig = C.live
++
++    def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
++        if theta is None and n_eps is not None and net.frozen_flag:
++            before = {k: getattr(net, k).copy() for k in KEYS if hasattr(net, k)}
++            res = orig(net, env, n_steps, n_eps, n_out, theta, spec, t0)
++            snaps.append(all(np.array_equal(before[k], getattr(net, k)) for k in before))
++            return res
++        return orig(net, env, n_steps, n_eps, n_out, theta, spec, t0)
++    C.live = live
++    try:
++        r = XG.episode_xtask(th, sp, b, 11)
++        os_ = [C.episode_closed(th, sp, XG.member_cfg(b, t), 11) for t in ("breakout", "crafter")]
++    finally:
++        C.live = orig
++    assert snaps and all(snaps)
++    for k in ("fwd", "fwd_dev", "obs", "pol", "learn", "calls"):
++        assert r[k] == sum(o[k] for o in os_), k
++    assert r["readout"] == sum(o["readout"] for o in os_) + 3 * 2 + 1
++    assert r["learn"] == r["obs"] + r["pol"] and r["calls"] > 0
++    r2 = XG.episode_xtask(th, sp, b, 11)
++    assert r2["score"] == r["score"] and r2["learn"] == r["learn"]
++
++
++def test_xtask_seqcls_member_matches_seqcls():
++    b = base(task="xtask", xtasks="gsc", T_d=100)
++    th, sp = theta(b, 2), G.spec_for(b)
++    r = XG.episode_xtask(th, sp, b, 5)
++    o = G.episode_seqcls(th, sp, XG.member_cfg(b, "gsc"), 5)
++    assert r["raw_gsc"] == o["acc_val_gsc"] and r["s_gsc"] == XT.norm("gsc", o["acc_val_gsc"])
++    assert r["learn"] == o["learn"] and r["fwd"] == o["fwd"]
++
++
++def test_subset_same_for_seed_and_refs_fixed():
++    xs = "shd,gsc,waterworld,fourrooms,breakout,freeway,crafter"
++    assert XT.subset(xs, 3, 123) == XT.subset(xs, 3, 123) and len(XT.subset(xs, 3, 123)) == 3
++    assert XT.subset(xs, 0, 1) == XT.members(xs)
++    assert len({tuple(XT.subset(xs, 3, s)) for s in range(50)}) > 5
++    assert all(b > r for r, b in XT.REFS.values()) and set(XT.REFS) == set(XT.members(xs))
++    from evo_devo_net.tasks2 import seqcls as SQ
++    assert all(XT.REFS[t] == SQ.REFS[t] and XT.REFS_TEST[t] == SQ.REFS_TEST[t] for t in XT.SEQCLS)
+diff --git a/train_devnet.py b/train_devnet.py
+index 40b8527..bcd6799 100644
+--- a/train_devnet.py
++++ b/train_devnet.py
+@@ -184,6 +184,9 @@ def _work(job):
+         return G.episode_smnist(th, _C["spec"], _C["cfg"], s, test=test)
+     if _C["cfg"].task == "shd":
+         return G.episode_shd(th, _C["spec"], _C["cfg"], s, test=test)
++    if _C["cfg"].task == "xtask":
++        from evo_devo_net.devnet import xtask as XTG
++        return XTG.episode_xtask(th, _C["spec"], _C["cfg"], s, test=test)
+     if _C["cfg"].task == "seqcls":
+         return G.episode_seqcls(th, _C["spec"], _C["cfg"], s, test=test)
+     if _C["cfg"].task == "parity":
+@@ -280,6 +283,8 @@ def main():
+                                 "seqcls_refs": {k: getattr(__import__("evo_devo_net.tasks2.seqcls", fromlist=["REFS"]), k)
+                                                 for k in ("REFS", "REFS_TEST", "SQ_FIT", "SQ_VAL")}
+                                 if cfg.task == "seqcls" else None,
++                                "xtask": __import__("evo_devo_net.tasks2.xtask", fromlist=["conf"]).conf()
++                                if cfg.task == "xtask" else None,
+                                 "init_theta_src": a.init_theta or None,
+                                 "fit_refine": dict(rcfg, sizes=[cfgs[i].H for i in fit_idx], clip=1.0,
+                                                    fitness="val acc after BPTT refinement (mix w ridge val)",
+@@ -461,6 +466,19 @@ def main():
+                 f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | "
+                 f"{time.time() - t1:.0f}s")
+             continue
++        if cfg.task == "xtask":
++            from evo_devo_net.tasks2 import xtask as XT
++            ms = top[0]["members"]
++            tp = " ".join(f"{t} raw {np.mean([r['raw_' + t] for r in top]):+.4f} s "
++                          f"{np.mean([r['s_' + t] for r in top]):+.3f} N {np.mean([r['N_' + t] for r in top]):.0f}"
++                          for t in ms)
++            logit(f"it {it} top_parent s_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
++                f"| members {','.join(ms)} | top {tp} | top N {np.mean([r['N'] for r in top]):.0f} E "
++                f"{np.mean([r['E'] for r in top]):.0f} | pop N mean {np.mean([r['N'] for r in res]):.0f} max "
++                f"{max(r['N'] for r in res)} | learn/fwd_dev ep {learn_ep / fdev_ep:.3f} cum "
++                f"{cum['learn'] / cum['fwd_dev']:.3f} learn/fwd ep {learn_ep / fwd_ep:.3f} readout/fwd cum "
++                f"{cum['readout'] / cum['fwd']:.2f}{gstr(res)} | eps {cum['eps']} | {time.time() - t1:.0f}s")
++            continue
+         if cfg.task == "forage":
+             logit(f"it {it} top_parent score_val {sc[0]:+.4f} best {sc.max():+.4f} median {np.median(sc):+.4f} "
+                 f"| top r2_val {np.mean([r['r2_val'] for r in top]):.4f} r2_cl_val "
+@@ -596,6 +614,22 @@ def main():
+         if pool:
+             pool.close()
+         return
++    if cfg.task == "xtask":
++        from evo_devo_net.tasks2 import xtask as XT
++        per = " ".join(f"{t}: test {r['test_' + t]:+.4f} s_test {r['s_test_' + t]:+.3f} step0 {r['step0_' + t]:+.4f} "
++                       f"s_step0 {r['s_step0_' + t]:+.3f} val {r['raw_' + t]:+.4f} N {r['N_' + t]} E {r['E_' + t]} "
++                       f"refs RAND/BP {XT.REFS_TEST[t][0]}/{XT.REFS_TEST[t][1]}" for t in XT.members(cfg.xtasks))
++        log(f"TEST top parent HEADLINE xtask (seqcls: dev net + ridge, closed loop: motor HNs = actions, no "
++            f"trained head; fixed TEST seeds per member): {per} | mean s_test {r['s_test']:+.4f} mean s_step0 "
++            f"{r['s_step0_test']:+.4f} mean s_val {r['s_val']:+.4f} | P {spec.P} N/P {r['N'] / spec.P:.2f} | "
++            f"learn/fwd_dev {r['learn'] / r['fwd_dev']:.3f} learn/fwd {r['learn'] / r['fwd']:.3f} fwd_dev "
++            f"{r['fwd_dev']:.3g} fwd {r['fwd']:.3g} readout/fwd {r['readout'] / r['fwd']:.2f}{gstr([r])} "
++            f"| total {time.time() - t0:.0f}s")
++        if a.log:
++            np.save(a.log.replace(".log", "_theta.npy"), th)
++        if pool:
++            pool.close()
++        return
+     if cfg.task == "forage":
+         from evo_devo_net.tasks2 import forage as FO
+         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]

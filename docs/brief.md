@@ -278,3 +278,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - Tasks passing the gate (7): shd, gsc, waterworld, fourrooms, minatar breakout, freeway, crafter. CONTROL refs in runs/shd_ctl, runs/explore_gap, runs/gapcheck.
 - NEXT (USER priority): ONE genome scored across ALL 7 tasks (mean normalized score), short screens, then 4-seed full run. Breakout/Freeway/Crafter still need closed-loop wiring (like closed.py waterworld/fourrooms). An agent started this build in the old session; check git log for its commits.
 - USER style: be brief, plain words, raw numbers with file paths, no questions, work autonomously, never claim something runs without checking.
+- Unfinished, UNREVIEWED 7-task (xtask) build from the old session saved as docs/wip_xtask_unreviewed.patch (not applied). Review before use or rebuild.
