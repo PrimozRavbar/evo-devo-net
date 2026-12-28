@@ -57,7 +57,8 @@ def randomise(net, cfg, draw):
         net.wu[i] = 0.0
         if k_in[i]:
             net.wu[i, r.choice(net.wu.shape[1], k_in[i], replace=False)] = r.standard_normal(k_in[i]) * ins / np.sqrt(k_in[i])
-    net.w[A] *= rho / np.abs(np.linalg.eigvals(W[np.ix_(A, A)])).max()
+    rad = np.abs(np.linalg.eigvals(W[np.ix_(A, A)])).max()
+    net.w[A] *= rho / rad if rad > 1e-6 else 1.0          # no loop in the net: nothing to scale
     net.b[A] = r.uniform(-0.2, 0.2, len(A))
     net.a[A] = leak
     return net
