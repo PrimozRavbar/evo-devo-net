@@ -1,3 +1,8 @@
 CONTROL twins runs/closed/ww_gg_screen_s1.log evolved lifelong gene 0
 CONTROL twins waterworld grown draw 0 N 256 E 980 ret 85.046 se 7.764
 CONTROL twins waterworld seednet draw 0 N 23 E 0 ret 80.556 se 8.138
+CONTROL twins waterworld rewire draw 0 N 256 E 980 ret 85.046 se 7.764
+CONTROL twins waterworld rewire draw 1 N 256 E 980 ret 85.046 se 7.764
+CONTROL twins waterworld rewire draw 2 N 256 E 980 ret 85.046 se 7.764
+CONTROL twins waterworld shuffle draw 0 N 256 E 980 ret 64.637 se 6.190
+CONTROL twins waterworld shuffle draw 1 N 256 E 980 ret 88.882 se 7.931
