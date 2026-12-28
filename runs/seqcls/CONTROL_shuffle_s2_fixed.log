@@ -1,0 +1,25 @@
+CONTROL shuffle: /home/user/evo-devo-net/runs/seqcls/SQGG_screen_s2.log | N 256 E 154 tagged 82 | input channels/HN mean 681.29 min 168 max 700 | |w| mean 1.212 | grown in 8s
+  stats draw 1 scale 1.0 acc_test 0.5230 acc_val 0.5004 | 59s
+  stats draw 2 scale 1.0 acc_test 0.5928 acc_val 0.5312 | 60s
+  stats draw 3 scale 1.0 acc_test 0.5610 acc_val 0.4936 | 64s
+  shuffle_all draw 0 scale 0.25 acc_test 0.6661 acc_val 0.5877 | 60s
+  shuffle_all draw 0 scale 0.5 acc_test 0.6784 acc_val 0.5945 | 61s
+  shuffle_all draw 0 scale 1.0 acc_test 0.6846 acc_val 0.6056 | 65s
+  shuffle_all draw 0 scale 2.0 acc_test 0.6886 acc_val 0.6108 | 62s
+  shuffle_all draw 1 scale 2.0 acc_test 0.6731 acc_val 0.6022 | 62s
+  shuffle_all draw 2 scale 2.0 acc_test 0.6957 acc_val 0.6373 | 60s
+  shuffle_all draw 3 scale 2.0 acc_test 0.6921 acc_val 0.5962 | 64s
+  wu_perm draw 1 scale 1.0 acc_test 0.7394 acc_val 0.6946 | 61s
+  wu_perm draw 2 scale 1.0 acc_test 0.7323 acc_val 0.6630 | 61s
+  wu_perm draw 3 scale 1.0 acc_test 0.7597 acc_val 0.6852 | 61s
+  wu_random draw 1 scale 1.0 acc_test 0.6833 acc_val 0.6655 | 62s
+  wu_random draw 2 scale 1.0 acc_test 0.6665 acc_val 0.6364 | 65s
+  wu_random draw 3 scale 1.0 acc_test 0.6621 acc_val 0.6527 | 62s
+  cell_newborn draw 1 scale 1.0 acc_test 0.7703 acc_val 0.7588 | 66s
+  cell_newborn draw 2 scale 1.0 acc_test 0.7509 acc_val 0.7322 | 71s
+  cell_newborn draw 3 scale 1.0 acc_test 0.7650 acc_val 0.7451 | 86s
+RESULT CONTROL stats acc_test mean 0.5589 each 0.5230 0.5928 0.5610
+RESULT CONTROL shuffle_all acc_test mean 0.6870 each 0.6731 0.6957 0.6921
+RESULT CONTROL wu_perm acc_test mean 0.7438 each 0.7394 0.7323 0.7597
+RESULT CONTROL wu_random acc_test mean 0.6706 each 0.6833 0.6665 0.6621
+RESULT CONTROL cell_newborn acc_test mean 0.7621 each 0.7703 0.7509 0.7650

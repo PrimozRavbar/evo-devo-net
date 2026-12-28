@@ -1,0 +1,9 @@
+CONTROL shuffle: /home/user/evo-devo-net/runs/seqcls/SQGG_screen_s2.log | N 256 E 154 tagged 82 | input channels/HN mean 681.29 min 168 max 700 | |w| mean 1.212 | grown in 10s
+  wu_profile draw 1 scale 1.0 acc_test 0.7721 acc_val 0.7417 | 78s
+  wu_profile draw 2 scale 1.0 acc_test 0.7659 acc_val 0.7143 | 76s
+  wu_profile draw 3 scale 1.0 acc_test 0.7659 acc_val 0.7237 | 69s
+  wu_shift draw 1 scale 1.0 acc_test 0.8118 acc_val 0.8195 | 70s
+  wu_shift draw 2 scale 1.0 acc_test 0.8335 acc_val 0.7990 | 74s
+  wu_shift draw 3 scale 1.0 acc_test 0.8127 acc_val 0.7665 | 65s
+RESULT CONTROL wu_profile acc_test mean 0.7680 each 0.7721 0.7659 0.7659
+RESULT CONTROL wu_shift acc_test mean 0.8193 each 0.8118 0.8335 0.8127
