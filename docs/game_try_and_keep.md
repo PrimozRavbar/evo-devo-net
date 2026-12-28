@@ -64,3 +64,7 @@ LONG GSC RUNS (written 2026-12-28 before launch): same command as the audited ES
  ES keep improving after that, and does partner / weight placement start to matter? RULE v2 unchanged ((i) vs the same start
  genome, (ii) vs yoked, wperm, inswap; both runs). Extra line, reported whatever it says: final mean vs the random net N 1024
  + trained head (0.736). Scoring needs the script to accept --iters 120 (flag only), re-audited before it reads TEST.
+ Audit 2026-12-28 20:05 UTC (AFTER s2 was launched, which broke the audit-first rule): s2 counts (only iters, seed, log differ),
+ s3 cleared, scoring with --iters 120 cleared. Declared: the first TEST result prompted these runs, and the start scores and the
+ 10 TEST developments are the same as in the first scoring. "Partners matter" may be claimed only if BOTH inswap and yoked are
+ beaten in both runs, with the spectral radius of each arm beside it; wperm speaks only about placement within an HN.

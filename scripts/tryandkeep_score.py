@@ -216,9 +216,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", required=True, help="comma-separated logs of the finished ES runs (read only)")
     ap.add_argument("--start", required=True, help="start genome (*_theta.npy)")
+    ap.add_argument("--iters", type=int, default=RUN["iters"], help="iterations of the ES runs (rule: 30; long GSC runs: 120)")
     ap.add_argument("--steps", default="a", help="a | b (reads TEST) | c")
     ap.add_argument("--log", required=True)
     a = ap.parse_args()
+    RUN["iters"] = a.iters
     paths, st = a.runs.split(","), a.steps.split(",")
     assert os.path.abspath(a.log) not in map(os.path.abspath, paths) and set(st) <= set("abc")
     start = np.load(a.start).astype(np.float64)
