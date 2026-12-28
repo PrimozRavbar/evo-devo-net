@@ -94,10 +94,16 @@ def arm(p, net, name, seed, scale=1.0):
         p["w"][:] = 0
     elif name in ("rewire", "shuffle_all", "newborn", "stats"):
         p["S"] = rand_sources(p, rng)
-    C, nu = net.cfg.in_C, net.din // net.cfg.in_C
+    C, nu, p0 = net.cfg.in_C, net.din // net.cfg.in_C, p["wu"].copy()
 
     def inputs(vals):
+        if net.cfg.in_layout != "group":            # keep the grown net's channel masks, on random HNs
+            mk = p["wu"][rng.permutation(n)] != 0
+            p["wu"][:] = 0
+            p["wu"][mk] = np.asarray(vals(mk.shape))[mk]
+            return
         p["wu"][:] = 0
+        vals = vals((n, C))
         for i, g in enumerate(rng.permutation(np.arange(n) % nu)):      # every group covered, as evenly as possible
             p["wu"][i, g * C:(g + 1) * C] = vals[i]
     if name == "shuffle_all":
@@ -106,7 +112,7 @@ def arm(p, net, name, seed, scale=1.0):
         for k in ("a", "b", "rr"):
             p[k] = p[k][rng.permutation(n)]
         nz = p["wu"][p["wu"] != 0]
-        inputs(rng.choice(nz, (n, C)))
+        inputs(lambda sh: rng.choice(nz, sh))
     if name == "stats":
         # nothing but population statistics of the grown net: mean |w|, mean |w_u|, sign fractions (one sign per input
         # vector), tag fraction, on newborn cells (audit 2026-12-28)
@@ -116,12 +122,23 @@ def arm(p, net, name, seed, scale=1.0):
         p["tag"][m] = rng.random(ne) < p["tag"][m].mean()
         mu, pos = np.abs(p["wu"][nz]).mean(), (p["wu"][nz] > 0).mean()
         p["a"], p["b"], p["rr"] = rng.uniform(0.1, 1.0, n), np.zeros(n), np.full(n, TC_R0)
-        inputs(np.where(rng.random((n, 1)) < pos, 1, -1) * rng.uniform(0, 2, (n, C)) * mu)
+        sg = np.where(rng.random((n, 1)) < pos, 1, -1) if net.cfg.in_layout == "group" else None
+        inputs(lambda sh: (sg if sg is not None else np.where(rng.random(sh) < pos, 1, -1)) * rng.uniform(0, 2, sh) * mu)
+    if name == "wu_perm":            # each HN keeps its own input weights and cell, assigned to random channels of its own
+        for i in range(n):
+            nz = np.flatnonzero(p["wu"][i])
+            p["wu"][i, nz] = p["wu"][i, rng.permutation(nz)]
+    if name == "wu_random":          # grown cells and wiring; input weights redrawn: own mean |w_u|, random signs
+        nz = p["wu"] != 0
+        mu = np.abs(p["wu"]).sum(1, keepdims=True) / np.maximum(nz.sum(1, keepdims=True), 1)
+        p["wu"] = nz * rng.uniform(-2, 2, nz.shape) * mu
+    if name == "cell_newborn":       # grown wiring and inputs; leak, bias, rate as newborn
+        p["a"], p["b"], p["rr"] = rng.uniform(0.1, 1.0, n), np.zeros(n), np.full(n, TC_R0)
     if name == "newborn":
         p["w"][m] = rng.uniform(-1, 1, int(m.sum())) * net.cfg.W_WIRE
         p["tag"][:] = False
         p["a"], p["b"], p["rr"] = rng.uniform(0.1, 1.0, n), np.zeros(n), np.full(n, TC_R0)
-        inputs(rng.uniform(-1, 1, (n, C)) * net.cfg.IN0 / np.sqrt(C))
+        inputs(lambda sh: rng.uniform(-1, 1, sh) * net.cfg.IN0 / np.sqrt((p0 != 0).sum(1).mean()))
     p["w"] = p["w"] * scale
     return p
 
