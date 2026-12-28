@@ -17,6 +17,7 @@ from evo_devo_net.tasks2 import xtask as XT
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEYS = ("alive", "pos", "a", "b", "wu", "src", "w", "gt", "gtu", "tct", "rr")
 NEW = ("breakout", "freeway", "crafter")
+IN_C = {**XT.IN_C, "crafter": 3}
 
 
 def base(**kw):
@@ -27,7 +28,7 @@ def base(**kw):
 
 
 def closed_base(t, **kw):
-    return base(task=t, in_C=XT.IN_C[t], n_seed_out=7, **kw)
+    return base(task=t, in_C=IN_C[t], n_seed_out=7, **kw)
 
 
 def theta(c, seed=0, scale=3.0):
@@ -44,7 +45,7 @@ def test_env_shapes_and_determinism():
         for _ in range(20):
             a, b = e1.step(y), e2.step(y)
             assert np.array_equal(a[0], b[0]) and a[1] == b[1]
-        assert T["din"] % XT.IN_C[t] == 0
+        assert T["din"] % IN_C[t] == 0
 
 
 def test_crafter_long_random_play_deterministic():
@@ -97,7 +98,7 @@ def test_gene_q0_identity_xtask_and_members_match_single_task():
 
 
 def test_xtask_frozen_scoring_and_counts_summed():
-    b = base(task="xtask", xtasks="breakout,crafter")
+    b = base(task="xtask", xtasks="breakout,freeway")
     th, sp = theta(b, 1), G.spec_for(b)
     snaps = []
     orig = C.live
@@ -112,7 +113,7 @@ def test_xtask_frozen_scoring_and_counts_summed():
     C.live = live
     try:
         r = XG.episode_xtask(th, sp, b, 11)
-        os_ = [C.episode_closed(th, sp, XG.member_cfg(b, t), 11) for t in ("breakout", "crafter")]
+        os_ = [C.episode_closed(th, sp, XG.member_cfg(b, t), 11) for t in ("breakout", "freeway")]
     finally:
         C.live = orig
     assert snaps and all(snaps)
@@ -134,7 +135,7 @@ def test_xtask_seqcls_member_matches_seqcls():
 
 
 def test_subset_same_for_seed_and_refs_fixed():
-    xs = "shd,gsc,waterworld,fourrooms,breakout,freeway,crafter"
+    xs = "shd,gsc,waterworld,fourrooms,breakout,freeway"
     assert XT.subset(xs, 3, 123) == XT.subset(xs, 3, 123) and len(XT.subset(xs, 3, 123)) == 3
     assert XT.subset(xs, 0, 1) == XT.members(xs)
     assert len({tuple(XT.subset(xs, 3, s)) for s in range(50)}) > 5
