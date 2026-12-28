@@ -99,3 +99,12 @@ OMP_NUM_THREADS=1 nohup python train_devnet.py --task waterworld --game-gene 1 -
 - Misconfigured a backprop control (GRU head on final state only) and briefly called SHD a fail.
 - Left runs unwatched across container restarts (15 h lost).
 - Long jargon-heavy reports; asking the user questions; claims not backed by a fresh check.
+
+## 10. New container: what is NOT carried over
+- Running processes do not carry over. Relaunch from the committed checkpoints (`runs/seqcls/*_ckpt.npz`,
+  `runs/closed/ww_gg_screen_s*_ckpt.npz`) with the commands in section 7; they resume.
+- Genomes, checkpoints and logs are committed (force-added under runs/). `data/` is NOT (large, gitignored). Re-download:
+  - SHD: `mkdir -p data/shd && cd data/shd && curl -LO https://zenkelab.org/datasets/shd_train.h5.gz && curl -LO https://zenkelab.org/datasets/shd_test.h5.gz` (md5 list was in data/shd/md5sums.txt; shd.py unzips on first use). zenkelab.org must be in the environment's allowed hosts (it was added to the Default environment).
+  - GSC v2: download `https://storage.googleapis.com/download.tensorflow.org/data/speech_commands_v0.02.tar.gz` and extract to `data/gsc/raw`; `evo_devo_net/tasks2/gsc.py` builds the log-mel cache on first use.
+  - charlm: data/charlm/tinyshakespeare.txt (from the karpathy char-rnn repo on raw.githubusercontent.com).
+  - pip: minatar, crafter, pettingzoo[sisl], minigrid (used by the CONTROL scripts and closed-loop tasks).
