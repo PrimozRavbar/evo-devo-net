@@ -93,7 +93,7 @@ def main():
                                n_val=1000 if a.val_only else None)
             rows.append((e["acc_val"], e.get("acc_test", float("nan"))))
             say(f"  draw {q} rho {c[0]} in {c[1]} leak {c[2]} acc_val {rows[-1][0]:.4f} acc_test {rows[-1][1]:.4f} fwd_step {fl:.0f}")
-        best.append(max(rows)[1])
+        best.append(max(rows, key=lambda r: r[0])[1])            # validation only
     say(f"RESULT CONTROL sparse random net N {base.N} E {base.edges()}: best-by-val acc_test mean {np.mean(best):.4f} "
         f"max {max(best):.4f} each {' '.join(f'{x:.4f}' for x in best)}")
 
