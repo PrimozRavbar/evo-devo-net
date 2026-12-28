@@ -1,0 +1,25 @@
+CONTROL shuffle: runs/seqcls/SQGG_screen_s0.log | N 254 E 6223 tagged 5126 | input channels/HN mean 5.00 min 5 max 5 | |w| mean 1.445 | grown in 2s
+  intact acc_test 0.8485 acc_val 0.8186 | 23s
+  no_rec acc_test 0.7394 acc_val 0.6920 | 23s
+  newborn draw 0 scale 0.25 acc_test 0.6436 acc_val 0.6210 | 24s
+  newborn draw 0 scale 0.5 acc_test 0.6475 acc_val 0.6279 | 24s
+  newborn draw 0 scale 1.0 acc_test 0.6555 acc_val 0.6313 | 26s
+  newborn draw 0 scale 2.0 acc_test 0.6749 acc_val 0.6236 | 23s
+  newborn draw 1 scale 1.0 acc_test 0.6365 acc_val 0.6065 | 25s
+  newborn draw 2 scale 1.0 acc_test 0.6506 acc_val 0.5877 | 27s
+  newborn draw 3 scale 1.0 acc_test 0.6378 acc_val 0.5697 | 24s
+  shuffle_all draw 0 scale 0.25 acc_test 0.7743 acc_val 0.7588 | 24s
+  shuffle_all draw 0 scale 0.5 acc_test 0.8012 acc_val 0.8033 | 25s
+  shuffle_all draw 0 scale 1.0 acc_test 0.8065 acc_val 0.7981 | 25s
+  shuffle_all draw 0 scale 2.0 acc_test 0.8087 acc_val 0.7399 | 26s
+  shuffle_all draw 1 scale 0.5 acc_test 0.7889 acc_val 0.8058 | 24s
+  shuffle_all draw 2 scale 0.5 acc_test 0.7867 acc_val 0.7956 | 25s
+  shuffle_all draw 3 scale 0.5 acc_test 0.7924 acc_val 0.7896 | 25s
+  rewire draw 1 scale 1.0 acc_test 0.8609 acc_val 0.8041 | 24s
+  rewire draw 2 scale 1.0 acc_test 0.8383 acc_val 0.8127 | 28s
+  rewire draw 3 scale 1.0 acc_test 0.8476 acc_val 0.7981 | 27s
+RESULT CONTROL intact acc_test mean 0.8485 each 0.8485
+RESULT CONTROL no_rec acc_test mean 0.7394 each 0.7394
+RESULT CONTROL newborn acc_test mean 0.6416 each 0.6365 0.6506 0.6378
+RESULT CONTROL shuffle_all acc_test mean 0.7893 each 0.7889 0.7867 0.7924
+RESULT CONTROL rewire acc_test mean 0.8489 each 0.8609 0.8383 0.8476
