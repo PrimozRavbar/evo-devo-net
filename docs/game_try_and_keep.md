@@ -40,3 +40,13 @@ Informativeness (5 random policies): share of all-zero correlations GSC 0.6-12.5
 learn/fwd_dev GSC 1.20-1.60, SHD 1.43-1.80. PASS = above EVERY one of 19 equally selected yoked twins AND above the random
 net + trained head (GSC 0.736). The two parts are reported separately: untrained policies grow only N 9-124, so missing the
 absolute bar says little; "above every twin" is the question this check asks. One pre-check of random policies, p <= 0.05.
+
+ES SCREEN ON GSC (rule written 2026-12-28 before the GSC check or any ES run had a result). 2 seeds, 30 iterations each:
+ OMP_NUM_THREADS=1 python train_devnet.py --task seqcls --tasks gsc --sq-fit 600 --sq-val 300 --H 16 --W 16 --T-d 4000
+ --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout group --in-C 5 --in-cols 8 --protect-io 1 --offer 8 --offer-tk 32
+ --tk-every 32 --pairs 4 --ga-mu 4 --eval-seeds 2 --workers 1 --seed S --iters 30
+ --init-theta runs/trykeep/gsc_best_theta.npy --log runs/trykeep/ES_gsc_sS.log
+ PASS = in BOTH seeds the final TEST accuracy is (i) at least 0.02 above the start policy's TEST under the same protocol and
+ (ii) above all 19 yoked twins of the final net. Reported beside it, not part of the rule: random net N 1024 + trained head
+ 0.736, GRU 0.8871, learn/fwd_dev (max, must be < 2x), N, and the step-4 controls. Pass -> 4 seeds and the game becomes a
+ choice of the game gene (USER 2026-12-27: rules evolve with the policy). The screen itself has the game gene off.

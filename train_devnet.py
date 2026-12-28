@@ -142,9 +142,9 @@ def tc_conf(spec):
 
 def offer_conf(spec):
     """Declared --offer constants and warm-start mapping (log config line)."""
-    from evo_devo_net.devnet.policy import OFFER_ACC_B0, OFFER_FEAT, OFFER_INIT_SEED
+    from evo_devo_net.devnet.policy import OFFER_ACC_B0, OFFER_INIT_SEED
     return {"offer": {"M": G.OFFER_M, "split_local_long_input": list(G.OFFER_SPLIT), "lam": G.OFFER_LAM,
-                      "tries_per_cand": G.OFFER_TRIES, "feat": OFFER_FEAT, "P_base": spec.P_base,
+                      "tries_per_cand": G.OFFER_TRIES, "feat": spec.offer_feat, "P_base": spec.P_base,
                       "n_appended": spec.n_mi, "init": f"Vo, Vout ~ N(0,1)/sqrt(fan_in) seed {OFFER_INIT_SEED}, "
                       f"accept bias {OFFER_ACC_B0}, weight bias 0", "outside_input_region": "6 local + 2 long",
                       "WIRE": "played as NOOP", "dopamine_feature": 0.0,
@@ -387,7 +387,8 @@ def main():
         theta = GGM.load_genome(a.init_theta, gg) if gg else load_init_theta(a.init_theta, spec.P, spec)
         log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
             + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
-               f"{spec.n_mi} offer params appended = offer_init)" if spec.offer else "")
+               f"{spec.n_mi} offer params appended = offer_init)" if spec.offer and not cfg.offer_tk else "")
+            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk else "")
             + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
                f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else "")
             + (f"; --twocomp theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
