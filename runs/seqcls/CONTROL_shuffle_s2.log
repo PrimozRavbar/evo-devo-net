@@ -1,0 +1,1 @@
+CONTROL shuffle: runs/seqcls/SQGG_screen_s2.log | N 256 E 154 tagged 82 | input channels/HN mean 681.29 min 168 max 700 | |w| mean 1.212 | grown in 8s
