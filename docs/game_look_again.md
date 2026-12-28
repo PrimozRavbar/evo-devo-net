@@ -20,4 +20,8 @@ ES SCREEN (written before launch; rule corrected by the auditor). Same command a
      Declared: ES_gsc_long_s2 / _s3 are scored on the same 10 TEST seeds in SCORE_gsc_long.log before this comparison is run.
  (c) MEMORY: final above mperm and above mzero, paired p <= 0.05, in every run -> "this genome depends on m", never "memory improves
      the game". Printed with looks per synapse; losing means little unless that is well above 1 (~1.4 at interval 4).
- "The same result for less" may be said only if (a) holds and (b) is "not worse". No launch before the scorer handles --look 1.
+ "The same result for less" may be said only if (a) holds and (b) is "not worse".
+Audit 2026-12-28 21:36 UTC, before launch: PASS (merge, launch, scoring). With a run sd of 0.03, equal games give "not worse" only
+ 62% of the time and "undecided" 33%: "undecided" may not be reported as "same". Valid for this start genome and these 10
+ development seeds. (a) covers every net scored in steps a and b; quote the learn/fwd_dev range of the ES logs beside it. Check
+ that the s2 / s3 finals equal those in SCORE_gsc_long.log. No game code change until scoring ends.
