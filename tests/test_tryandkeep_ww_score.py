@@ -165,7 +165,7 @@ def test_verdicts(tmp_path, fin, ctl, want):
     log, rng = Q.V.S.K.Log(str(tmp_path / "v.log")), np.random.default_rng(0)
 
     def put(pre, mean):
-        for k in range(10):
+        for k in range(Q.TEST[0]):
             log.d[f"{pre}_k{k}"] = dict(ret=mean + rng.normal(0, 3), each=[0], learn_fwd_dev=1.5, N=9, E=9, reached=1, motors=2,
                                         io_depth=float("nan"), ch_per_motor=1, ls_edges_same=0, ls_vec_same=0, ls_vec=1)
     put("b_start", 45)
@@ -175,7 +175,7 @@ def test_verdicts(tmp_path, fin, ctl, want):
             put(f"CONTROL_b_{r}_{a}", m)
     if ctl[0] == fin:                                                       # an input-blind net: exactly the same returns
         for r in ("R0", "R1"):
-            for k in range(10):
+            for k in range(Q.TEST[0]):
                 log.d[f"CONTROL_b_{r}_zeroed_k{k}"]["ret"] = log.d[f"b_{r}_final_k{k}"]["ret"]
     Q.step_c(log, [dict(name="R0"), dict(name="R1")])
     t = open(tmp_path / "v.log").read()
