@@ -1,0 +1,5 @@
+partner_range_check fit 8000 n_val 3000 nets 8 | validation only, TEST not read
+DATA {"run": "ES_gsc_long_s2", "arm": "grown", "net": 0, "acc_val": 0.5493333333333333, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 3.5031055900621118, "rad": 1.355968515765663}
+DATA {"run": "ES_gsc_long_s2", "arm": "srconly", "net": 0, "acc_val": 0.575, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 7.539130434782609, "rad": 1.2061637787502968}
+DATA {"run": "ES_gsc_long_s2", "arm": "inonly", "net": 0, "acc_val": 0.5363333333333333, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 3.5031055900621118, "rad": 1.355968515765663}
+DATA {"run": "ES_gsc_long_s2", "arm": "inswap", "net": 0, "acc_val": 0.565, "N": 256, "E": 805, "E_in": 330, "kept": 0, "mean_dist": 7.539130434782609, "rad": 1.2061637787502968}
