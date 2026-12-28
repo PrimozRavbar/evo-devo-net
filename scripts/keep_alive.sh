@@ -39,6 +39,11 @@ L=runs/closed/ww_gg_screen_s1
 job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task waterworld $COMMON --in-cols 4 --in-C 13 --n-seed-out 7 --n-val 2 --sigma 0.05 --eval-seeds 2 --iters 40 --seed 1 --log $L.log
 L=runs/seqcls/SQGG_screen_s0_deploy1024.log
 job $L "^DEPLOY" "deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32" $L python scripts/deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32 --W 32 --in-cols 32 --T-d 8000
+refine() {  # refine <arm> <seed>: short BPTT of the grown / random SHD net (no checkpoint, ~20 min, restarts if killed)
+  local L=runs/seqcls/refine_shd_$1_s$2.log
+  job $L "^RESULT" "refine_shd.py --arm $1 --epochs 6 --lr 1e-3 --seed $2" $L python scripts/refine_shd.py --arm $1 --epochs 6 --lr 1e-3 --seed $2; }
+refine grown 0
+refine newborn 0
 sq 2
 sq 3
 
