@@ -43,6 +43,10 @@ L=runs/closed/CONTROL_twins_ww_s1.log
 xt XT6_start 0 0
 xt XT6_screen_s0 0 10
 xt XT6_screen_s1 1 10
+xt XT6_full_s0 0 40
+xt XT6_full_s1 1 40
+xt XT6_full_s2 2 40
+xt XT6_full_s3 3 40
 sq 1
 L=runs/closed/ww_gg_screen_s1
 job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task waterworld $COMMON --in-cols 4 --in-C 13 --n-seed-out 7 --n-val 2 --sigma 0.05 --eval-seeds 2 --iters 40 --seed 1 --log $L.log

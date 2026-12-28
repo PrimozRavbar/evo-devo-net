@@ -107,6 +107,9 @@ and an initial weight clip(z_w, +-WMAX). Accepted recurrent candidates take the 
 re-create the w_u entry (drive type). The op head's WIRE is played as NOOP (counted offer_wire_noop).
 All draws, tries, trace reads (2 WIN per candidate), features and head evals (refused included) are
 counted as learning cost (obs / pol, also offer_fl). Writes only via apply_op -> _apply_offer.
+--offer-tk P --tk-every S (game TRY-AND-KEEP, needs --offer; devnet/trykeep.py, docs/game_try_and_keep.md): same OFFER
+draw and decisions, but candidates and held synapses are both shown with the same local features (weight, 3
+correlations over P sparse same-episode (t-1, t) pairs, source fan-out, is_input; no distance), and the HN sees dopamine.
 --twocomp 1 (game TWO-COMP; needs --syn-head; no --mi / --offer / --stf / --delay / --obs-ema): every HN
 has its fast state x (as before) and a slow trace c, updated after x each step: c += r (x - c) (3 flops
 per HN per step, forward). r is per HN, set only at SET_BIAS (policy call) from an appended HN-head
@@ -127,6 +130,7 @@ import numpy as np
 from evo_devo_net.genome.policy import hash_uniform
 from evo_devo_net.tasks2 import reservoir as R
 
+from . import trykeep as TK
 from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
 
 OBS_DIM = 16
@@ -228,6 +232,8 @@ class Cfg:
     wire_tries: int = 16              # sel_stab: max rejection-sampling attempts per requested synapse
     mi: int = 0                       # 1: MI-DEND branch tags A/B per synapse + per-HN g (policy)
     offer: int = 0                    # 8: OFFER game, M = 8 candidate synapses per full call (WIRE -> NOOP)
+    offer_tk: int = 0                 # >0: TRY-AND-KEEP features (with --offer) over this many (t-1, t) pairs
+    tk_every: int = 32                # offer_tk: one pair per block of this many steps (window = offer_tk * tk_every)
     twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
     obs_off: int = 0                  # bit i: HN obs feature i is 0 (game rule; --game-gene)
     syn_off: int = 0                  # bit i < 7: base synapse feature i is 0 (game rule; --game-gene)
@@ -304,7 +310,7 @@ def suite_dims(cfg):
 
 
 def obs_dim_for(cfg):
-    return OBS_DIM + int(cfg.w_budget > 0) + 4 * int(cfg.birth_order > 0)
+    return OBS_DIM + int(cfg.w_budget > 0) + 4 * int(cfg.birth_order > 0) + int(cfg.offer_tk > 0)
 
 
 def depth_code(d):
@@ -314,6 +320,9 @@ def depth_code(d):
 
 
 def spec_for(cfg):
+    if cfg.offer_tk:                                        # TRY-AND-KEEP: one feature list for both heads
+        return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=True, syn_hidden=cfg.syn_hidden,
+                    syn_feat=TK.TK_FEAT, cheap_hash=bool(cfg.cheap_hash), offer=True, offer_feat=TK.TK_FEAT)
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
                 syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0)
@@ -421,6 +430,11 @@ class Net:
             self.cnt.update(offer_fl=0.0, offer_calls=0, offer_cands=0, offer_cand_in=0,
                             offer_tries=0, offer_acc=0, offer_acc_in=0, offer_made=0,
                             offer_made_in=0, offer_refused=0, offer_wire_noop=0)
+        self.tk = bool(c.offer_tk)
+        self.rec = None                                     # list: record the decisions (yoked twin CONTROL)
+        self._made = None
+        if self.tk:
+            TK.init(self)
         assert c.signal in ("none", "nbr", "field") and c.birth in ("box", "near", "far", "amount") \
             and c.nm_act in NM_ACTS, (c.signal, c.birth, c.nm_act)
         if c.signal == "field":
@@ -524,6 +538,8 @@ class Net:
         self.next_call[i] = t + c.K
         self.depth[i] = 0
         self.parent[i] = -1
+        if self.tk:
+            TK.born(self, i)
         return i
 
     def retino_idx(self, y, xx):
@@ -624,6 +640,8 @@ class Net:
             return
         if not (self.cfg.gate_syn or self.mi):
             du = self._drive(A, u)
+        if self.tk and not self.frozen_flag:
+            TK.on_step(self, A, s + du, u)
         self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + du)
         if self.tc:                                         # slow trace: c += r (x - c)
             self.cv[A] += self.rr[A] * (self.x[A] - self.cv[A])
@@ -632,12 +650,16 @@ class Net:
         if D > 0:
             self.xbuf[self.t % D, A] = self.x[A]
             self.cnt["fwd"] += len(A)                       # buffer writes
-        k = self.t % self.cfg.WIN
-        self.hist[A, k] = self.x[A]
-        self.uhist[k] = u
         E = int((self.src[A] < self.cap).sum())
         self.cnt["fwd"] += 2 * E + 8 * len(A)
-        self.cnt["obs"] += len(A) + self.din                # history writes
+        if self.tk:                                         # sparse pairs instead of the dense history
+            if not self.frozen_flag:
+                TK.after_step(self, A, u)
+        else:
+            k = self.t % self.cfg.WIN
+            self.hist[A, k] = self.x[A]
+            self.uhist[k] = u
+            self.cnt["obs"] += len(A) + self.din            # history writes
         self.t += 1
 
     def _nm_core(self, XA, wx, tag1, g, du, gin, b, a, rr):
@@ -1193,6 +1215,8 @@ class Net:
                 fill = self.src[i] < self.cap
                 np.add.at(self.fo, self.src[i, fill], -1)
                 hit = self.src == i
+                if self.tk:                                 # fan-out updates of own sources and of i
+                    TK._charge(self, int(fill.sum()) + int(hit.sum()), "tk_store")
                 self.src[hit] = self.cap
                 self.w[hit] = 0.0
                 if c.delay > 0:
@@ -1415,6 +1439,7 @@ class Net:
         Returns a list (one per row of ids) of (kinds, js, accept, w0) or None."""
         from .policy import OFFER_FEAT
         c, W = self.cfg, self.cfg.WIN
+        OFFER_FEAT = TK.TK_FEAT if self.tk else OFFER_FEAT
         order = (np.arange(W) + self.t % W) % W
         uh = self.uhist[order].reshape(W, -1)
         rows, kinds, js, feats = [], [], [], []
@@ -1424,6 +1449,14 @@ class Net:
             pfl += fl
             self.cnt["offer_tries"] += tries
             if not cands:
+                continue
+            if self.tk:                                     # TRY-AND-KEEP features, same candidates
+                F, fl = TK.offer_feats(self, i, cands)
+                ofl += fl
+                rows += [r] * len(cands)
+                kinds += [k for k, _, _ in cands]
+                js += [j for _, j, _ in cands]
+                feats += list(F)
                 continue
             hi = self.hist[i, order]
             hc = hi - hi.mean()
@@ -1484,6 +1517,8 @@ class Net:
                 if self.ig:
                     self.gtu[i, j] = 0
                 self.cnt["offer_made_in"] += 1
+                if self._made is not None:
+                    self._made[1].append(float(w0))
                 continue
             free = np.flatnonzero(self.src[i] == self.cap)
             if (not len(free) or not self.alive[j] or self.birth[j] >= t or j == i
@@ -1498,6 +1533,10 @@ class Net:
                 self.gt[i, f] = typ
                 self.cnt["n_gate_syn_wired"] += typ
             self.cnt["offer_made"] += 1
+            if self.tk:                                     # fan-out update
+                TK._charge(self, 1, "tk_store")
+            if self._made is not None:
+                self._made[0].append(float(w0))
 
     def apply_syn(self, i, slots, srcs, dz, act, dd=None, stf=None, flip=None, tflip=None):
         """Synapse-module decisions of HN i on its own in-synapses (slot FI = w_u). The only other
@@ -1549,6 +1588,8 @@ class Net:
                 self.cnt["fail"] += int(not ok)
             elif a == 2:
                 self.fo[sr] -= 1
+                if self.tk:
+                    TK._charge(self, 1, "tk_store")
                 self.src[i, sl] = self.cap
                 self.w[i, sl] = 0.0
                 if D > 0:
@@ -1640,7 +1681,7 @@ class Net:
     def policy_call(self, ids, theta, spec, t, op_mask=None):
         """One policy call for each HN in ids (same step t): observe, decide, apply."""
         gate = bool(self.cfg.gate)
-        obs, fl = self.observe(ids, want_syn=not gate)
+        obs, fl = TK.observe(self, ids) if self.tk else self.observe(ids, want_syn=not gate)
         c = self.cfg
         if c.obs_off:                                       # game rule: masked obs features read 0
             obs = obs * (((c.obs_off >> np.arange(obs.shape[1])) & 1) == 0)
@@ -1715,6 +1756,9 @@ class Net:
         for r, i in enumerate(ids):
             if not self.alive[i]:
                 continue
+            if self.rec is not None:
+                k = bys[r] if bys is not None and r in bys else None
+                ev = TK.rec_pre(self, int(i), t, None if k is None else (slots[k], srcs[k], dz[k], act[k]), op[r])
             if bys is not None and r in bys:
                 k = bys[r]
                 tfk = None if tf is None else tf[k]
@@ -1732,6 +1776,9 @@ class Net:
             self.apply_op(int(i), int(op[r]), int(slot[r]), float(amt[r]), float(cnt[r]), t,
                           int(typ[r]), float(tagp[r]), float(gv[r]), offer=offers[r],
                           rv=None if rv is None else float(rv[r]))
+            if self.rec is not None:
+                TK.rec_post(self, ev, op[r], slot[r], amt[r], cnt[r])
+                self._made = None
 
     def _gate(self, ids, theta, spec, t):
         """HNs due at t: first call after birth is full; the rest evaluate the policy gate."""
