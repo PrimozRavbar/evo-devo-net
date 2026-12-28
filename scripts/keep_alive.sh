@@ -67,6 +67,8 @@ if grep -q "^TEST top parent" runs/trykeep/ES_ww_s0.log 2>/dev/null && grep -q "
   job runs/trykeep/SCORE_ww.log "^RESULT.*(ii) in every run" "tryandkeep_ww_score.py" runs/trykeep/SCORE_ww.out python scripts/tryandkeep_ww_score.py --steps a,b,c --start runs/trykeep/ww_start_theta.npy --runs runs/trykeep/ES_ww_s0.log,runs/trykeep/ES_ww_s1.log --log runs/trykeep/SCORE_ww.log
 fi
 for s in 4 5 6 7; do tf $s A 8000; tf $s B 600; done
+tk 4 long_ 120   # reference runs for LOOK AGAIN LATER (docs/game_look_again.md)
+tk 5 long_ 120
 xt XT6_start 0 0
 xt XT6_screen_s0 0 10
 xt XT6_screen_s1 1 10
