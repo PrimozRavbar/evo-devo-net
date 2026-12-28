@@ -77,6 +77,8 @@ def load_init_theta(path, P, spec=None):
     th = np.asarray(th, np.float64).ravel()
     if spec is not None and (spec.mi or spec.offer or spec.tc) and th.size == spec.P_base:
         return spec.map_theta(th)
+    if spec is not None and spec.look and th.size == spec.P - spec.n_look:
+        return spec.map_theta(th)
     if th.size != P:
         raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
     return th
@@ -349,6 +351,9 @@ def main():
                    f"tries {o['offer_tries']} acc {o['offer_acc']} made {o['offer_made']} made_in "
                    f"{o['offer_made_in']} refused {o['offer_refused']} wire_noop {o['offer_wire_noop']} "
                    f"offer_fl/fwd_dev {o['offer_fl'] / sum(r['fwd_dev'] for r in rs):.4f}")
+        if cfg.look:
+            from evo_devo_net.devnet.look import log_str
+            ss += log_str([r["look"] for r in rs])
         if cfg.sel_stab:
             ss += (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
@@ -398,7 +403,9 @@ def main():
         log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
             + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
                f"{spec.n_mi} offer params appended = offer_init)" if spec.offer and not cfg.offer_tk else "")
-            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk else "")
+            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk and not cfg.look else "")
+            + (f"; --look: P {spec.P}, a theta of P {spec.P - spec.n_look} keeps its params and gets look_init() appended"
+               if cfg.look else "")
             + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
                f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else "")
             + (f"; --twocomp theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "

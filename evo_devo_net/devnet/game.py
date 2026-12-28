@@ -130,6 +130,7 @@ import numpy as np
 from evo_devo_net.genome.policy import hash_uniform
 from evo_devo_net.tasks2 import reservoir as R
 
+from . import look as LK
 from . import trykeep as TK
 from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
 
@@ -234,6 +235,8 @@ class Cfg:
     offer: int = 0                    # 8: OFFER game, M = 8 candidate synapses per full call (WIRE -> NOOP)
     offer_tk: int = 0                 # >0: TRY-AND-KEEP features (with --offer) over this many (t-1, t) pairs
     tk_every: int = 32                # offer_tk: one pair per block of this many steps (window = offer_tk * tk_every)
+    look: int = 0                     # 1: LOOK AGAIN LATER (with --offer-tk): memory m + look interval per synapse
+    look_arm: str = ""                # CONTROL twins of --look: mperm (m scrambled) | mzero (m shown as 0)
     twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
     obs_off: int = 0                  # bit i: HN obs feature i is 0 (game rule; --game-gene)
     syn_off: int = 0                  # bit i < 7: base synapse feature i is 0 (game rule; --game-gene)
@@ -322,7 +325,8 @@ def depth_code(d):
 def spec_for(cfg):
     if cfg.offer_tk:                                        # TRY-AND-KEEP: one feature list for both heads
         return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=True, syn_hidden=cfg.syn_hidden,
-                    syn_feat=TK.TK_FEAT, cheap_hash=bool(cfg.cheap_hash), offer=True, offer_feat=TK.TK_FEAT)
+                    syn_feat=TK.TK_FEAT, cheap_hash=bool(cfg.cheap_hash), offer=True, offer_feat=TK.TK_FEAT,
+                    look=bool(cfg.look))
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
                 syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0)
@@ -431,6 +435,9 @@ class Net:
                             offer_tries=0, offer_acc=0, offer_acc_in=0, offer_made=0,
                             offer_made_in=0, offer_refused=0, offer_wire_noop=0)
         self.tk = bool(c.offer_tk)
+        self.lk = bool(c.look)
+        assert self.tk or not self.lk and not c.look_arm, "--look needs --offer-tk"
+        assert self.lk or not c.look_arm, "--look-arm needs --look"
         self.rec = None                                     # list: record the decisions (yoked twin CONTROL)
         self._made = None
         if self.tk:
@@ -540,6 +547,8 @@ class Net:
         self.parent[i] = -1
         if self.tk:
             TK.born(self, i)
+            if self.lk:
+                LK.born(self, i)
         return i
 
     def retino_idx(self, y, xx):
@@ -1217,6 +1226,9 @@ class Net:
                 hit = self.src == i
                 if self.tk:                                 # fan-out updates of own sources and of i
                     TK._charge(self, int(fill.sum()) + int(hit.sum()), "tk_store")
+                if self.lk:
+                    for q, f in zip(*np.nonzero(hit)):
+                        LK.changed(self, q, False, self.w[q, f], None)
                 self.src[hit] = self.cap
                 self.w[hit] = 0.0
                 if c.delay > 0:
@@ -1443,8 +1455,13 @@ class Net:
         order = (np.arange(W) + self.t % W) % W
         uh = self.uhist[order].reshape(W, -1)
         rows, kinds, js, feats = [], [], [], []
+        iv = spec.look_draw(theta, h) if self.lk else None
         ofl = pfl = 0.0
         for r, i in enumerate(ids):
+            if self.lk:                                     # --look: only when this HN's draw is due
+                if not LK.draws(self, i):
+                    continue
+                LK.set_draw(self, i, iv[r])
             cands, tries, fl = self._offer_cands(int(i), t)
             pfl += fl
             self.cnt["offer_tries"] += tries
@@ -1517,6 +1534,8 @@ class Net:
                 if self.ig:
                     self.gtu[i, j] = 0
                 self.cnt["offer_made_in"] += 1
+                if self.lk:
+                    LK.made(self, i, j, True)
                 if self._made is not None:
                     self._made[1].append(float(w0))
                 continue
@@ -1535,6 +1554,8 @@ class Net:
             self.cnt["offer_made"] += 1
             if self.tk:                                     # fan-out update
                 TK._charge(self, 1, "tk_store")
+            if self.lk:
+                LK.made(self, i, f, False)
             if self._made is not None:
                 self._made[0].append(float(w0))
 
@@ -1552,9 +1573,13 @@ class Net:
             if sl >= c.FI and self.vec:                     # input synapse of channel sl - FI
                 q = sl - c.FI
                 if self.wu[i, q] != 0.0:
+                    if self.lk and a == 2:
+                        LK.changed(self, i, True, self.wu[i, q], None)
                     if a == 1:
                         nw, ok = self._budget(i, self.wu[i, q],
                                               np.clip(self.wu[i, q] + c.DW * d, -c.WMAX, c.WMAX))
+                        if self.lk:
+                            LK.changed(self, i, True, self.wu[i, q], nw if nw != 0.0 else self.wu[i, q])
                         if nw != 0.0:                       # edit keeps the synapse
                             self.wu[i, q] = nw
                         self.cnt["fail"] += int(not ok)
@@ -1584,12 +1609,16 @@ class Net:
             if a == 1:
                 nw, ok = self._budget(i, self.w[i, sl],
                                       np.clip(self.w[i, sl] + c.DW * d, -c.WMAX, c.WMAX))
+                if self.lk:
+                    LK.changed(self, i, False, self.w[i, sl], nw)
                 self.w[i, sl] = nw
                 self.cnt["fail"] += int(not ok)
             elif a == 2:
                 self.fo[sr] -= 1
                 if self.tk:
                     TK._charge(self, 1, "tk_store")
+                if self.lk:
+                    LK.changed(self, i, False, self.w[i, sl], None)
                 self.src[i, sl] = self.cap
                 self.w[i, sl] = 0.0
                 if D > 0:
@@ -1758,9 +1787,12 @@ class Net:
                 continue
             if self.rec is not None:
                 k = bys[r] if bys is not None and r in bys else None
-                ev = TK.rec_pre(self, int(i), t, None if k is None else (slots[k], srcs[k], dz[k], act[k]), op[r])
+                ev = TK.rec_pre(self, int(i), t, None if k is None else (slots[k], srcs[k], dz[k], act[k]) +
+                                ((spec.last_iv[k],) if self.lk else ()), op[r])
             if bys is not None and r in bys:
                 k = bys[r]
+                if self.lk:                                 # --look: the head's m and interval
+                    LK.write(self, int(i), slots[k], spec.last_m[k], spec.last_iv[k])
                 tfk = None if tf is None else tf[k]
                 if fp is not None:                          # --in-gate: type flips
                     self.apply_syn(int(i), slots[k], srcs[k], dz[k], act[k], None, flip=fp[k],
@@ -2763,6 +2795,8 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
                                                                else ()):
                 if kk in o:
                     out[kk] = out.get(kk, 0) + o[kk]
+            if net.lk:
+                out["look"] = LK.merge([out["look"], o["look"]])
     out.update(agg)
     out.update(score=float(np.mean(sv)), acc_val=float(np.mean(sv)))
     if test:
@@ -2792,6 +2826,8 @@ def _common_out(net, cfg, out):
                syn_ops=net.cnt["syn_ops"].tolist(),
                leak_mean=float(net.a[net.alive].mean()), n_in=int(net.inp(net.alive).sum()))
     _gate_out(net, out)
+    if net.lk:
+        out["look"] = LK.stats(net)
 
 
 def episode_parity(theta, spec, cfg, ep_seed, test=False):

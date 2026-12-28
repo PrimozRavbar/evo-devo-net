@@ -65,7 +65,7 @@ def read_run(path, start):
     """A FINISHED ES run (read only): name, seed, last parents (best first)."""
     lines = open(path).read().splitlines()
     c0 = max(i for i, x in enumerate(lines) if x.startswith("config "))
-    conf, body = json.loads(lines[c0][7:]), lines[c0:]
+    conf, body = {**G.Cfg().dict(), **json.loads(lines[c0][7:])}, lines[c0:]    # a field newer than the log = its default
     want = {**{k: v for k, v in es_cfg().dict().items() if k != "offer"}, **RUN}      # --offer is logged as its constants
     bad = {k: (conf[k], v) for k, v in want.items() if (tuple(conf[k]) if isinstance(v, tuple) else conf[k]) != v}
     assert not bad and conf["offer"]["M"] == V.CFG.offer, f"{path}: flags differ from the rule: {bad}"
