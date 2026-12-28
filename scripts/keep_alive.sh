@@ -51,6 +51,8 @@ job $L "^DEPLOY" "deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32" 
 refine() {  # refine <arm> <seed>: short BPTT of the grown / random SHD net (no checkpoint, ~20 min, restarts if killed)
   local L=runs/seqcls/refine_shd_$1_s$2.log
   job $L "^RESULT" "refine_shd.py --arm $1 --epochs 6 --lr 1e-3 --seed $2" $L python scripts/refine_shd.py --arm $1 --epochs 6 --lr 1e-3 --seed $2; }
+L=runs/seqcls/CONTROL_shuffle_s2.log
+job $L "^RESULT" "shuffle_control.py --log runs/seqcls/SQGG_screen_s2.log" $L python scripts/shuffle_control.py --log runs/seqcls/SQGG_screen_s2.log
 L=runs/seqcls/CONTROL_stats_s0.log
 job $L "^RESULT" "shuffle_control.py --arms stats" $L python scripts/shuffle_control.py --arms stats
 refine grown 0
