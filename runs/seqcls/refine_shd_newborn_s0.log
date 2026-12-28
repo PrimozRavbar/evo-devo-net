@@ -1,2 +1,5 @@
 CONTROL refine shd arm newborn seed 0 lr 0.001 | N 254 synapses 6223 + 1270 in | trained params 48407 | epoch 0 (no backprop, ridge alpha 1e-08) acc_val 0.6074 acc_test 0.6356 flops 1.89e+11 | 38s
   epoch 1 loss 5.363 acc_val 0.4833 acc_test 0.4633 train flops 3.33e+11 | 120s
+  epoch 2 loss 1.048 acc_val 0.5569 acc_test 0.5640 train flops 4.76e+11 | 199s
+  epoch 3 loss 0.921 acc_val 0.5090 acc_test 0.4713 train flops 6.2e+11 | 262s
+  epoch 4 loss 0.890 acc_val 0.5167 acc_test 0.5269 train flops 7.64e+11 | 349s
