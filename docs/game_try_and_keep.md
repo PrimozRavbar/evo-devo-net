@@ -1,18 +1,27 @@
-# Game TRY-AND-KEEP (design, 2026-12-28; not built, not run)
-Why: in every run so far random rewiring leaves the score unchanged (docs/brief.md tail). WIRE picks its source at random;
-synapse correlations are measured over only 6-16 steps; the ridge readout can use almost any random net.
-Task: MinAtar Breakout, closed loop, no trained head. Motor HNs are fixed output cells (existing I/O layout rule).
+# Game TRY-AND-KEEP (design v2, 2026-12-28; v1 failed the design audit; not built, not run)
+Idea: the shared policy sees each candidate partner before it connects, and long evidence about each synapse it holds.
+Task: MinAtar Breakout, closed loop, no trained head; motor HNs = actions.
 Rules (changes to the existing OFFER game):
-1. Full policy call: the HN is shown 8 random candidate sources (existing OFFER draw). The shared policy accepts or
-   refuses each and sets the initial weight. On later calls it keeps / edits / cuts each synapse (existing syn head).
-2. Seen per candidate and per existing synapse, all local: corr(pre, post), lagged corr(pre(t-1), post(t)),
-   corr(pre, the HN's own summed drive), source fan-out, current weight (0 for a candidate).
-3. Activity history: 64 samples, 8 steps apart (512 steps), instead of 6-16 consecutive steps. K 400, T_d 8000, N <= 256.
-4. The game gene is OFF: game settings and neuron model fixed. ES trains the shared policy only.
-Variants, each only if the auditor allows it: (1b) add mean of pre * post * the global dopamine that followed, as an
-observation; (2) MARKS: 2 numbers per HN, written only by its own policy call, 0 at birth, visible to choosers.
-Cost (estimate, to be measured): learn/fwd_dev ~0.26, all observation flops counted.
-PRE-CHECK, fixed before building (1 core, <= 15 min): 24 random policies (12 at init scale 1, 12 at scale 3), N 256,
-T_d 4000, 10 episodes each; the best is re-scored on 60 fresh episodes against 3 rewire twins, 3 statistics twins and
-zeroed input. PASS = grown >= 1.5 AND >= 2x the best twin mean AND zeroed input <= 0.7. References: best blind constant
-action 0.545, random net + trained head 5.37, CNN 8.76. It informs the next step; it does not gate the task.
+1. Full policy call: the HN is shown 8 random candidate sources (existing OFFER draw, no selection by the game). The
+   shared policy accepts or refuses each and sets the initial weight. On later calls it keeps / edits / cuts each synapse.
+2. Seen per candidate and per held synapse, all local: corr(pre, post), lagged corr(pre(t-1), post(t)), corr(pre, own
+   summed drive), source fan-out, current weight (0 for a candidate), is_input bit. NOT shown: distance, position, any
+   reward-weighted statistic. Global dopamine stays an HN observation as in the current game.
+3. History: adjacent (t-1, t) pairs from the same episode, sampled sparsely over a long window (start: 64 pairs).
+4. protect_io = 1 and all 6 motor groups seeded (I/O layout rule). Motor HNs may divide and rewire (declared).
+5. Pre-check only: game gene off, plain OFFER neuron. An ES run keeps the USER direction of 2026-12-27 (game settings
+   evolve with the policy); this game then becomes one of the choices, after its own audit.
+Dropped: variant 1b (pre * post * later dopamine per synapse), a per-HN-credit grey area only the USER can allow.
+Fallback, conditionally passed: MARKS (2 bounded policy-written numbers per HN, 0 at birth and on id reuse, shown raw,
+only for drawn candidates and own sources, counted).
+COST: v1 estimate (0.26) was wrong; auditor estimates 1-1.6x for these observations, and existing code measured 2.4-4.9x
+on Breakout at N 6-58 (400-channel input history). Measure first; hard minimum < 2x of development forward.
+PRE-CHECK v2, fixed before building:
+ 0. Calibration: a hand-wired ball tracker (CONTROL) must pass the check below and its twins must fail it.
+ 1. 24 random policies (12 at init scale 1, 12 at scale 3), N 256, T_d 4000, 10 episodes each.
+ 2. Main twin = YOKED: same development and timing, but the policy's accept / keep / cut decisions and weights are
+    permuted among that call's own candidates / synapses. Keeps N, fan-in, distances. 10 yoked draws of the 24, each with
+    the same best-of-24 selection and the same 60 fresh episodes. Fewer draws only if time forces it, and declared.
+ 3. PASS = grown >= 1.5 AND above the mean of the selected twins by > 2 se AND zeroed input <= half of grown.
+ References: best constant action 0.525, uniform random 0.545, blind open-loop sequences 0.65-0.85, random net + trained
+ head 5.37, ball tracker 8.4, CNN 8.76. A fail does not drop the game (untrained policies cannot reject it).
