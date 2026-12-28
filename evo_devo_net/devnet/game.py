@@ -1798,10 +1798,13 @@ class Net:
         return np.sort(np.concatenate([ids[first], ev[fire]]))
 
     def develop(self, theta, spec, u_dev, op_mask=None, hook=None, starts=None):
+        assert not self.tk or starts is not None, "--offer-tk: develop needs the clip / episode starts"
         for t in range(len(u_dev)):
             if starts is None:
                 self.step(u_dev[t])
             else:
+                if self.tk and starts[t]:
+                    self.tk_ep = 0                          # no history pair across clips
                 self.step(u_dev[t], reset=bool(starts[t]))
             ids = np.flatnonzero(self.alive & (self.next_call == t))
             if self.cfg.gate:
@@ -2699,7 +2702,7 @@ def episode_shd(theta, spec, cfg, ep_seed, test=False):
         q0, _ = shd_query(net)
         r0 = SH.evaluate_shd(q0, rseed, True)
         out.update(step0_acc_test=r0["acc_test"], step0_N=net.N)
-    net.develop(theta, spec, SH.dev_stream(cfg.T_d, dseed))
+    net.develop(theta, spec, SH.dev_stream(cfg.T_d, dseed), starts=TK.clip_starts(net, SH))
     net.frozen_flag = True                          # scoring: any write asserts
     q, fwd_step = shd_query(net)
     ev = SH.evaluate_shd(q, rseed, test)
@@ -2735,7 +2738,7 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
             q0, _ = shd_query(net)
             out[f"step0_acc_test_{t}"] = SH.evaluate_ds(M, q0, rseed, True)["acc_test"]
             out["step0_N"] = net.N
-        net.develop(theta, spec, M.dev_stream(c.T_d, dseed))
+        net.develop(theta, spec, M.dev_stream(c.T_d, dseed), starts=TK.clip_starts(net, M))
         net.frozen_flag = True                      # scoring: any write asserts
         q, fwd_step = shd_query(net)
         ev = SH.evaluate_ds(M, q, rseed, test, n_fit=None if test else (cfg.sq_fit or None),
@@ -2756,7 +2759,8 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
             out.update(fwd_step=fwd_step, alpha=ev["alpha"])
         else:
             for kk in ("fwd_dev", "obs", "pol", "learn", "calls", "obs_syn", "pol_syn", "n_syn", "gate_evals",
-                       "gate_fires", "gate_fl", "hn_steps"):
+                       "gate_fires", "gate_fl", "hn_steps") + (tuple(z for z in o if z.startswith("offer_")) if net.tk
+                                                               else ()):
                 if kk in o:
                     out[kk] = out.get(kk, 0) + o[kk]
     out.update(agg)
