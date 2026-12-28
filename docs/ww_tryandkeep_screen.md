@@ -22,7 +22,7 @@ Audit 2026-12-28: PASS to launch this command; the scoring script needs these ch
 Re-audit of the scoring script (31330ee): PASS. When reporting: add the paired p of final vs blind reference; "PASS | COST FAIL" =
 fails the hard minimum; if layerswap is flagged uninformative and not beaten, write "untested", never "connections do not matter".
 
-SECOND SCREEN, 8 STARTING GENOMES (written 2026-12-28 before launch; DRAFT, audit pending). Same game, task and scoring; only the
+SECOND SCREEN, 8 STARTING GENOMES (written 2026-12-28 before launch; NOT LAUNCHED: the auditor expects it to be uninformative). Same game, task and scoring; only the
  start changes: --init-parents = the 8 of 24 random policies with the best mean validation return (nothing else used), --ga-mu 8
  --pairs 8 instead of one genome with mu 4 / pairs 4. Why: the first screen started from one blind genome; 6 of these 8 react to
  their input in some net (largest effect 2.1 points, so NOT yet useful sight). 30 iterations, ES seeds 2 and 3,
@@ -31,3 +31,11 @@ SECOND SCREEN, 8 STARTING GENOMES (written 2026-12-28 before launch; DRAFT, audi
  (policy 23, the same start genome as before, already scored at -33.08).
  Logged every iteration, used for nothing: how many of the parents' nets react to their input. If that share goes to 0 again, the
  answer is that ES on this return selects against sensing early on, and more starts of this kind will not help.
+
+WIDE SEARCH (written 2026-12-28 before launch, proposed by the auditor; scripts/ww_search.py, no learning, TEST not read). Holding
+ still gives +21.9 and all 24 random policies scored below it, so selection has nothing to hold on to. Question: does ANY random
+ policy of this game beat holding still, and does it use its input? 300 policies x 6 nets x 3 episodes, ranked by return only; the
+ top 8 on 20 fresh nets x 5 episodes against the undeveloped seed net (zero thrust) and their own zeroed input, same episodes,
+ one-sided paired p <= 0.05 / 8. Sighted policies are not hand-picked.
+ Reading: >= 1 beats stillness -> ES from these 8 (rule and scorer first). None -> no more ES on this task with this game; ask the
+ user whether the game or the reward should change. Beating stillness without using the input = blind wobble, said as such.

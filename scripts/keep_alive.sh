@@ -76,6 +76,7 @@ LK=$(ls runs/trykeep/ES_gsc_look_s[2-5].log 2>/dev/null | paste -sd,); LG=$(ls r
 if [ "$(grep -l "^TEST top parent" runs/trykeep/ES_gsc_look_s[2-5].log runs/trykeep/ES_gsc_long_s[2-5].log 2>/dev/null | wc -l)" = 8 ]; then
   job runs/trykeep/SCORE_gsc_look.log "^CLAIM" "SCORE_gsc_look.log" runs/trykeep/SCORE_gsc_look.out python scripts/look_score.py --steps a,b,c --start runs/trykeep/gsc_best_theta.npy --look $LK --long $LG --log runs/trykeep/SCORE_gsc_look.log
 fi
+job runs/trykeep/RANGE_ww_search.log "^DONE" "RANGE_ww_search.log" runs/trykeep/RANGE_ww_search.out python scripts/ww_search.py --log runs/trykeep/RANGE_ww_search.log --export runs/trykeep/ww_search_top8.npz
 for s in 5 6 7; do tf $s A 8000; tf $s B 600; done
 if [ "$(grep -l "^TEST top parent" runs/trykeep/ES_gsc_fit[AB]_s[4-7].log 2>/dev/null | wc -l)" = 8 ]; then
   job runs/trykeep/SCORE_gsc_fit.log "^RESULT" "SCORE_gsc_fit.log" runs/trykeep/SCORE_gsc_fit.out python scripts/fit_test_score.py --seeds 4,5,6,7 --out runs/trykeep/SCORE_gsc_fit.log

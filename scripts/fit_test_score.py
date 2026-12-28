@@ -23,7 +23,7 @@ STREAM, FIT, N_VAL, GAIN, ALPHA = 63000, 8000, 3000, 0.02, 0.05       # net seed
 def finished(log):
     lines = open(log).read().splitlines()
     conf = json.loads([x for x in lines if x.startswith("config ")][0][7:])
-    return {**G.Cfg().dict(), "look_arm": "", **conf}, any(x.startswith("TEST top parent") for x in lines)
+    return {**G.Cfg().dict(), "look_arm": "", "init_parents": "", **conf}, any(x.startswith("TEST top parent") for x in lines)
 
 
 def verdict(a, b, s):
