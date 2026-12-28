@@ -1,0 +1,59 @@
+CONTROL step 4 gsc of runs/trykeep/speech_gsc.log: grown net = policy 3, TEST 0.2900 (from that log), 5 draws per arm
+DATA {"key": "stats_grown", "N": 56, "E": 49, "E_in": 83, "absw_rec": 0.14021549024677174, "absw_in": 0.14315558048138372, "pos_rec": 0.6326530612244898, "pos_in": 0.6626506024096386, "nbr_corr_in": -0.1682267855931842, "nbr_pairs": 38, "spec_rad": 0.21934353794124928, "sec": 0.51}
+DATA {"key": "CONTROL_stats_twin_d0", "N": 125, "E": 300, "E_in": 197, "absw_rec": 0.19014608107651906, "absw_in": 0.14671414354151063, "pos_rec": 0.7566666666666667, "pos_in": 0.5583756345177665, "nbr_corr_in": -0.10868721746813495, "nbr_pairs": 80, "spec_rad": 0.35422615727478707, "sec": 0.17}
+DATA {"key": "CONTROL_stats_twin_d1", "N": 132, "E": 139, "E_in": 135, "absw_rec": 0.46817136954037336, "absw_in": 0.37777999646741295, "pos_rec": 0.3597122302158273, "pos_in": 0.34074074074074073, "nbr_corr_in": 0.7127559315334757, "nbr_pairs": 55, "spec_rad": 0.44448216411474245, "sec": 0.29}
+DATA {"key": "CONTROL_stats_twin_d2", "N": 125, "E": 300, "E_in": 197, "absw_rec": 0.1901327706403761, "absw_in": 0.15537362066889468, "pos_rec": 0.78, "pos_in": 0.5482233502538071, "nbr_corr_in": -0.04950608693681843, "nbr_pairs": 81, "spec_rad": 0.5707147527624415, "sec": 0.17}
+DATA {"key": "CONTROL_stats_twin_d3", "N": 125, "E": 300, "E_in": 197, "absw_rec": 0.19189351975675345, "absw_in": 0.15136419209719812, "pos_rec": 0.7666666666666667, "pos_in": 0.5786802030456852, "nbr_corr_in": -0.02701451682762244, "nbr_pairs": 88, "spec_rad": 0.3993480622173636, "sec": 0.17}
+DATA {"key": "CONTROL_stats_twin_d4", "N": 132, "E": 139, "E_in": 135, "absw_rec": 0.4476184632636004, "absw_in": 0.3936070511416789, "pos_rec": 0.381294964028777, "pos_in": 0.3333333333333333, "nbr_corr_in": 0.38242467735945623, "nbr_pairs": 50, "spec_rad": 0.7352765078716105, "sec": 0.17}
+DATA {"key": "CONTROL_stats_twin_d5", "N": 27, "E": 39, "E_in": 39, "absw_rec": 1.4599922631630633, "absw_in": 0.9607590616064673, "pos_rec": 0.8461538461538461, "pos_in": 0.8717948717948718, "nbr_corr_in": 0.5988425550285272, "nbr_pairs": 23, "spec_rad": 1.5790896394474476, "sec": 0.12}
+DATA {"key": "CONTROL_stats_twin_d6", "N": 132, "E": 139, "E_in": 135, "absw_rec": 0.46120332033378375, "absw_in": 0.4001235136033286, "pos_rec": 0.3669064748201439, "pos_in": 0.3333333333333333, "nbr_corr_in": 0.6916645501685286, "nbr_pairs": 53, "spec_rad": 0.678920750193373, "sec": 0.17}
+DATA {"key": "CONTROL_stats_twin_d7", "N": 27, "E": 39, "E_in": 39, "absw_rec": 1.4813706044475095, "absw_in": 0.989531726467358, "pos_rec": 0.8461538461538461, "pos_in": 0.9230769230769231, "nbr_corr_in": 0.4336651899297289, "nbr_pairs": 21, "spec_rad": 2.189290740397972, "sec": 0.05}
+DATA {"key": "CONTROL_stats_twin_d8", "N": 56, "E": 49, "E_in": 83, "absw_rec": 0.15387298131092303, "absw_in": 0.141251629560848, "pos_rec": 0.6530612244897959, "pos_in": 0.6144578313253012, "nbr_corr_in": -0.08018888912668849, "nbr_pairs": 38, "spec_rad": 0.14284513903373336, "sec": 0.07}
+DATA {"key": "CONTROL_stats_twin_d9", "N": 27, "E": 39, "E_in": 39, "absw_rec": 1.4856520158297613, "absw_in": 0.9667029935978675, "pos_rec": 0.8461538461538461, "pos_in": 0.8461538461538461, "nbr_corr_in": 0.2787375000561842, "nbr_pairs": 23, "spec_rad": 1.5085475033220812, "sec": 0.09}
+DATA {"key": "CONTROL_stats_twin_d10", "N": 93, "E": 140, "E_in": 153, "absw_rec": 0.23501534660374013, "absw_in": 0.21004329708511602, "pos_rec": 0.38571428571428573, "pos_in": 0.37254901960784315, "nbr_corr_in": 0.02336725652640344, "nbr_pairs": 67, "spec_rad": 0.39542159033007007, "sec": 0.21}
+DATA {"key": "CONTROL_stats_twin_d11", "N": 125, "E": 300, "E_in": 197, "absw_rec": 0.18383603206660726, "absw_in": 0.15960191744748534, "pos_rec": 0.7566666666666667, "pos_in": 0.5786802030456852, "nbr_corr_in": 0.011743155403087532, "nbr_pairs": 84, "spec_rad": 0.39446657782114397, "sec": 0.16}
+DATA {"key": "CONTROL_stats_twin_d12", "N": 132, "E": 139, "E_in": 135, "absw_rec": 0.4572717540653496, "absw_in": 0.4178162317819218, "pos_rec": 0.3669064748201439, "pos_in": 0.32592592592592595, "nbr_corr_in": 0.5813413496821757, "nbr_pairs": 51, "spec_rad": 0.4863975104069512, "sec": 0.27}
+DATA {"key": "CONTROL_stats_twin_d13", "N": 62, "E": 104, "E_in": 89, "absw_rec": 0.6169161635685915, "absw_in": 0.3968202203374643, "pos_rec": 0.8653846153846154, "pos_in": 0.19101123595505617, "nbr_corr_in": 0.4369239798152145, "nbr_pairs": 38, "spec_rad": 0.91860160835697, "sec": 0.13}
+DATA {"key": "CONTROL_stats_twin_d14", "N": 132, "E": 139, "E_in": 135, "absw_rec": 0.46443901623224976, "absw_in": 0.4158887336412965, "pos_rec": 0.3597122302158273, "pos_in": 0.32592592592592595, "nbr_corr_in": 0.6975068637153866, "nbr_pairs": 52, "spec_rad": 0.5539531782733019, "sec": 0.14}
+DATA {"key": "CONTROL_stats_twin_d15", "N": 56, "E": 49, "E_in": 83, "absw_rec": 0.14577927710333485, "absw_in": 0.16046195524860496, "pos_rec": 0.6530612244897959, "pos_in": 0.6506024096385542, "nbr_corr_in": -0.2518553092476958, "nbr_pairs": 37, "spec_rad": 0.27930151612069376, "sec": 0.11}
+DATA {"key": "CONTROL_stats_twin_d16", "N": 99, "E": 90, "E_in": 164, "absw_rec": 0.15862747606011526, "absw_in": 0.16208367611944638, "pos_rec": 0.34444444444444444, "pos_in": 0.5182926829268293, "nbr_corr_in": -0.1376026424772561, "nbr_pairs": 69, "spec_rad": 0.11663971109896824, "sec": 0.12}
+DATA {"key": "CONTROL_stats_twin_d17", "N": 132, "E": 139, "E_in": 135, "absw_rec": 0.43454770909099827, "absw_in": 0.41040133673945983, "pos_rec": 0.3597122302158273, "pos_in": 0.34074074074074073, "nbr_corr_in": 0.6204663286989349, "nbr_pairs": 51, "spec_rad": 0.9079087372550496, "sec": 0.15}
+DATA {"key": "CONTROL_stats_twin_d18", "N": 256, "E": 1796, "E_in": 366, "absw_rec": 1.5726343360775845, "absw_in": 1.506326362845414, "pos_rec": 0.8273942093541202, "pos_in": 0.9016393442622951, "nbr_corr_in": 0.39053674245745784, "nbr_pairs": 218, "spec_rad": 14.394091455900345, "sec": 0.49}
+STATS grown: N 56 E 49 E_in 83 absw_rec 0.140 absw_in 0.143 pos_rec 0.633 pos_in 0.663 nbr_corr_in -0.168 nbr_pairs 38 spec_rad 0.219
+STATS twin d0 (policy 2): N 125 E 300 E_in 197 absw_rec 0.190 absw_in 0.147 pos_rec 0.757 pos_in 0.558 nbr_corr_in -0.109 nbr_pairs 80 spec_rad 0.354
+STATS twin d1 (policy 11): N 132 E 139 E_in 135 absw_rec 0.468 absw_in 0.378 pos_rec 0.360 pos_in 0.341 nbr_corr_in 0.713 nbr_pairs 55 spec_rad 0.444
+STATS twin d2 (policy 2): N 125 E 300 E_in 197 absw_rec 0.190 absw_in 0.155 pos_rec 0.780 pos_in 0.548 nbr_corr_in -0.050 nbr_pairs 81 spec_rad 0.571
+STATS twin d3 (policy 2): N 125 E 300 E_in 197 absw_rec 0.192 absw_in 0.151 pos_rec 0.767 pos_in 0.579 nbr_corr_in -0.027 nbr_pairs 88 spec_rad 0.399
+STATS twin d4 (policy 11): N 132 E 139 E_in 135 absw_rec 0.448 absw_in 0.394 pos_rec 0.381 pos_in 0.333 nbr_corr_in 0.382 nbr_pairs 50 spec_rad 0.735
+STATS twin d5 (policy 19): N 27 E 39 E_in 39 absw_rec 1.460 absw_in 0.961 pos_rec 0.846 pos_in 0.872 nbr_corr_in 0.599 nbr_pairs 23 spec_rad 1.579
+STATS twin d6 (policy 11): N 132 E 139 E_in 135 absw_rec 0.461 absw_in 0.400 pos_rec 0.367 pos_in 0.333 nbr_corr_in 0.692 nbr_pairs 53 spec_rad 0.679
+STATS twin d7 (policy 19): N 27 E 39 E_in 39 absw_rec 1.481 absw_in 0.990 pos_rec 0.846 pos_in 0.923 nbr_corr_in 0.434 nbr_pairs 21 spec_rad 2.189
+STATS twin d8 (policy 3): N 56 E 49 E_in 83 absw_rec 0.154 absw_in 0.141 pos_rec 0.653 pos_in 0.614 nbr_corr_in -0.080 nbr_pairs 38 spec_rad 0.143
+STATS twin d9 (policy 19): N 27 E 39 E_in 39 absw_rec 1.486 absw_in 0.967 pos_rec 0.846 pos_in 0.846 nbr_corr_in 0.279 nbr_pairs 23 spec_rad 1.509
+STATS twin d10 (policy 9): N 93 E 140 E_in 153 absw_rec 0.235 absw_in 0.210 pos_rec 0.386 pos_in 0.373 nbr_corr_in 0.023 nbr_pairs 67 spec_rad 0.395
+STATS twin d11 (policy 2): N 125 E 300 E_in 197 absw_rec 0.184 absw_in 0.160 pos_rec 0.757 pos_in 0.579 nbr_corr_in 0.012 nbr_pairs 84 spec_rad 0.394
+STATS twin d12 (policy 11): N 132 E 139 E_in 135 absw_rec 0.457 absw_in 0.418 pos_rec 0.367 pos_in 0.326 nbr_corr_in 0.581 nbr_pairs 51 spec_rad 0.486
+STATS twin d13 (policy 4): N 62 E 104 E_in 89 absw_rec 0.617 absw_in 0.397 pos_rec 0.865 pos_in 0.191 nbr_corr_in 0.437 nbr_pairs 38 spec_rad 0.919
+STATS twin d14 (policy 11): N 132 E 139 E_in 135 absw_rec 0.464 absw_in 0.416 pos_rec 0.360 pos_in 0.326 nbr_corr_in 0.698 nbr_pairs 52 spec_rad 0.554
+STATS twin d15 (policy 3): N 56 E 49 E_in 83 absw_rec 0.146 absw_in 0.160 pos_rec 0.653 pos_in 0.651 nbr_corr_in -0.252 nbr_pairs 37 spec_rad 0.279
+STATS twin d16 (policy 7): N 99 E 90 E_in 164 absw_rec 0.159 absw_in 0.162 pos_rec 0.344 pos_in 0.518 nbr_corr_in -0.138 nbr_pairs 69 spec_rad 0.117
+STATS twin d17 (policy 11): N 132 E 139 E_in 135 absw_rec 0.435 absw_in 0.410 pos_rec 0.360 pos_in 0.341 nbr_corr_in 0.620 nbr_pairs 51 spec_rad 0.908
+STATS twin d18 (policy 20): N 256 E 1796 E_in 366 absw_rec 1.573 absw_in 1.506 pos_rec 0.827 pos_in 0.902 nbr_corr_in 0.391 nbr_pairs 218 spec_rad 14.394
+DATA {"key": "CONTROL_wperm_d0", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2876874148114493, "acc_val_full": 0.30257489229536116, "sec": 4.21}
+DATA {"key": "CONTROL_wperm_d1", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2915038618809632, "acc_val_full": 0.3108906923153993, "sec": 4.5}
+DATA {"key": "CONTROL_wperm_d2", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.28477964561562924, "acc_val_full": 0.30327622482717165, "sec": 3.52}
+DATA {"key": "CONTROL_wperm_d3", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.28287142208087235, "acc_val_full": 0.3007714657849915, "sec": 3.48}
+DATA {"key": "CONTROL_wperm_d4", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2865061335756474, "acc_val_full": 0.30017032361486823, "sec": 3.91}
+RESULT CONTROL gsc wperm: TEST mean 0.2867 max 0.2915 each 0.2877 0.2915 0.2848 0.2829 0.2865 | grown 0.2900
+DATA {"key": "CONTROL_inswap_d0", "N": 56, "E": 49, "not_moved": 1, "acc_test": 0.292412539754657, "acc_val_full": 0.3091874561667168, "sec": 4.27}
+DATA {"key": "CONTROL_inswap_d1", "N": 56, "E": 49, "not_moved": 1, "acc_test": 0.30222626079054976, "acc_val_full": 0.3191063019737501, "sec": 4.39}
+DATA {"key": "CONTROL_inswap_d2", "N": 56, "E": 49, "not_moved": 1, "acc_test": 0.29332121762835073, "acc_val_full": 0.3221120128243663, "sec": 3.69}
+DATA {"key": "CONTROL_inswap_d3", "N": 56, "E": 49, "not_moved": 1, "acc_test": 0.2889595638346206, "acc_val_full": 0.31048993086865045, "sec": 5.72}
+DATA {"key": "CONTROL_inswap_d4", "N": 56, "E": 49, "not_moved": 1, "acc_test": 0.29123125851885506, "acc_val_full": 0.3095882176134656, "sec": 6.27}
+RESULT CONTROL gsc inswap: TEST mean 0.2936 max 0.3022 each 0.2924 0.3022 0.2933 0.2890 0.2912 | grown 0.2900
+DATA {"key": "CONTROL_inmask_d0", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.292412539754657, "acc_val_full": 0.3007714657849915, "sec": 3.83}
+DATA {"key": "CONTROL_inmask_d1", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2839618355293049, "acc_val_full": 0.30558060314597735, "sec": 3.44}
+DATA {"key": "CONTROL_inmask_d2", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2851431167651068, "acc_val_full": 0.3065825067628494, "sec": 3.49}
+DATA {"key": "CONTROL_inmask_d3", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2741481144934121, "acc_val_full": 0.3027752730187356, "sec": 4.89}
+DATA {"key": "CONTROL_inmask_d4", "N": 56, "E": 49, "not_moved": 0, "acc_test": 0.2861426624261699, "acc_val_full": 0.31600040076144675, "sec": 4.76}
+RESULT CONTROL gsc inmask: TEST mean 0.2844 max 0.2924 each 0.2924 0.2840 0.2851 0.2741 0.2861 | grown 0.2900
