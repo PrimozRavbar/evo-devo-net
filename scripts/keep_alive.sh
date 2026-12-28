@@ -18,32 +18,38 @@ if [ ! -e data/gsc/gsc_mel40_test_y.npy ]; then echo "restoring GSC"; mkdir -p d
   curl -sSfL https://storage.googleapis.com/download.tensorflow.org/data/speech_commands_v0.02.tar.gz | tar xz -C data/gsc/raw
   python -c "from evo_devo_net.tasks2 import gsc; gsc.data()"; fi
 
+MAXP=4   # at most 4 processes (4 cores); later jobs wait and start when a core frees up
+RUNF=()
 job() {  # job <log> <finished-pattern> <unique process pattern> <stdout file> <command...>
   local log=$1 fin=$2 pat=$3 out=$4; shift 4
+  for e in .log _ckpt.npz _theta.npy; do [ -e "${log%.log}$e" ] && RUNF+=("${log%.log}$e"); done
   if grep -q "$fin" "$log" 2>/dev/null; then echo "FINISHED  $log"
   elif pgrep -f -- "$pat" >/dev/null; then echo "ALIVE     $log"
-  else echo "RELAUNCH  $log"; nohup setsid "$@" >> "$out" 2>&1 9>&- & sleep 20
+  elif [ "$(pgrep -fc '^python (train_devnet|scripts/)')" -ge $MAXP ]; then echo "QUEUED    $log"; return
+  else echo "LAUNCH    $log"; nohup setsid "$@" >> "$out" 2>&1 9>&- & sleep 20
     pgrep -f -- "$pat" >/dev/null || { echo "FAILED TO START $log"; tail -n 3 "$out"; }; fi
   echo "    $(date -r "$log" '+last write %F %T') | $(tail -n 1 "$log" | cut -c1-160)"; }
 
 COMMON="--game-gene 1 --H 16 --W 16 --R 4 --FI 16 --IN0 0.5 --W-WIRE 1.0 --DW 0.5 --WMAX 2.0 --in-vec 1 --in-gate 1 --in-layout group --syn-head 1 --syn-hidden 4 --gate 1 --gate-syn 1 --hidden 8 --K 100 --WIN 10 --T-d 2000 --init-theta runs/devnet/CLGRP_charlm_screen_s0_theta.npy --rs-init 0 --pairs 4 --ga-mu 4 --workers 1"
+sq() {  # sq <seed>
+  local L=runs/seqcls/SQGG_screen_s$1
+  job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task seqcls --tasks shd,gsc --sq-fit 600 --sq-val 300 $COMMON --in-cols 16 --in-C 5 --sigma 0.15 --eval-seeds 1 --iters 30 --seed $1 --log $L.log; }
+sq 1
 L=runs/closed/ww_gg_screen_s1
 job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task waterworld $COMMON --in-cols 4 --in-C 13 --n-seed-out 7 --n-val 2 --sigma 0.05 --eval-seeds 2 --iters 40 --seed 1 --log $L.log
-L=runs/seqcls/SQGG_screen_s1
-job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task seqcls --tasks shd,gsc --sq-fit 600 --sq-val 300 $COMMON --in-cols 16 --in-C 5 --sigma 0.15 --eval-seeds 1 --iters 30 --seed 1 --log $L.log
 L=runs/seqcls/SQGG_screen_s0_deploy1024.log
 job $L "^DEPLOY" "deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32" $L python scripts/deploy_genome.py --log runs/seqcls/SQGG_screen_s0.log --H 32 --W 32 --in-cols 32 --T-d 8000
+sq 2
+sq 3
 
 # commit only these run files (never other staged work), then push
-RUNF=()
-for f in runs/closed/ww_gg_screen_s1 runs/seqcls/SQGG_screen_s1; do for e in .log _ckpt.npz _theta.npy; do [ -e $f$e ] && RUNF+=("$f$e"); done; done
-RUNF+=(runs/seqcls/SQGG_screen_s0_deploy1024.log)
+for f in runs/seqcls/CONTROL_*.log runs/seqcls/SQGG_*_size*.log; do [ -e $f ] && RUNF+=($f); done
 git add -f "${RUNF[@]}"
 if ! git diff --cached --quiet -- "${RUNF[@]}"; then git commit -q -m "Run logs and checkpoints" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01CzejypRDcymkmy4qEUasoN" -- "${RUNF[@]}"; fi
 git push -q origin HEAD:claude/bold-ritchie-ledi8j 2>&1 | grep -iE "error|rejected|fatal" || echo "pushed $(git log --oneline -1)"
 
-# keep one background loop that repeats this script every 15 min while the container lives
+# keep one background loop that repeats this script every 5 min while the container lives
 if [ -z "$KEEP_ALIVE_LOOP" ] && ! pgrep -f "[k]eep_alive_loop" >/dev/null; then
-  nohup setsid bash -c 'while sleep 900; do KEEP_ALIVE_LOOP=1 bash scripts/keep_alive.sh >> /tmp/keep_alive.out 2>&1; done' keep_alive_loop >/dev/null 2>&1 9>&- &
-  echo "started 15-min loop"; fi
+  nohup setsid bash -c 'while sleep 300; do KEEP_ALIVE_LOOP=1 bash scripts/keep_alive.sh >> /tmp/keep_alive.out 2>&1; done' keep_alive_loop >/dev/null 2>&1 9>&- &
+  echo "started 5-min loop"; fi

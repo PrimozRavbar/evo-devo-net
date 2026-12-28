@@ -33,8 +33,8 @@ always a good lead." The best genome must produce great nets across tasks (fitne
   -> Keep a recurring check (e.g. hourly scheduled task into the session) that runs `uptime`, `pgrep -af train_devnet`,
      and relaunches dead runs. Don't rely on one-shot reminders.
 - (2026-12-28) `bash scripts/keep_alive.sh` does all of this: restores packages/data, relaunches dead unfinished runs with
-  the same command, commits + pushes logs/checkpoints, and repeats every 15 min while the container lives. EVERY new
-  run must get a `job` line and its files in RUNF there. An hourly scheduled task outside the container
+  the same command, commits + pushes logs/checkpoints, and repeats every 5 min while the container lives. EVERY new
+  run must get a `job` line there (max 4 at once, the rest queue). An hourly scheduled task outside the container
   ("evo-devo-net hourly run check") wakes the session if the container died.
 - 4 CPU cores, no GPU (never mention GPU). Use OMP_NUM_THREADS=1 per process; <= 4 processes total.
 - `runs/` is gitignored: `git add -f` specific files only; never `git add -A -f runs/`; never stash/checkout under runs/.

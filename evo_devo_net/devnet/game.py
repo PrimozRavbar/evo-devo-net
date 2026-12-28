@@ -2559,7 +2559,7 @@ def episode_smnist(theta, spec, cfg, ep_seed, test=False):
 SHD_DEV_TEST_SEED = 2033              # fixed development stream for the reported test
 
 
-def shd_query(net, chunk=256):
+def shd_query(net, chunk=256, batched=True):
     """query_fn(U (B, T, 700)) -> [final state, mean state] (B, 2 n k) of the frozen net from x = 0
     and fwd flops per copy-step. Plain / gate-syn / mi / twocomp: Net.frozen_query(mean=True)
     (batched). EVOLVED NEURON (--nm-k): Net.frozen() run per sample (all k state channels), same
@@ -2568,6 +2568,8 @@ def shd_query(net, chunk=256):
     if not net.nm:
         return net.frozen_query(chunk=chunk, mean=True)
     sf, fs = net.frozen()
+    if batched and net.vec:
+        return _nm_query_batched(net, min(chunk, 250)), fs
 
     def q(U):
         out = []
@@ -2576,6 +2578,63 @@ def shd_query(net, chunk=256):
             out.append(np.concatenate([X[-1], X.mean(0)]))
         return np.asarray(out)
     return q, fs
+
+
+def _nm_query_batched(net, chunk):
+    """Batched twin of Net._frozen_nm + _nm_core for many samples at once: same forward, same result up to
+    float rounding (tests/test_nm_batched.py); wall-clock speed only, flops are counted by the caller as before."""
+    import scipy.sparse as sp
+    c, k, P, act = net.cfg, net.cfg.nm_k, net.nmp, NM_ACTS[net.cfg.nm_act]
+    A = np.flatnonzero(net.alive)
+    n = len(A)
+    idx = np.full(net.cap + 1, -1)
+    idx[A] = np.arange(n)
+    S, W = idx[net.src[A]], net.w[A]
+    r, j = np.nonzero(S >= 0)
+    w, src = W[r, j].copy(), S[r, j]
+    g = net.gt[A][r, j] == 1 if c.gate_syn else np.zeros(len(r), bool)
+    t1 = (net.tct[A][r, j] == 1) & ~g if k > 1 else np.zeros(len(r), bool)
+
+    def mat(m):
+        return sp.csr_matrix((w[m], (r[m], src[m])), shape=(n, n))
+    M0, M1 = mat(~t1 & ~g), mat(t1)
+    wu = net.wu[A].copy()
+    gi = (net.gtu[A] == 1) & (wu != 0) if net.ig else np.zeros(wu.shape, bool)
+    Wu = sp.csr_matrix(np.where(gi, 0.0, wu))
+    rg, wg, sg = r[g], w[g][:, None], src[g]
+    ri, ci = np.nonzero(gi)
+    wi = wu[ri, ci][:, None]
+    Ig = sp.csr_matrix((np.ones(len(rg)), (rg, np.arange(len(rg)))), shape=(n, len(rg)))
+    Ii = sp.csr_matrix((np.ones(len(ri)), (ri, np.arange(len(ri)))), shape=(n, len(ri)))
+    ac = np.empty((n, 1, k))
+    ac[:, 0, 0] = net.a[A]
+    if k > 1:
+        ac[:, 0, 1:] = np.clip(P["lam"][1:] * net.rr[A][:, None], 0.0, 1.0)
+    b = net.b[A][:, None].copy()
+
+    def run(U):
+        B, T = U.shape[:2]
+        X, tot = np.zeros((n, B, k)), np.zeros((n, B, k))
+        for t in range(T):
+            msg, u = X @ P["gv"], U[:, t].T
+            drive = M0 @ msg + Wu @ u
+            if len(rg):                                     # product of sigmoids = exp(-sum log(1 + e^-z))
+                drive = drive * np.exp(-(Ig @ np.logaddexp(0.0, -wg * msg[sg])))
+            if len(ri):
+                drive = drive * np.exp(-(Ii @ np.logaddexp(0.0, -wi * u[ci])))
+            In = np.zeros((n, B, k))
+            In[:, :, 0] = drive + b
+            if k > 1:
+                In[:, :, k - 1] += M1 @ msg
+            Z = In @ P["Ain"] + X @ P["Arec"] + (X @ P["U1"]) * (In @ P["U2"]) + P["cb"]
+            X = (1 - ac) * X + ac * act(Z)
+            tot += X
+        return np.hstack([Y.transpose(1, 0, 2).reshape(B, n * k) for Y in (X, tot / T)])
+
+    def q(U):
+        U = np.asarray(U, np.float64)
+        return np.vstack([run(U[i:i + chunk]) for i in range(0, len(U), chunk)])
+    return q
 
 
 def episode_shd(theta, spec, cfg, ep_seed, test=False):

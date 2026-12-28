@@ -26,8 +26,9 @@ from evo_devo_net.tasks2 import shd as SH  # noqa: E402
 SCALES = (0.25, 0.5, 1.0, 2.0)
 
 
-def grow(log):
+def grow(log, **over):
     conf, keys = load_config(log), G.Cfg().dict()
+    conf.update(over)
     base = G.Cfg(**{k: type(keys[k])(conf[k]) for k in keys if k in conf})
     th, cfg, spec = GG.GeneSpace(base).resolve(load_theta(log)[0], base)
     c = dataclasses.replace(cfg, task="shd")
@@ -120,9 +121,16 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--n-fit", type=int, default=0)
     ap.add_argument("--draws", type=int, default=3)
+    ap.add_argument("--size", type=int, default=0, help="deploy the genome unchanged on a size x size grid (T_d scaled by area)")
+    ap.add_argument("--intact-only", action="store_true", help="score the grown net only (not a control)")
     a = ap.parse_args()
     t0 = time.time()
-    net = grow(a.log)
+    over = {}
+    if a.size:
+        c0 = load_config(a.log)
+        f = a.size / c0["H"]
+        over = dict(H=a.size, W=a.size, in_cols=int(c0["in_cols"] * f), T_d=int(c0["T_d"] * f * f))
+    net = grow(a.log, **over)
     p = params(net)
     nzu = (p["wu"] != 0).sum(1)
     print(f"CONTROL shuffle: {a.log} | N {net.N} E {net.edges()} tagged {int(p['tag'][p['S'] >= 0].sum())} | input "
@@ -146,6 +154,10 @@ def main():
         r = SH.evaluate_ds(SH, query(q, net), SH.SHD_SEED, True, n_fit=a.n_fit or None, chunk=250)
         print(f"  {tag} acc_test {r['acc_test']:.4f} acc_val {r['acc_val']:.4f} | {time.time() - t1:.0f}s", flush=True)
         return r
+    if a.intact_only:
+        ev(p, f"grown size {a.size or net.cfg.H} N {net.N} learn/fwd_dev "
+              f"{(net.cnt['obs'] + net.cnt['pol']) / net.cnt['fwd']:.3f}")
+        return
     res = {"intact": [ev(p, "intact")["acc_test"]], "no_rec": [ev(arm(p, net, "no_rec", 0), "no_rec")["acc_test"]]}
     for name in ("newborn", "shuffle_all", "rewire"):
         sc = 1.0
