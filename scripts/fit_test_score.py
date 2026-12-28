@@ -23,7 +23,7 @@ STREAM, FIT, N_VAL, GAIN, ALPHA = 63000, 8000, 3000, 0.02, 0.05       # net seed
 def finished(log):
     lines = open(log).read().splitlines()
     conf = json.loads([x for x in lines if x.startswith("config ")][0][7:])
-    return conf, any(x.startswith("TEST top parent") for x in lines)
+    return {**G.Cfg().dict(), "look_arm": "", **conf}, any(x.startswith("TEST top parent") for x in lines)
 
 
 def verdict(a, b, s):
@@ -40,7 +40,9 @@ def main():
     p.add_argument("--nets", type=int, default=10)
     p.add_argument("--out", required=True)
     a = p.parse_args()
-    seeds, gen = [int(x) for x in a.seeds.split(",")], {"start": np.load(f"{a.dir}/ES_gsc_long_s2_theta.npy")}
+    seeds, start = [int(x) for x in a.seeds.split(",")], f"{a.dir}/ES_gsc_long_s2_theta.npy"
+    gen, bill, ref = {"start": np.load(start)}, {}, finished(f"{a.dir}/ES_gsc_long_s2.log")[0]
+    free = ("sq_fit", "sq_val", "seed", "iters", "log", "init_theta", "init_theta_src")       # may differ from ES_gsc_long
     for s in seeds:
         cf = {}
         for arm, fit in (("A", 8000), ("B", 600)):
@@ -48,6 +50,11 @@ def main():
             c, done = finished(lg)
             assert done, f"{lg}: not finished"
             assert (c["sq_fit"], c["sq_val"], c["seed"], c["iters"]) == (fit, 1000, s, 40), lg
+            assert os.path.samefile(c["init_theta"], start), f"{lg}: other start genome"
+            bad = {k for k in set(c) | set(ref) if k not in free and c.get(k) != ref.get(k)}
+            assert not bad, f"{lg}: differs from ES_gsc_long in {bad}"
+            z = np.load(lg.replace(".log", "_ckpt.npz"))
+            bill[f"{arm}{s}"] = [float(z[k]) for k in ("cum_fwd", "cum_learn", "cum_readout", "cum_eps")]
             cf[arm] = {k: v for k, v in c.items() if k not in ("sq_fit", "log")}
             gen[f"{arm}{s}"] = np.load(lg.replace(".log", "_theta.npy"))
         assert cf["A"] == cf["B"], f"seed {s}: the arms differ in more than sq_fit"
@@ -88,8 +95,11 @@ def main():
         x = f" | CONTROL sparse {np.mean([v['CONTROL_sparse'] for v in r], 0).max():.4f}" if n[0] == "A" else ""
         say(f"  {n}: {m[n]:.4f} sd {np.std([v['acc'] for v in r], ddof=1):.4f} N {np.mean([v['N'] for v in r]):.0f} E "
             f"{np.mean([v['E'] for v in r]):.0f} learn/fwd_dev max {max(v['learn_fwd_dev'] for v in r):.3f}{x}")
+    for n, (fw, le, ro, ep) in bill.items():
+        say(f"  BILL {n}: total ES ops {fw + le + ro:.3e} over {ep:.0f} evaluations (forward incl. development {fw:.2e}, learning in "
+            f"development {le:.2e}, ridge {ro:.2e}; up to the last checkpoint) | GRU BPTT training 8.9e12")
     gb, pb, gs, ps, ok = verdict([m[f"A{s}"] for s in seeds], [m[f"B{s}"] for s in seeds], m["start"])
-    say(f"RESULT FIT SIZE TEST: A - B {gb:+.4f} p {pb:.4f} | A - start {gs:+.4f} p {ps:.4f} | n {len(seeds)} seeds -> "
+    say(f"RESULT FIT SIZE TEST (validation gain): A - B {gb:+.4f} p {pb:.4f} | A - start {gs:+.4f} p {ps:.4f} | n {len(seeds)} seeds -> "
         f"{'PASS' if ok else 'FAIL'} (gains >= {GAIN}, p <= {ALPHA}); same iterations, NOT the same cost")
 
 
