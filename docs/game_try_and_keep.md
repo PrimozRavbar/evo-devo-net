@@ -19,13 +19,18 @@ BUILT: d22ae54, --offer 8 --offer-tk 32 --tk-every 32, K 250; measured learn/fwd
 COST: v1 estimate (0.26) was wrong; auditor estimates 1-1.6x for these observations, and existing code measured 2.4-4.9x
 on Breakout at N 6-58 (400-channel input history). Measure first; hard minimum < 2x of development forward.
 PRE-CHECK v2, fixed before building:
- 0. Calibration (CONTROL): a ball tracker (hand-wired, 13 numbers tuned by random search) must pass the check below; of
-    its own twins at most 1 of 19 may pass when judged against the others.
+ 0. Calibration (CONTROL): a ball tracker (hand-wired, 13 numbers tuned by random search) must pass the check below. ("At most 1 of
+    19 twins passes" holds by construction under the rank rule, so it is not evidence.)
  1. 24 random policies (12 at init scale 1, 12 at scale 3), N 256, T_d 4000, 10 episodes each.
  2. Main twin = YOKED: same development and timing, but the policy's accept / keep / cut decisions and weights are
-    permuted among that call's own candidates / synapses. Keeps N, fan-in, distances. 19 yoked draws of the 24, each with
+    permuted among that call's own candidates / synapses. Keeps N, fan-in, birth times; distances only approximately
+    (random repairs, +0.1 to +0.3 cells). A PASS means per-synapse information helps, not that the correlations do. 19 yoked draws of the 24, each with
     the same best-of-24 selection and the same 60 fresh episodes. Fewer draws only if time forces it, and declared.
  3. PASS = grown >= 1.5 AND above EVERY one of the 19 selected twins (rank test, p <= 0.05) AND zeroed input <= half of
-    grown. (Changed after step 0, before any policy ran: "mean + 2 se" let 2 of 10 tracker twins pass.)
+    grown. (Changed after step 0, before any policy was scored in the check (5 random ones had been grown to measure cost): "mean + 2 se" let 2 of 10 tracker twins pass.)
  References: best constant action 0.525, uniform random 0.545, blind open-loop sequences 0.65-0.85, random net + trained
  head 5.37, ball tracker 8.4, CNN 8.76. A fail does not drop the game (untrained policies cannot reject it).
+ INFORMATIVENESS (code audit, 24 check policies): all 3 correlations are exactly 0 for 89% of input candidates, 92% of held
+ input synapses, 42% of recurrent candidates, 12% of held recurrent synapses, because untrained nets lose the ball after
+ 6-11 steps and see almost the same episode again and again. A FAIL therefore means "no usable evidence during
+ development", not "the game does not work".

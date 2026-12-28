@@ -6,7 +6,7 @@
           selection on the same 10 episodes and the same 60 fresh episodes.
   step 3  PASS = grown >= 1.5 AND grown > EVERY selected twin AND zeroed input <= grown / 2. Rank test: with 19 draws a
           net that is just another twin is the top one at most 1 time in 20 (p <= 0.05), no se needed.
-          Rule changed 2026-12-28 after step 0 and before any policy was run: the first rule (above the twins' mean by
+          Rule changed 2026-12-28 after step 0 and before any policy was scored: the first rule (above the twins' mean by
           2 se) let 2 of 10 tracker twins pass. Step 0 was then repeated with new env seeds and new twin draws.
 Nets are frozen while scored (any write asserts). An episode is cut at EP_CAP steps (counted in the log).
 Resumable: every finished unit is one "DATA {json}" line of the log; a rerun skips it. Recorded developments (needed by
