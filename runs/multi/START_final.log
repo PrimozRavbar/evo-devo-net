@@ -1,0 +1,5 @@
+cheetah_fb: median +0.0000 best [73.254, 22.071, 16.684] | exactly 0 0.65 | repeat rank corr +0.01
+cheetah_fb_pos: median +0.0000 best [6.453, 4.817, 4.183] | exactly 0 0.64 | repeat rank corr -0.11
+walker_fb: median +0.0000 best [57.179, 34.054, 18.979] | exactly 0 0.65 | repeat rank corr -0.03
+gsc_g1: median +0.5617 best [0.653, 0.652, 0.643] | exactly 0 0.00 | repeat rank corr +0.78
+gsc_g2: median +0.5083 best [0.648, 0.623, 0.597] | exactly 0 0.00 | repeat rank corr +0.78
