@@ -1,2 +1,17 @@
 persistence-free scale: 1 Lyapunov time = 30 steps, max score 16.8 | 7s
 random: settings by validation at N 1000 in0.1/rho0.1:0.28 in0.1/rho0.6:0.27 in0.5/rho0.1:0.24 in0.5/rho0.6:0.20 | 10s
+local_in: settings by validation at N 1000 in0.1/rho0.1:0.28 in0.1/rho0.6:0.29 in0.5/rho0.1:0.24 in0.5/rho0.6:0.22 | 14s
+local: settings by validation at N 1000 in0.1/rho0.1:0.33 in0.1/rho0.6:0.36 in0.5/rho0.1:0.75 in0.5/rho0.6:0.65 | 17s
+N 1000 random seed 1: val 0.28 TEST 0.29 Lyapunov times (alpha 1e-08) | 18s
+N 1000 random seed 2: val 0.29 TEST 0.28 Lyapunov times (alpha 1e-08) | 19s
+N 1000 local_in seed 1: val 0.27 TEST 0.28 Lyapunov times (alpha 1e-06) | 20s
+N 1000 local_in seed 2: val 0.29 TEST 0.27 Lyapunov times (alpha 1e-06) | 20s
+N 1000 local seed 1: val 0.69 TEST 0.69 Lyapunov times (alpha 1e-08) | 21s
+N 1000 local seed 2: val 0.67 TEST 0.66 Lyapunov times (alpha 1e-08) | 22s
+N 4000 random seed 1: val 0.29 TEST 0.29 Lyapunov times (alpha 1e-06) | 30s
+N 4000 random seed 2: val 0.30 TEST 0.29 Lyapunov times (alpha 1e-06) | 38s
+N 4000 local_in seed 1: val 0.31 TEST 0.31 Lyapunov times (alpha 1e-06) | 46s
+N 4000 local_in seed 2: val 0.31 TEST 0.32 Lyapunov times (alpha 1e-06) | 54s
+N 4000 local seed 1: val 1.24 TEST 1.28 Lyapunov times (alpha 1e-08) | 62s
+N 4000 local seed 2: val 1.19 TEST 1.25 Lyapunov times (alpha 1e-08) | 70s
+DONE l96_check

@@ -1,0 +1,5 @@
+== 32x32 T_d 4000 seed 1: N 547 E 1252 input cells 251 P 357 N/P 1.5 learn/fwd_dev 0.77 | link length median 8 | 12s
+  grown: val 0.15 TEST 0.18 Lyapunov times (alpha 1e-08) | 13s
+  CONTROL anywhere: val 0.19 TEST 0.20 Lyapunov times (alpha 1e-08) | 14s
+  CONTROL near: val 0.17 TEST 0.17 Lyapunov times (alpha 1e-08) | 15s
+DONE l96_grown
