@@ -36,7 +36,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
 
 NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
-            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k")
+            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k", "loco_len")
 assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
 MARGIN = 0.5
 OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",
@@ -182,7 +182,8 @@ _IDX = {x.name: k for k, x in enumerate(REGISTRY)}
 assert len({x.name for x in REGISTRY}) == len(REGISTRY)
 
 
-NM_LOOP = ("fourrooms", "doorkey8", "memory13", "waterworld", "breakout", "freeway", "crafter")   # closed loop: live Net.step (nm path)
+NM_LOOP = ("fourrooms", "doorkey8", "memory13", "waterworld", "breakout", "freeway", "crafter",
+           "cheetah_fb", "cheetah_fb_pos", "cheetah_fb_body", "walker_fb", "cheetah_fb_newbody", "ant_fb", "hopper_fb")   # closed loop: live Net.step
 NM_TASKS = ("charlm", "shd", "gsc", "gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4", "gsc_g5", "seqcls",  # shd: per-sample Net.frozen()
             ) + NM_LOOP + ("xtask",)                                                             # (game.shd_query); xtask: both kinds
 
@@ -309,7 +310,15 @@ def _used(c, base):
         d["in_C"] = 0
     if base.task in ("shd", "seqcls") or base.task.startswith("gsc"):  # no motor HNs, scored frozen
         d.update(lifelong=0, motor_temp=0)
-    elif base.task != "xtask" and not _discrete(base.task):
+    elif base.task == "xtask":                              # in_C is fixed per member; no closed-loop / no discrete member
+        from .trykeep import SPEECH
+        ts = [t for t in base.xtasks.split(",") if t not in SPEECH]
+        d["in_C"] = 0
+        if not ts:
+            d["lifelong"] = 0
+        if not any(_discrete(t) for t in ts):
+            d["motor_temp"] = 0
+    elif not _discrete(base.task):
         d["motor_temp"] = 0
     d["nm_par"], d["obs_proj"] = (), len(c.obs_proj) > 0    # their numbers are handled one by one
     return d

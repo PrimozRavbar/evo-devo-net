@@ -258,6 +258,7 @@ class Cfg:
                                       # from softmax(y / motor_temp) with the game's CRN hash uniforms (I/O rule)
     protect_io: int = 0               # 1: DIE refused (counted fail) for HNs in the input region (column < in_cols)
                                       # or, with n_seed_out > 0, the motor region (I/O layout rule; game gene)
+    loco_len: int = 300               # locomotion tasks (tasks2/loco.py): steps per episode
     xtasks: str = ""                  # --task xtask: member tasks (tasks2/xtask.py), comma separated
     xt_k: int = 0                     # --task xtask ES fitness: members sampled per evaluation (0 = all); the
                                       # subset is drawn from the episode seed (same for all candidates of an it)
