@@ -1,0 +1,2 @@
+persistence-free scale: 1 Lyapunov time = 30 steps, max score 16.8 | 7s
+random: settings by validation at N 1000 in0.1/rho0.1:0.28 in0.1/rho0.6:0.27 in0.5/rho0.1:0.24 in0.5/rho0.6:0.20 | 10s
