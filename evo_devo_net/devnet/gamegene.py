@@ -291,8 +291,55 @@ def check_base(cfg):
 
 def decode(q, base):
     """q, base Cfg (one grid) -> decoded game Cfg. Non-game fields stay the base's (asserted)."""
+    return decode_vals(raw_decode(q, registry(base)), base)
+
+
+def _used(c, base):
+    """Try-and-keep bases: the decoded Cfg with every field its game never reads set to a constant (for GeneSpace.active)."""
+    d = c.dict()
+    if c.offer_tk:                                          # WIRE is a NOOP; lag-10 autocorrelation is always 0
+        d.update(W_WIRE=0, obs_off=c.obs_off & ~(1 << OBS_NAMES.index("lagL")))
+    if not c.gate:
+        d["gate_win"] = 0
+    if not c.sel_stab:
+        d.update(wire_lam=0, wire_tries=0)
+    if c.signal != "field":
+        d["field_decay"] = 0
+    if c.in_layout == "full":
+        d["in_C"] = 0
+    if base.task in ("shd", "gsc", "seqcls"):               # no motor HNs, scored frozen
+        d.update(lifelong=0, motor_temp=0)
+    elif base.task != "xtask" and not _discrete(base.task):
+        d["motor_temp"] = 0
+    d["nm_par"], d["obs_proj"] = (), len(c.obs_proj) > 0    # their numbers are handled one by one
+    return d
+
+
+def _discrete(task):
+    from evo_devo_net.tasks2 import closedloop as CLP
+    return not CLP.is_closed(task) or CLP.TASKS[task]["discrete"]
+
+
+def worst_ratio(rs):
+    """learn/fwd_dev of one genome on its worst task: per task, summed over its evaluation developments rs."""
+    ts = [t for t in rs[0].get("learn_by_task", {})]
+    if not ts:
+        return sum(r["learn"] for r in rs) / sum(r["fwd_dev"] for r in rs)
+    return max(sum(r["learn_by_task"][t][0] for r in rs) / sum(r["learn_by_task"][t][1] for r in rs) for t in ts)
+
+
+INELIGIBLE = 1e6                                            # rank offset: every eligible genome comes first
+
+
+def eligible_scores(sc, ratios, limit):
+    """Scores for the ES ranking: genomes with learn/fwd_dev >= limit on some task rank below every other one (order among them
+    kept). No other cost term. limit <= 0: off."""
+    return np.asarray(sc, float) - INELIGIBLE * (np.asarray(ratios) >= limit) if limit > 0 else sc
+
+
+def decode_vals(vals, base):
+    """{gene: value} -> decoded game Cfg."""
     reg = registry(base)
-    vals = raw_decode(q, reg)
     d = base.dict()
     for x in reg:
         x.put(d, vals[x.name], base)
@@ -407,6 +454,33 @@ class GeneSpace:
         """Untrained genome: a random theta of the base game, lifted."""
         return self.lift(scale * (G.spec_for(self.base) if self.tk is not None else self.sb).init(seed))
 
+    def active(self, genome):
+        """Try-and-keep bases: bool mask of the genome numbers that the game this genome decodes to uses: the decoded policy, and
+        every gene that can change that game when it alone changes. The rest is neither perturbed nor counted in P, and wakes up
+        when a mutation turns on a game that uses it. Vector genes: only the numbers read (state channels in use)."""
+        genome = np.asarray(genome, np.float64)
+        vals = raw_decode(self.q(genome), self.reg)
+        cfg = decode_vals(vals, self.base)
+        m, ref, k = np.zeros(self.P, bool), _used(cfg, self.base), self.Pt
+        m[self.extract(np.arange(self.P, dtype=np.float64), cfg)[0].astype(int)] = True
+        for x in self.reg:
+            if x.kind == "vec":
+                if x.name == "nm_par" and cfg.nm_k:
+                    u = G.nm_unpack(np.arange(x.n, dtype=np.float64), cfg.nm_k)
+                    m[k + np.concatenate([np.ravel(z) for z in u.values()]).astype(int)] = True
+                elif x.name == "obs_proj" and cfg.obs_proj and vals["obs_proj_on"]:
+                    m[k:k + x.n] = True
+            else:
+                lo, hi = x.choices[0], x.choices[-1]
+                alt = (lo + 0.25 * (hi - lo), lo + 0.75 * (hi - lo)) if x.kind == "real" else x.choices
+                m[k:k + x.n] = any(_used(decode_vals({**vals, x.name: v}, self.base), self.base) != ref for v in alt if v != vals[x.name])
+            k += x.n
+        return m
+
+    def p_active(self, genome):
+        m = self.active(genome)
+        return dict(policy=int(m[:self.Pt].sum()), genes=int(m[self.Pt:].sum()), total=int(m.sum()))
+
     def sigma_vec(self, sigma, gg_sigma, gf_sigma=None):
         """sigma for the policy, gg_sigma for discrete / real genes, gf_sigma (default sigma) for the
         evolved rule-function params."""
@@ -466,7 +540,8 @@ def load_genome(path, gs):
 
 def conf(gs, a):
     return {"genes": [(x.name, x.kind, list(x.choices)) for x in gs.reg], "Q": gs.Q, "P_theta_super": gs.Pt,
-            "P_base": gs.Pb, "P_genome": gs.P, "P_split": gs.p_split(), "gg_sigma": a.gg_sigma,
+            "P_base": gs.Pb, "P_genome": gs.P, "P_split": gs.p_split(),
+            **({"P_start_game": gs.p_active(gs.fresh(1.0, 0))} if gs.tk is not None else {}), "gg_sigma": a.gg_sigma,
             "gf_sigma": a.gf_sigma if a.gf_sigma > 0 else a.sigma, "margin": MARGIN,
             "q0_decodes_to": short(gs.base), "fix": fix.__doc__.split("\n")[0]}
 
@@ -493,7 +568,7 @@ def it_str(gs, es, cands, res, cfgs, fit_idx, K):
         per.append(f"size {cfgs[si].H}: top E/N {en:.2f} learn/fwd_dev "
                    f"{sum(r['learn'] for r in rr) / sum(r['fwd_dev'] for r in rr):.3f}")
     sub = gs.extract(es.parents[0], top)[1].P
-    return (f" | gg top [{short(top)}] P {gs.p_split()} (decoded policy P {sub}) | gg pop "
+    return (f" | gg top [{short(top)}] P {gs.p_active(es.parents[0]) if gs.tk is not None else gs.p_split()} (decoded policy P {sub}) | gg pop "
             + " ".join(dist) + " | gg " + " ; ".join(per))
 
 

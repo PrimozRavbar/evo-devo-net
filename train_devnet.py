@@ -237,6 +237,8 @@ def main():
     p.add_argument("--refine-batch", dest="refine_batch", type=int, default=32)
     p.add_argument("--refine-lr", dest="refine_lr", type=float, default=2e-3)
     p.add_argument("--game-gene", dest="game_gene", type=int, default=0, help="1: evolve the game (gamegene.py)")
+    p.add_argument("--max-learn", dest="max_learn", type=float, default=-1.0, help="a genome with learn/fwd_dev >= this on any task "
+                   "ranks below every eligible one; 0: off; default 2.0 for --game-gene on a try-and-keep base, else off")
     p.add_argument("--gg-sigma", dest="gg_sigma", type=float, default=0.3, help="ES sigma of the game gene q")
     p.add_argument("--gf-sigma", dest="gf_sigma", type=float, default=0.0, help="ES sigma of the evolved game functions (0: --sigma)")
     a = p.parse_args()
@@ -249,6 +251,8 @@ def main():
     cfg = cfgs[0]
     spec = G.spec_for(cfg)
     gg = GGM.GeneSpace(cfg) if a.game_gene else None
+    tkg = gg is not None and gg.tk is not None
+    a.max_learn = (2.0 if tkg else 0.0) if a.max_learn < 0 else a.max_learn
     assert gg is None or not a.rs_init or a.init_theta, "--game-gene: no --rs-init (use --init-theta or --rs-init 0)"
     assert not (gg and a.fit_refine), "--game-gene with --fit-refine: not supported (evolved neuron export)"
     if a.init_parents:
@@ -404,7 +408,7 @@ def main():
     start = 0
     if a.resume and ck and os.path.exists(ck):
         z = np.load(ck)
-        es = EliteGA(z["parents"][0], sig, a.ga_mu, 2 * a.pairs, a.seed)
+        es = EliteGA(z["parents"][0], sig, a.ga_mu, 2 * a.pairs, a.seed, gg.active if tkg else None)
         es.parents = [x.copy() for x in z["parents"]]
         start = int(z["it"]) + 1
         cum.update({k: float(z["cum_" + k]) for k in cum if "cum_" + k in z})
@@ -442,7 +446,7 @@ def main():
         theta = (gg.fresh(a.init_scale, a.seed * 1000) if gg
                  else a.init_scale * spec.init(a.seed * 1000))
     if not start:
-        es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed)
+        es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed, gg.active if tkg else None)
         if a.init_parents:
             es.parents = [x.copy() for x in init_ps]
     K = a.eval_seeds
@@ -458,13 +462,25 @@ def main():
         sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
         top = res[:K]                                         # last generation's top parent (first size)
         sfs = sf_str(res, per)
-        es.tell(sc)
+        n_c = len(res) // len(cands)                          # developments per genome (sizes x seeds)
+        ratios = [GGM.worst_ratio(res[j * n_c:(j + 1) * n_c]) for j in range(len(cands))] if a.max_learn > 0 else []
+        es.tell(GGM.eligible_scores(sc, ratios, a.max_learn))
         if a.save_parents:
             d = a.log.replace(".log", "_parents")
             os.makedirs(d, exist_ok=True)
             np.save(f"{d}/it{it}.npy", np.array(es.parents))
         account(res, es.flops())
         sfs = rf_str(res, top) + sfs + (GGM.it_str(gg, es, cands, res, cfgs, fit_idx, K) if gg else "")
+
+        if a.max_learn > 0:
+            nk = len(cands) - 2 * a.pairs
+            bad = [x >= a.max_learn for x in ratios]
+            sfs += (f" | ineligible (learn/fwd_dev >= {a.max_learn:g} on a task) {sum(bad)}/{len(bad)} genomes, parents {sum(bad[:nk])}/{nk}"
+                    f" | worst-task learn/fwd_dev min {min(ratios):.3f} median {np.median(ratios):.3f} max {max(ratios):.3f}")
+        if cfg.task == "seqcls" and "," in cfg.tasks:
+            t3 = [sum(r[z] for r in res) / len(res) for z in ("fwd_dev", "learn", "clip_fwd", "readout")]
+            sfs += (f" | cost per genome and seed, all tasks: development forward {t3[0]:.3g} learn {t3[1]:.3g} clip forward {t3[2]:.3g} "
+                    f"readout {t3[3]:.3g} flops")
 
         def logit(line):
             log(line + sfs)

@@ -141,17 +141,23 @@ class SepCMA:
 class EliteGA:
     """(mu + lam) ES: children are antithetic pairs parent +/- sigma eps (parent k % #parents);
     parents are re-scored every generation on that generation's seeds (never cached); the top mu
-    of parents + children survive. Fixed sigma."""
+    of parents + children survive. Fixed sigma. active (--game-gene): parent -> bool mask (P,) of the
+    numbers its game uses; the others are copied to its children unperturbed. None: all are perturbed."""
 
-    def __init__(self, theta0: np.ndarray, sigma: float, mu: int, lam: int, seed: int):
+    def __init__(self, theta0: np.ndarray, sigma: float, mu: int, lam: int, seed: int, active=None):
+        self.active, self.n_active = active, None
         self.parents = [theta0.copy()]
         self.sigma, self.mu, self.lam, self.seed, self.P = sigma, mu, lam, seed, theta0.size
         self.cands = None
 
     def ask(self, it: int):
         kids = []
+        ms = [self.active(p) for p in self.parents] if self.active else None
+        self.n_active = int(max(m.sum() for m in ms)) if ms else None
         for k in range(self.lam // 2):
             p, e = self.parents[k % len(self.parents)], noise(self.seed, it, k, self.P)
+            if ms:
+                e = np.where(ms[k % len(self.parents)], e, 0.0)
             kids += [p + self.sigma * e, p - self.sigma * e]
         self.cands = list(self.parents) + kids
         return self.cands
@@ -161,4 +167,5 @@ class EliteGA:
         self.parents = [self.cands[i].copy() for i in order]
 
     def flops(self) -> int:
-        return 4 * (self.lam // 2) * self.P + 2 * self.lam * self.P + (self.lam + self.mu) * 8
+        P = self.n_active or self.P
+        return 4 * (self.lam // 2) * P + 2 * self.lam * P + (self.lam + self.mu) * 8

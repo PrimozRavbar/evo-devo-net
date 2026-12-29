@@ -217,3 +217,97 @@ def test_trainer_and_checkpoint_resume(base, tmp_path, monkeypatch):
     os.remove(tmp_path / "a_parents/it1.npy")
     p2, th2 = go("a")                                                    # checkpoint after iteration 0: redo iteration 1
     assert "resume from" in lines["a"] and np.array_equal(p, p2) and np.array_equal(th, th2)
+
+
+# ---------------------------------------------------------------- idle numbers, eligibility
+def active_genes(gs, g):
+    m, k, out = gs.active(g), gs.Pt, set()
+    for x in gs.reg:
+        if m[k:k + x.n].any():
+            out.add(x.name)
+        k += x.n
+    return out
+
+
+ALWAYS_DEAD = {"model", "gate", "gate_syn", "in_gate", "gate_win", "nm_k", "nm_act", "nm_par", "obs_proj_on", "obs_proj", "signal",
+               "field_decay", "sel_stab", "wire_lam", "wire_tries", "W_WIRE", "protect_io", "obs_lagL"} | {f"syn_{n}" for n in GG.SYN_NAMES}
+
+
+def test_idle_numbers_of_the_start_game():
+    b = speech(look=1, offer_range=1)
+    gs = GG.GeneSpace(b)
+    g = genome(gs)
+    live = active_genes(gs, g)
+    assert {x.name for x in gs.reg} - live == ALWAYS_DEAD | {"lifelong", "motor_temp"}
+    p = gs.p_active(g)
+    assert p["policy"] == 357 and p["genes"] == sum(x.n for x in gs.reg if x.name in live) and p["total"] < 460
+    off = genome(gs, look=0, range=0)
+    assert gs.p_active(off)["policy"] == 325 and {"look", "range", "tk"} <= active_genes(gs, off)
+    plain = genome(gs, tk=0)
+    live = active_genes(gs, plain)
+    assert {"model", "gate", "gate_syn", "nm_k", "signal", "sel_stab", "syn_corr", "tk"} <= live and not {"look", "range", "M", "nm_par"} & live
+    nm = genome(gs, tk=0, nm_k=2, obs_proj_on=1)
+    m = gs.active(nm)[gs.Pt:]
+    k = {x.name: sum(y.n for y in gs.reg[:i]) for i, x in enumerate(gs.reg)}
+    assert m[k["nm_par"]:k["nm_par"] + G.NM_P].sum() == 2 + 4 * 4 + 2 + 2 and m[k["obs_proj"]:].sum() >= 16 * 25
+
+
+@pytest.mark.parametrize("vals", [{}, dict(look=0), dict(tk=0), dict(tk=0, gate=1, model="mi"), dict(tk=0, nm_k=1)])
+def test_scrambling_idle_numbers_changes_nothing(vals):
+    b = closed(look=1, offer_range=1)
+    gs = GG.GeneSpace(b)
+    g = genome(gs, **vals)
+    m = gs.active(g)
+    r = play(b, g, 1)
+    for s in range(3):
+        h = g.copy()
+        h[~m] += 2.0 * np.random.default_rng(s).standard_normal((~m).sum())
+        got = play(b, h, 1)
+        same(r, got)
+
+
+def test_children_differ_only_in_active_numbers():
+    from evo_devo_net.genome.es import EliteGA
+    b = closed(look=1, offer_range=1)
+    gs = GG.GeneSpace(b)
+    a, c = genome(gs), genome(gs, tk=0)
+    es, old = [EliteGA(a, gs.sigma_vec(0.05, 0.3), 2, 4, 0, f) for f in (gs.active, None)]
+    es.parents = old.parents = [a, c]
+    x, y = es.ask(0), old.ask(0)
+    for j, p in ((2, a), (3, a), (4, c), (5, c)):
+        m = gs.active(p)
+        assert np.array_equal(x[j][m], y[j][m]) and np.array_equal(x[j][~m], p[~m]) and (x[j][m] != p[m]).all()
+    assert es.flops() < old.flops() and es.n_active == max(gs.active(p).sum() for p in (a, c))
+
+
+def test_eligibility_ranks_below_and_is_per_task():
+    sc = np.array([0.5, 0.9, 0.1, 0.7])
+    s = GG.eligible_scores(sc, [1.0, 2.0, 1.99, 5.0], 2.0)
+    assert np.argsort(-s).tolist() == [0, 2, 1, 3] and GG.eligible_scores(sc, [9] * 4, 0.0) is sc
+    r = [dict(learn=3.0, fwd_dev=4.0, learn_by_task=dict(a=(1.0, 3.5), b=(2.0, 0.5))), dict(learn=1.0, fwd_dev=4.0, learn_by_task=dict(a=(1.0, 3.0), b=(0.0, 1.0)))]
+    assert GG.worst_ratio(r) == pytest.approx(2.0 / 1.5) and GG.worst_ratio([dict(learn=3.0, fwd_dev=4.0), dict(learn=1.0, fwd_dev=4.0)]) == 0.5
+
+
+def test_trainer_applies_the_limit(tmp_path, monkeypatch):
+    """Limit between the ratios of the genomes: the best score is not selected if its cost is above it."""
+    import train_devnet as D
+    monkeypatch.setattr(C, "N_TEST", 1)
+    monkeypatch.setattr(C, "CLOSED_TEST_SEED", 11)
+    b = closed(T_d=300, look=1, offer_range=1)
+    np.save(tmp_path / "i_theta.npy", 3 * G.spec_for(b).init(1))
+    real = GG.worst_ratio
+    calls = []
+
+    def ratio(rs):                                                       # children cost 3, parents 1
+        calls.append(real(rs))
+        return 1.0 if len(calls) == 1 else 3.0
+    monkeypatch.setattr(D.GGM, "worst_ratio", ratio)
+    fl = {k: v for k, v in b.dict().items() if v != getattr(G.Cfg(), k)}
+    fl.update(iters=1, pairs=2, ga_mu=1, eval_seeds=1, workers=1, seed=0, game_gene=1, init_theta=str(tmp_path / "i_theta.npy"),
+              log=str(tmp_path / "a.log"))
+    monkeypatch.setattr(sys, "argv", ["x"] + [z for k, v in fl.items() for z in ("--" + k.replace("_", "-"), str(v))])
+    D.main()
+    t = open(tmp_path / "a.log").read()
+    assert json.loads(t.splitlines()[0][7:])["max_learn"] == 2.0 and "ineligible (learn/fwd_dev >= 2 on a task) 4/5 genomes, parents 0/1" in t
+    gs = GG.GeneSpace(b)
+    assert np.array_equal(np.load(tmp_path / "a_theta.npy"), gs.lift(np.load(tmp_path / "i_theta.npy"))) and all(0 < x < 50 for x in calls)

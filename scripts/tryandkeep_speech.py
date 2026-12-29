@@ -69,7 +69,7 @@ def cost(net):
     k = net.cnt
     return dict(N=net.N, E=net.edges(), E_in=int((net.wu != 0).sum()), calls=k["calls"],
                 learn_fwd_dev=(k["obs"] + k["pol"]) / k["fwd"], obs_fwd=k["obs"] / k["fwd"], pol_fwd=k["pol"] / k["fwd"],
-                acc=k["offer_acc"], syn_ops=k["syn_ops"].tolist())
+                acc=k.get("offer_acc", 0), syn_ops=k["syn_ops"].tolist())
 
 
 def score(net, task, test=False, blind=False):
