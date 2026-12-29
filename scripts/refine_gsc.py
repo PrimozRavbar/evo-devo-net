@@ -4,7 +4,8 @@ Fixed: topology, leaks. Readout starts from the ridge solution, so epoch 0 = the
 Arms: grown | CONTROL inswap (the grown net's weights, leaks, biases; random recurrent partners, input vectors swapped between HNs) |
 CONTROL sparse (scripts/sparse_random_control.randomise: same N and per-HN counts, all else random; 3 settings). Every arm at every
 lr; same clips, batch order, optimiser, epochs. Setting, lr and epoch chosen by validation AFTER training; TEST logged per epoch,
-never used to choose. Ops counted: 3 x forward of the sparse net + readout, plus the ridge fit; ES and development apart.
+never used to choose. Optimiser: Adam, cosine decay to 0 over the whole short run, readout lr HEAD_LR (it starts from an
+ill-conditioned ridge fit: at a constant 1e-3 / 3e-3 on everything, version 1, every arm got worse). Ops counted: 3 x forward of the sparse net + readout, plus the ridge fit; ES and development apart.
 Usage: OMP_NUM_THREADS=1 python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s5.log --log runs/trykeep/REFINE_gsc_fitA_s5.log"""
 import argparse
 import copy
@@ -21,7 +22,7 @@ import sparse_random_control as R  # noqa: E402
 from evo_devo_net.devnet import game as G  # noqa: E402
 from evo_devo_net.tasks2 import gsc as M  # noqa: E402
 
-GAIN, SEED = 10.0, 7171
+GAIN, SEED, HEAD_LR = 25.0, 7171, 1e-3
 GRU = ([0.0, 9.932e11, 1.986e12, 2.980e12, 8.939e12], [0.0284, 0.7503, 0.8110, 0.8420, 0.8871])   # runs/shd_ctl/sub_gsc_gru128_fm.log
 F32 = torch.float32
 
@@ -124,7 +125,9 @@ def main():
         hist = [(v, acc(m.out(feats(m, Xt, np.arange(len(yt)))), yt), 0, ops)]
         head = f"{name} N {m.n} E {len(m.w)} E_in {len(m.wu)} lr {lr:g}"
         say(f"{head} | epoch 0 (ridge, no backprop) acc_val {v:.4f} acc_test {hist[0][1]:.4f} ops {ops:.3g}")
-        opt = torch.optim.Adam(m.parameters(), lr=lr)
+        body = [m.w, m.wu, m.b]
+        opt = torch.optim.Adam([dict(params=body, lr=lr), dict(params=m.out.parameters(), lr=HEAD_LR)])
+        sch = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs * (len(fp) // 64))
         for ep in range(1, a.epochs + 1):
             o, ls = rng.permutation(fp), []
             for i in range(0, len(o) - 63, 64):
@@ -132,8 +135,9 @@ def main():
                 loss = torch.nn.functional.cross_entropy(m.out(m.feats(ten(X, j))), torch.tensor(y[j]))
                 opt.zero_grad()
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+                torch.nn.utils.clip_grad_norm_(body, 1.0)
                 opt.step()
+                sch.step()
                 ls.append(loss.item())
             ops += 3 * 64 * len(ls) * (fwd + 2 * m.out.weight.numel())
             with torch.no_grad():

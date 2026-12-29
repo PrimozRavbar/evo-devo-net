@@ -9,3 +9,8 @@ one-sided paired p <= 0.05 over the 4 runs and a mean of >= +0.01. Beating spars
 is "undecided", not "no help" (4 pairs need t > 2.35). Head start: the difference at every epoch is printed, no verdict.
 GRU: its curve (1 seed) interpolated at the grown net's ops. Operations, not time. ES alone costs ~1.0e13 ops per run, more than the
 GRU's 8.9e12 to 0.8871: no "cheaper overall" claim. Audit 1 FAIL (confounded control, setting chosen before training) -> fixed here.
+VERSION 1 STOPPED 2026-12-29 (runs/trykeep/REFINE_v1broken_*.log): training was broken for every arm (constant lr, readout started from an
+ ill-conditioned ridge fit; grown s5 val 0.640 -> 0.523-0.602 at every epoch). No result. Fix found on s5 with fit / validation clips only (one pass:
+ val 0.581 -> 0.635-0.649 from an 8000-clip ridge start): readout lr 1e-3, cosine decay over the run, clipping on the net only. Unchanged:
+ arms, rule, lrs 1e-3 / 3e-3, 5 epochs. TEST values of version 1 were printed and read, and not used for the fix.
+ The SHD refinement of 2026-12-28 ("backprop adds nothing") used the same kind of start and constant lr: that conclusion is UNSAFE.

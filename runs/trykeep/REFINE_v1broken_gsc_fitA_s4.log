@@ -17,3 +17,5 @@ CHOSEN grown: before 0.5805 after 0.5805 ops 2.42e+10
 CONTROL inswap N 256 E 1480 E_in 399 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6273 acc_test 0.5972 ops 2.42e+10
   CONTROL inswap lr 0.001 epoch 1 loss 3.077 acc_val 0.4176 acc_test 0.3991 ops 1.91e+11 | 106s
   CONTROL inswap lr 0.001 epoch 2 loss 2.630 acc_val 0.3954 acc_test 0.3957 ops 3.57e+11 | 196s
+  CONTROL inswap lr 0.001 epoch 3 loss 2.625 acc_val 0.3855 acc_test 0.3753 ops 5.24e+11 | 276s
+STOPPED 2026-12-29 by hand: training broken for every arm (loss rises from the ridge start), no result

@@ -16,3 +16,5 @@ FINAL grown N 256 E 2231 E_in 507 lr 0.003 best-by-val epoch 0 acc_val 0.6183 ac
 CHOSEN grown: before 0.5884 after 0.5884 ops 2.76e+10
 CONTROL inswap N 256 E 2231 E_in 507 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6502 acc_test 0.6278 ops 2.76e+10
   CONTROL inswap lr 0.001 epoch 1 loss 1.692 acc_val 0.5834 acc_test 0.5697 ops 2.37e+11 | 106s
+  CONTROL inswap lr 0.001 epoch 2 loss 1.542 acc_val 0.6223 acc_test 0.6072 ops 4.47e+11 | 188s
+STOPPED 2026-12-29 by hand: training broken for every arm (loss rises from the ridge start), no result
