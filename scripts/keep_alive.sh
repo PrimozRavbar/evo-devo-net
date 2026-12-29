@@ -82,6 +82,12 @@ for s in 0 1; do job runs/multi/START_search_$s.log "^DONE" "START_search_$s.log
 if grep -q "^DONE" runs/multi/START_search_0.log 2>/dev/null && grep -q "^DONE" runs/multi/START_search_1.log 2>/dev/null; then
   job runs/multi/START_final.log "^DONE" "START_final.log" runs/multi/START_final.out python scripts/start_search.py --log runs/multi/START_final.log --final runs/multi/START_search_0.log,runs/multi/START_search_1.log --export runs/multi/start_theta.npy
 fi
+mt() {  # mt <G|F> <seed>: multi-task ES, G = game gene on, F = CONTROL fixed game (docs/multitask_es.md, audited 2026-12-29)
+  local L=runs/multi/ES_$1_s$2 g=1; [ $1 = F ] && g=0
+  job $L.log "^TEST top parent" "$L.log" $L.out python train_devnet.py --task xtask --xtasks cheetah_fb,cheetah_fb_pos,cheetah_fb_body,walker_fb,gsc_g1,gsc_g2,gsc_g3,gsc_g4 --xt-rank 1 --xt-dead 0.1 --xt-loco-seeds 4 --sq-fit 600 --sq-val 300 --H 16 --W 16 --T-d 4000 --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout group --in-C 5 --in-cols 8 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --look 1 --offer-range 1 --game-gene $g --gg-sigma 0.2 --max-learn 2.0 --sigma 0.05 --pairs 4 --ga-mu 4 --eval-seeds 2 --rs-init 0 --init-theta runs/multi/start_theta.npy --workers 1 --save-parents 1 --iters 60 --seed $2 --log $L.log; }
+if grep -q "^DONE start_search" runs/multi/START_final.log 2>/dev/null && [ -e runs/multi/start_theta.npy ]; then
+  for s in 0 1 2 3; do mt G $s; mt F $s; done
+fi
 for s in 4 5 6 7; do
   grep -q "^TEST top parent" runs/trykeep/ES_gsc_fitA_s$s.log 2>/dev/null && [ -e runs/trykeep/.refine_audit_pass ] && \
   job runs/trykeep/REFINE_gsc_fitA_s$s.log "^RESULT" "REFINE_gsc_fitA_s$s.log" runs/trykeep/REFINE_gsc_fitA_s$s.out python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s$s.log --log runs/trykeep/REFINE_gsc_fitA_s$s.log
