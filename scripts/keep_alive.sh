@@ -78,6 +78,10 @@ if [ "$(grep -l "^TEST top parent" runs/trykeep/ES_gsc_look_s[2-5].log runs/tryk
 fi
 job runs/trykeep/RANGE_ww_search.log "^DONE" "RANGE_ww_search.log" runs/trykeep/RANGE_ww_search.out python scripts/ww_search.py --log runs/trykeep/RANGE_ww_search.log --export runs/trykeep/ww_search_top8.npz
 for s in 5 6 7; do tf $s A 8000; tf $s B 600; done
+for s in 4 5 6 7; do
+  grep -q "^TEST top parent" runs/trykeep/ES_gsc_fitA_s$s.log 2>/dev/null && [ -e runs/trykeep/.refine_audit_pass ] && \
+  job runs/trykeep/REFINE_gsc_fitA_s$s.log "^RESULT" "REFINE_gsc_fitA_s$s.log" runs/trykeep/REFINE_gsc_fitA_s$s.out python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s$s.log --log runs/trykeep/REFINE_gsc_fitA_s$s.log
+done
 if [ "$(grep -l "^TEST top parent" runs/trykeep/ES_gsc_fit[AB]_s[4-7].log 2>/dev/null | wc -l)" = 8 ]; then
   job runs/trykeep/SCORE_gsc_fit.log "^RESULT" "SCORE_gsc_fit.log" runs/trykeep/SCORE_gsc_fit.out python scripts/fit_test_score.py --seeds 4,5,6,7 --out runs/trykeep/SCORE_gsc_fit.log
 fi

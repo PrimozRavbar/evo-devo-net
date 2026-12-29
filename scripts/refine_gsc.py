@@ -1,9 +1,10 @@
 """Regime A on GSC: SHORT BPTT of a grown TRY-AND-KEEP net (after development; allowed by CLAUDE.md "Direction" and the user).
 Development and genome are untouched. Trained: the synapses development made (recurrent, input), biases, linear readout.
 Fixed: topology, leaks. Readout starts from the ridge solution, so epoch 0 = the dev-only score.
-Arms: grown | CONTROL sparse (scripts/sparse_random_control.randomise: same N and per-HN counts, random partners and weights;
-setting by validation before backprop). Same clips, batch order, optimiser, epochs. Epoch chosen by validation, TEST logged per
-epoch, never used to choose. Ops counted: 3 x forward of the sparse net + readout, plus the ridge fit; ES and development apart.
+Arms: grown | CONTROL inswap (the grown net's weights, leaks, biases; random recurrent partners, input vectors swapped between HNs) |
+CONTROL sparse (scripts/sparse_random_control.randomise: same N and per-HN counts, all else random; 3 settings). Every arm at every
+lr; same clips, batch order, optimiser, epochs. Setting, lr and epoch chosen by validation AFTER training; TEST logged per epoch,
+never used to choose. Ops counted: 3 x forward of the sparse net + readout, plus the ridge fit; ES and development apart.
 Usage: OMP_NUM_THREADS=1 python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s5.log --log runs/trykeep/REFINE_gsc_fitA_s5.log"""
 import argparse
 import copy
@@ -21,6 +22,7 @@ from evo_devo_net.devnet import game as G  # noqa: E402
 from evo_devo_net.tasks2 import gsc as M  # noqa: E402
 
 GAIN, SEED = 10.0, 7171
+GRU = ([0.0, 9.932e11, 1.986e12, 2.980e12, 8.939e12], [0.0284, 0.7503, 0.8110, 0.8420, 0.8871])   # runs/shd_ctl/sub_gsc_gru128_fm.log
 F32 = torch.float32
 
 
@@ -50,12 +52,21 @@ class Net(torch.nn.Module):
         return torch.cat([x, tot / U.shape[1]], 1)
 
 
+def inswap(net, draw=0):
+    r, A = np.random.default_rng([4343, draw]), np.flatnonzero(net.alive)
+    for i in A:
+        s = np.flatnonzero(net.src[i] < net.cap)
+        net.src[i, s] = r.choice(A[A != i], len(s), replace=False)
+    net.wu[A] = net.wu[r.permutation(A)]
+    return net
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--run", required=True)
     p.add_argument("--log", required=True)
     p.add_argument("--epochs", type=int, default=5)
-    p.add_argument("--lr", type=float, default=3e-3)
+    p.add_argument("--lrs", default="1e-3,3e-3")
     p.add_argument("--check", action="store_true", help="torch = numpy forward, seconds per step; no TEST")
     a = p.parse_args()
     torch.set_num_threads(1)
@@ -103,7 +114,7 @@ def main():
             m.out.bias.copy_((GAIN * (Y.mean(0) - mu @ best[1])).float())
         return best[0], 2 * len(fi) * F.shape[1] ** 2 + 10 * F.shape[1] ** 3
 
-    def arm(name, net):
+    def arm(name, net, lr):
         torch.manual_seed(SEED)
         rng, m, t0 = np.random.default_rng(SEED), Net(net), time.time()
         net.frozen_flag = True
@@ -111,9 +122,9 @@ def main():
         v, ops = ridge(m)
         ops += fwd * len(fi)
         hist = [(v, acc(m.out(feats(m, Xt, np.arange(len(yt)))), yt), 0, ops)]
-        head = f"{name} N {m.n} E {len(m.w)} E_in {len(m.wu)} lr {a.lr:g}"
+        head = f"{name} N {m.n} E {len(m.w)} E_in {len(m.wu)} lr {lr:g}"
         say(f"{head} | epoch 0 (ridge, no backprop) acc_val {v:.4f} acc_test {hist[0][1]:.4f} ops {ops:.3g}")
-        opt = torch.optim.Adam(m.parameters(), lr=a.lr)
+        opt = torch.optim.Adam(m.parameters(), lr=lr)
         for ep in range(1, a.epochs + 1):
             o, ls = rng.permutation(fp), []
             for i in range(0, len(o) - 63, 64):
@@ -128,17 +139,25 @@ def main():
             with torch.no_grad():
                 v, te = acc(m.out(feats(m, X, vp)), y[vp]), acc(m.out(feats(m, Xt, np.arange(len(yt)))), yt)
             hist.append((v, te, ep, ops))
-            say(f"  {name} epoch {ep} loss {np.mean(ls):.3f} acc_val {v:.4f} acc_test {te:.4f} ops {ops:.3g} | {time.time() - t0:.0f}s")
+            say(f"  {name} lr {lr:g} epoch {ep} loss {np.mean(ls):.3f} acc_val {v:.4f} acc_test {te:.4f} ops {ops:.3g} | {time.time() - t0:.0f}s")
         b = max(hist, key=lambda h: h[0])
         say(f"FINAL {head} best-by-val epoch {b[2]} acc_val {b[0]:.4f} acc_test {b[1]:.4f} ops {b[3]:.3g} | before {hist[0][1]:.4f}")
-        return hist[0][1], b[1]
-    say(f"refine_gsc run {a.run} lr {a.lr:g} epochs {a.epochs} | GRU H128 CONTROL: 0.7503 at 9.9e11 ops, 0.8871 at 8.9e12")
-    g = arm("grown", copy.deepcopy(base))
-    nets = [R.randomise(copy.deepcopy(base), c, 0) for c in R.CFGS]
-    vs = [ridge(Net(n))[0] for n in nets]
-    s = arm(f"CONTROL sparse (setting {int(np.argmax(vs))})", nets[int(np.argmax(vs))])
-    say(f"RESULT refine_gsc grown {g[0]:.4f} -> {g[1]:.4f} | CONTROL sparse {s[0]:.4f} -> {s[1]:.4f} | grown - sparse before "
-        f"{g[0] - s[0]:+.4f} after {g[1] - s[1]:+.4f}")
+        return dict(before=hist[0][1], val=b[0], after=b[1], ops=b[3], ep=[h[1] for h in hist])
+    lrs = [float(x) for x in a.lrs.split(",")]
+    say(f"refine_gsc run {a.run} lrs {a.lrs} epochs {a.epochs} | operations, not time")
+    cp = lambda: copy.deepcopy(base)  # noqa: E731
+    arms = {"grown": [cp()], "CONTROL inswap": [inswap(cp())], "CONTROL sparse": [R.randomise(cp(), c, 0) for c in R.CFGS]}
+    out = {}
+    for name, nets in arms.items():
+        rs = [arm(f"{name} set {k}" if len(nets) > 1 else name, n, lr) for k, n in enumerate(nets) for lr in lrs]
+        out[name] = max(rs, key=lambda q: q["val"])
+        say(f"CHOSEN {name}: before {out[name]['before']:.4f} after {out[name]['after']:.4f} ops {out[name]['ops']:.3g}")
+    g, w = out["grown"], float(np.interp(out["grown"]["ops"], *GRU))
+    for name in list(arms)[1:]:
+        c = out[name]
+        say(f"grown - {name}: after {g['after'] - c['after']:+.4f} | per epoch {' '.join(f'{x - y:+.4f}' for x, y in zip(g['ep'], c['ep']))}")
+    say(f"RESULT refine_gsc grown {g['before']:.4f} -> {g['after']:.4f} at {g['ops']:.3g} ops | GRU (CONTROL, 1 seed) interpolated at "
+        f"these ops {w:.4f} | inswap {out['CONTROL inswap']['after']:.4f} sparse {out['CONTROL sparse']['after']:.4f}")
 
 
 if __name__ == "__main__":
