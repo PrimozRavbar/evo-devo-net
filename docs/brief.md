@@ -349,3 +349,4 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-29 (USER) Reports shorter.
 - 2026-12-29 (USER) "We need genome to work across tasks or versions of a task. Games should evolve jointly. Ok to turn it off temporarily for testing but we need to let games being explored!!!" => the next ES run scores every genome on several tasks/versions AND has the game gene on; no single-task, fixed-rule ES as the main line. Replaces the "GSC first, then other tasks" order.
 - 2026-12-29 ES_gsc_fitB_s7 own TEST, one net: gsc 0.5706 (E 1437). B seeds 4-7: 0.5550/0.5625/0.5814/0.5706.
+- 2026-12-29 (USER) "Add humanoid, cheetah etc back if needed. Find new tasks. Work autonomously". CLAUDE.md direction line updated accordingly. Researcher asked for a task FAMILY set (versions, cheap, matched-random gap).

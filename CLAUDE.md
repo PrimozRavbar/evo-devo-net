@@ -31,7 +31,9 @@
   I/O layout, episode structure). Researchers propose games; tasks are chosen by the main session.
 
 ## Direction (USER, 2026-12-24)
-- Cheetah and Humanoid dropped. New tasks: ones that need complex neural dynamics and are hard for
+- (USER 2026-12-29) Cheetah, Humanoid etc. may come back if needed; find new tasks; genomes must work across tasks or versions
+  of a task; games evolve jointly with the policy (off only temporarily, for tests).
+- New tasks: ones that need complex neural dynamics and are hard for
   standard training (reservoir benchmarks, memory RL, spiking temporal, within-episode adaptation).
   Literature check in progress; first task not chosen yet.
 - Two regimes on the same tasks:
