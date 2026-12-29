@@ -12,6 +12,7 @@ import dataclasses
 
 import numpy as np
 
+from evo_devo_net.genome.es import centred_ranks
 from evo_devo_net.tasks2 import closedloop as CLP
 from evo_devo_net.tasks2 import xtask as XT
 
@@ -51,9 +52,38 @@ def member_episode(theta, spec, cfg, t, ep_seed, test=False):
     return raw, XT.norm(t, raw), o, rt, s0
 
 
+def rank_scores(res, n_cand):
+    """--xt-rank 1. res: the results of n_cand candidates x K seeds, in (candidate, seed) order. Per seed and member the candidates are
+    ranked by raw score (centred ranks in [-0.5, 0.5], ties averaged); a candidate's score = mean over members and seeds."""
+    K = len(res) // n_cand
+    out = np.zeros(n_cand)
+    for k in range(K):
+        rs = res[k::K]
+        ts = rs[0]["members"]
+        assert all(r["members"] == ts for r in rs)
+        raw = np.array([[r[f"raw_{t}"] for t in ts] for r in rs], float)
+        assert np.isfinite(raw).all()
+        out += np.mean([centred_ranks(c) for c in raw.T], 0) / K
+    return out
+
+
+def rank_flops(n_cand, n_ranks):
+    """Sorting n_cand raw scores, averaging ties, centring, summing: once per member and seed."""
+    return n_ranks * n_cand * (np.ceil(np.log2(n_cand)) + 5)
+
+
+def raw_str(res, n_cand):
+    """Log: every candidate's raw score per member, mean over seeds, in candidate order (parents first)."""
+    K = len(res) // n_cand
+    ts = sorted({t for r in res for t in r["members"]})
+    return " | raw per candidate " + " ".join(
+        f"{t} [" + " ".join("%.4g" % np.mean([r[f"raw_{t}"] for r in res[j * K:(j + 1) * K] if f"raw_{t}" in r] or [np.nan])
+                            for j in range(n_cand)) + "]" for t in ts)
+
+
 def episode_xtask(theta, spec, cfg, ep_seed, test=False):
     assert (cfg.sq_fit, cfg.sq_val) == (600, 300), "xtask: seqcls members need the REFS protocol 600 / 300"
-    ts = XT.members(cfg.xtasks) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed)
+    ts = XT.members(cfg.xtasks, cfg.xt_rank) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed, cfg.xt_rank)
     out, sv, st, by, clip = {}, [], [], {}, 0.0
     for j, t in enumerate(ts):
         raw, s, o, rt, s0 = member_episode(theta, spec, cfg, t, ep_seed, test)

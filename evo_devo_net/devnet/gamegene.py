@@ -36,7 +36,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
 
 NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
-            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k", "loco_len")
+            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k", "xt_rank", "loco_len")
 assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
 MARGIN = 0.5
 OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",

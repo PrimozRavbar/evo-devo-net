@@ -34,6 +34,12 @@ LEGS = ("bthigh", "bshin", "bfoot", "fthigh", "fshin", "ffoot")
 BODY_STREAM, DIR_STREAM = 83_000_009, 83_000_023
 
 
+def _quiet():
+    """MuJoCo prints a deprecation note for the cheetah's own settotalmass attribute at every build; every other warning stays."""
+    import mujoco
+    mujoco.set_mju_user_warning(lambda m: None if "settotalmass" in str(m) else print("MuJoCo warning:", m, flush=True))
+
+
 def draw_body(task, seed):
     """(mass factor, leg length factor) for this evaluation; None: the standard body."""
     if task not in RANGES:
@@ -80,6 +86,7 @@ def cheetah_xml(mass, leg):
 class LocoEnv:
     def __init__(self, task, seed, body=None, ep_len=300):
         import gymnasium as gym
+        _quiet()
         name, self.n, self.nu, kw = BODIES[task]
         assert (body is not None) == (task in RANGES), f"{task}: body values {'missing' if body is None else 'not allowed'}"
         kw, f = dict(kw), None
