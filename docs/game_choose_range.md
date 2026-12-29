@@ -28,3 +28,8 @@ CODE AUDIT 2026-12-29 (b2db146): PASS, merged. Before any scoring: (a) each HN's
  assert handled, scorers that accept game-gene runs, a fixed word split, per-task scaling by chance and reference, each task's own readout
  stated, game genes counted in P, cost of all tasks counted, and a CONTROL run with a fixed game, same tasks and evaluations. Only the
  unused word group shows transfer.
+GAME GENE + TRY-AND-KEEP (builder 9f3b5d8, not audited or merged): tk, look, range are switches, K 250 is a choice, iteration 0 = today's game.
+ P per genome 1081 if everything is counted (483 policy + 122 switches/constants + 476 rule-function numbers that do nothing under tk);
+ start policy decoded 325-357. Scratch run without a log: 7 of 24 single mutations at gg-sigma 0.3 cost > 2x forward (0.34-8.08).
+ Decided before any ES: genes without effect are not perturbed; learn/fwd_dev >= 2.0 on any task = ineligible (the USER's hard minimum;
+ no other cost term); gg-sigma chosen from a logged measurement. Audit follows.
