@@ -199,3 +199,38 @@ def test_seeds_are_fresh_and_distinct():
     assert len(set(s)) == 18 and Q.val_seeds() == Q.val_seeds()
     es = {Q.ep_seed(sd, it, 1000 + k) for sd in range(4) for it in range(30) for k in range(2)}
     assert not es & set(s) and not {G.data_seeds(x)[0] for x in es} & {G.data_seeds(x)[0] for x in s}
+
+
+def test_offer_range_is_read_from_the_logs(tmp_path, monkeypatch):
+    """Runs of game CHOOSE RANGE from an older start genome: scored with their logged flag, one more CONTROL arm, no verdict of it."""
+    import dataclasses
+    import train_devnet as D
+    Q, K, calls, spy = patch(monkeypatch)
+    spy.log = str(tmp_path / "score.log")
+    np.save(tmp_path / "s_theta.npy", K.theta(1)[0])
+    for s, rg in ((0, 1), (1, 1), (2, 0)):
+        fl = {k: v for k, v in dataclasses.replace(Q.es_cfg(), offer_range=rg).dict().items() if v != getattr(G.Cfg(), k)}
+        fl.update({k: v for k, v in Q.RUN.items() if v not in ("", None)}, workers=1, seed=s, init_theta=str(tmp_path / "s_theta.npy"),
+                  log=str(tmp_path / f"ES_s{s}.log"))
+        monkeypatch.setattr(sys, "argv", ["x"] + [z for k, v in fl.items() for z in ("--" + k.replace("_", "-"), str(v))])
+        D.main()
+
+    def go(steps, a, b):
+        monkeypatch.setattr(sys, "argv", ["x", "--runs", f"{tmp_path}/ES_s{a}.log,{tmp_path}/ES_s{b}.log", "--start",
+                                          f"{tmp_path}/s_theta.npy", "--steps", steps, "--log", spy.log])
+        Q.main()
+    calls.clear()
+    with pytest.raises(AssertionError, match="different --offer-range"):
+        go("a", 0, 2)
+    p = tmp_path / "ES_s2.log"
+    x = open(p).read()
+    open(p, "w").write(x.replace('"offer_range": 0, ', ""))
+    assert '"offer_range"' not in open(p).read() and Q.logged_range([str(p)]) == 0 and calls == []
+    go("a,b,c", 0, 1)
+    assert Q.S.CFG.offer_range == 1
+    u, t = units(spy.log), open(spy.log).read()
+    assert len(u["a_final_ES_s0"]["theta"]) == 334
+    for k in range(3):
+        f, c, y = (u[z.format(k)] for z in ("b_ES_s0_final_k{}", "CONTROL_b_ES_s0_yoked_reach_k{}", "CONTROL_b_ES_s0_yoked_k{}"))
+        assert (c["N"], c["E"], c["E_in"]) == (f["N"], f["E"], f["E_in"]) == (y["N"], y["E"], y["E_in"])
+    assert t.count("yoked_reach (not part of the rule)") == 2 and "(ii) final above yoked, wperm and inswap" in t

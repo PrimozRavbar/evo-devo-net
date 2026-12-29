@@ -110,6 +110,8 @@ counted as learning cost (obs / pol, also offer_fl). Writes only via apply_op ->
 --offer-tk P --tk-every S (game TRY-AND-KEEP, needs --offer; devnet/trykeep.py, docs/game_try_and_keep.md): same OFFER
 draw and decisions, but candidates and held synapses are both shown with the same local features (weight, 3
 correlations over P sparse same-episode (t-1, t) pairs, source fan-out, is_input; no distance), and the HN sees dopamine.
+--offer-range 1 (game CHOOSE RANGE, needs --offer-tk; devnet/reach.py, docs/game_choose_range.md): at every draw one more
+HN-head output sets the box radius and the long-range length of that draw, 1 to 16 cells; output 0 = the fixed draw (4).
 --twocomp 1 (game TWO-COMP; needs --syn-head; no --mi / --offer / --stf / --delay / --obs-ema): every HN
 has its fast state x (as before) and a slow trace c, updated after x each step: c += r (x - c) (3 flops
 per HN per step, forward). r is per HN, set only at SET_BIAS (policy call) from an appended HN-head
@@ -131,6 +133,7 @@ from evo_devo_net.genome.policy import hash_uniform
 from evo_devo_net.tasks2 import reservoir as R
 
 from . import look as LK
+from . import reach as RG
 from . import trykeep as TK
 from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, SET_LEAK, WIRE, Spec
 
@@ -236,6 +239,7 @@ class Cfg:
     offer_tk: int = 0                 # >0: TRY-AND-KEEP features (with --offer) over this many (t-1, t) pairs
     tk_every: int = 32                # offer_tk: one pair per block of this many steps (window = offer_tk * tk_every)
     look: int = 0                     # 1: LOOK AGAIN LATER (with --offer-tk): memory m + look interval per synapse
+    offer_range: int = 0              # 1: CHOOSE RANGE (with --offer-tk): the HN head sets the reach of its candidate draw
     look_arm: str = ""                # CONTROL twins of --look: mperm (m scrambled) | mzero (m shown as 0)
     twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
     obs_off: int = 0                  # bit i: HN obs feature i is 0 (game rule; --game-gene)
@@ -326,7 +330,7 @@ def spec_for(cfg):
     if cfg.offer_tk:                                        # TRY-AND-KEEP: one feature list for both heads
         return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=True, syn_hidden=cfg.syn_hidden,
                     syn_feat=TK.TK_FEAT, cheap_hash=bool(cfg.cheap_hash), offer=True, offer_feat=TK.TK_FEAT,
-                    look=bool(cfg.look))
+                    look=bool(cfg.look), offer_range=bool(cfg.offer_range))
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
                 syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0)
@@ -437,6 +441,9 @@ class Net:
         self.tk = bool(c.offer_tk)
         self.lk = bool(c.look)
         assert self.tk or not self.lk and not c.look_arm, "--look needs --offer-tk"
+        self.rg = bool(c.offer_range)
+        if self.rg:
+            RG.init(self)
         assert self.lk or not c.look_arm, "--look-arm needs --look"
         self.rec = None                                     # list: record the decisions (yoked twin CONTROL)
         self._made = None
@@ -1377,14 +1384,16 @@ class Net:
             return np.zeros(0, np.int64)
         return self.retino_idx(y, xx) if c.in_layout != "full" else np.arange(self.din)
 
-    def _offer_cands(self, i, t):
+    def _offer_cands(self, i, t, lam=None):
         """--offer game rule: draw up to M candidates for HN i (no decision): 4 uniform cells of the
         local box, 2 long-range cells ~ exp(-d/OFFER_LAM) (SEL-STAB ring draw), 2 input channels
         uniform over the HN's input mask (outside the input region: 2 more local instead). Self,
         empty cells, existing sources / input synapses and duplicates are rejected; at most
         OFFER_TRIES attempts per requested candidate. Returns ([(kind, j, d)], tries, flops);
-        kind 0 recurrent (j = source HN, d = distance), 1 input (j = channel, d = 0)."""
+        kind 0 recurrent (j = source HN, d = distance), 1 input (j = channel, d = 0).
+        lam (--offer-range): the HN's chosen length instead of OFFER_LAM, box radius round(lam)."""
         c, T, Mc = self.cfg, OFFER_TRIES, self.cfg.offer
+        R, cdf = (c.R, self.ocdf) if lam is None else (int(np.rint(lam)), RG.table(self, lam))
         y, xx = int(self.pos[i, 0]), int(self.pos[i, 1])
         msk = self._in_mask(i)
         nl, nf, ni = offer_split(Mc)
@@ -1395,7 +1404,7 @@ class Net:
         fl = 0                                              # counter-based hash: 12 per used uniform
         have = set(self.src[i][self.src[i] < self.cap].tolist())
         out, tries, k = [], 0, 0
-        y0, y1, x0, x1 = max(0, y - c.R), min(c.H, y + c.R + 1), max(0, xx - c.R), min(c.W, xx + c.R + 1)
+        y0, y1, x0, x1 = max(0, y - R), min(c.H, y + R + 1), max(0, xx - R), min(c.W, xx + R + 1)
         bw, nb = x1 - x0, (y1 - y0) * (x1 - x0)
         got = 0
         for a in range(nl * T):                             # local box, uniform cell
@@ -1418,7 +1427,7 @@ class Net:
                 break
             tries += 1
             fl += 2 * 12 + self.olog + 12 + 4 + 1 + c.FI + Mc
-            yy, xc, d = self._ring(y, xx, u[k + 2 * a], u[k + 2 * a + 1], self.ocdf)
+            yy, xc, d = self._ring(y, xx, u[k + 2 * a], u[k + 2 * a + 1], cdf)
             if not (0 <= yy < c.H and 0 <= xc < c.W):
                 continue
             j = int(self.occ[yy, xc])
@@ -1456,13 +1465,19 @@ class Net:
         uh = self.uhist[order].reshape(W, -1)
         rows, kinds, js, feats = [], [], [], []
         iv = spec.look_draw(theta, h) if self.lk else None
+        if self.rg:
+            self.rg_now, lam = {}, RG.length(spec.range_z(theta, h))
         ofl = pfl = 0.0
         for r, i in enumerate(ids):
             if self.lk:                                     # --look: only when this HN's draw is due
                 if not LK.draws(self, i):
                     continue
                 LK.set_draw(self, i, iv[r])
-            cands, tries, fl = self._offer_cands(int(i), t)
+            if self.rg:                                     # --offer-range: the HN's own reach
+                cands, tries, fl = self._offer_cands(int(i), t, lam[r])
+                fl += RG.drew(self, i, lam[r], cands, tries)
+            else:
+                cands, tries, fl = self._offer_cands(int(i), t)
             pfl += fl
             self.cnt["offer_tries"] += tries
             if not cands:
@@ -2797,6 +2812,8 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
                     out[kk] = out.get(kk, 0) + o[kk]
             if net.lk:
                 out["look"] = LK.merge([out["look"], o["look"]])
+            if net.rg:
+                out["reach"] = RG.merge([out["reach"], o["reach"]])
     out.update(agg)
     out.update(score=float(np.mean(sv)), acc_val=float(np.mean(sv)))
     if test:
@@ -2828,6 +2845,8 @@ def _common_out(net, cfg, out):
     _gate_out(net, out)
     if net.lk:
         out["look"] = LK.stats(net)
+    if net.rg:
+        out["reach"] = RG.stats(net)
 
 
 def episode_parity(theta, spec, cfg, ep_seed, test=False):

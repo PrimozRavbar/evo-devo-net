@@ -77,7 +77,7 @@ def load_init_theta(path, P, spec=None):
     th = np.asarray(th, np.float64).ravel()
     if spec is not None and (spec.mi or spec.offer or spec.tc) and th.size == spec.P_base:
         return spec.map_theta(th)
-    if spec is not None and spec.look and th.size == spec.P - spec.n_look:
+    if spec is not None and th.size in spec.older:
         return spec.map_theta(th)
     if th.size != P:
         raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
@@ -228,6 +228,8 @@ def main():
                    help="1: after every iteration write the parents, best first, to <log>_parents/it<k>.npy (log only)")
     p.add_argument("--scale-fit", dest="scale_fit", default="", help='e.g. "16,32" (see doc)')
     p.add_argument("--init-theta", dest="init_theta", default="", help="*_ckpt.npz or *_theta.npy")
+    p.add_argument("--init-parents", dest="init_parents", default="",
+                   help="*.npz with 'parents' (ga_mu, P): iteration 0 uses exactly these parents (no --init-theta, no rs-init)")
     p.add_argument("--fit-refine", dest="fit_refine", type=int, default=0, help="BPTT steps (charlm, see doc)")
     p.add_argument("--fit-refine-mix", dest="fit_refine_mix", type=float, default=0.0)
     p.add_argument("--refine-sizes", dest="refine_sizes", default="", help='e.g. "16" (default: all)')
@@ -249,6 +251,12 @@ def main():
     gg = GGM.GeneSpace(cfg) if a.game_gene else None
     assert gg is None or not a.rs_init or a.init_theta, "--game-gene: no --rs-init (use --init-theta or --rs-init 0)"
     assert not (gg and a.fit_refine), "--game-gene with --fit-refine: not supported (evolved neuron export)"
+    if a.init_parents:
+        assert not a.init_theta and gg is None, "--init-parents: not with --init-theta / --game-gene"
+        init_ps = np.asarray(np.load(a.init_parents)["parents"], np.float64)
+        if init_ps.ndim == 2 and init_ps.shape[1] in spec.older:
+            init_ps = np.array([spec.map_theta(x) for x in init_ps])
+        assert init_ps.shape == (a.ga_mu, spec.P), f"--init-parents {a.init_parents}: {init_ps.shape} != ({a.ga_mu}, {spec.P})"
     sig = gg.sigma_vec(a.sigma, a.gg_sigma, a.gf_sigma if a.gf_sigma > 0 else None) if gg else a.sigma
     assert all(G.spec_for(c).P == spec.P for c in cfgs)
     S = len(cfgs)
@@ -354,6 +362,9 @@ def main():
         if cfg.look:
             from evo_devo_net.devnet.look import log_str
             ss += log_str([r["look"] for r in rs])
+        if cfg.offer_range:
+            from evo_devo_net.devnet.reach import log_str
+            ss += log_str([r["reach"] for r in rs])
         if cfg.sel_stab:
             ss += (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
@@ -398,14 +409,19 @@ def main():
         cum.update({k: float(z["cum_" + k]) for k in cum if "cum_" + k in z})
         cum["eps"] = int(cum["eps"])
         log(f"resume from {ck} at it {start}")
+    elif a.init_parents:
+        theta = init_ps[0]
+        log(f"init-parents: iteration 0 uses the {len(init_ps)} parents of {a.init_parents}; rs-init skipped")
     elif a.init_theta:
         theta = GGM.load_genome(a.init_theta, gg) if gg else load_init_theta(a.init_theta, spec.P, spec)
         log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
             + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
                f"{spec.n_mi} offer params appended = offer_init)" if spec.offer and not cfg.offer_tk else "")
-            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk and not cfg.look else "")
+            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk and not cfg.look and not cfg.offer_range else "")
             + (f"; --look: P {spec.P}, a theta of P {spec.P - spec.n_look} keeps its params and gets look_init() appended"
                if cfg.look else "")
+            + ("; --offer-range: a theta of an older game keeps its params, the new output starts at 0 (the fixed draw)"
+               if cfg.offer_range else "")
             + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
                f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else "")
             + (f"; --twocomp theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
@@ -426,6 +442,8 @@ def main():
                  else a.init_scale * spec.init(a.seed * 1000))
     if not start:
         es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed)
+        if a.init_parents:
+            es.parents = [x.copy() for x in init_ps]
     K = a.eval_seeds
     for it in range(start, a.iters):
         if ck and it > start:

@@ -73,7 +73,7 @@ def interval_idx(z):
 class Spec:
     def __init__(self, obs_dim, n_slots, hidden=16, syn=False, syn_hidden=4, syn_feat=SYN_FEAT,
                  delay=False, cheap_hash=False, gate=False, stf=False, gsyn=False, ingate=False,
-                 mi=False, offer=False, twocomp=False, offer_feat=OFFER_FEAT, look=False):
+                 mi=False, offer=False, twocomp=False, offer_feat=OFFER_FEAT, look=False, offer_range=False):
         self.obs_dim, self.hidden, self.syn = obs_dim, hidden, bool(syn)
         self.delay = bool(delay)
         self.cheap = bool(cheap_hash)
@@ -169,7 +169,13 @@ class Spec:
             # per look: m into hidden 2 sh, 2 outputs 2 (2 sh + 1), tanh of m 1, interval bin 5
             self.syn_flops += 2 * sh + 2 * (2 * sh + 1) + 1 + 5
             self.flops += 2 * hidden + 1 + 5                # per HN call: 1 output, interval bin
+        self.rg = bool(offer_range)                          # --offer-range: APPENDED last: HN-head output z (hidden, 1) + (1,)
+        if self.rg:
+            assert offer and syn, "--offer-range: syn, offer"
+            self.shapes += [(hidden, 1), (1,)]              # charged per draw (devnet/reach.py)
         self.P = sum(int(np.prod(s)) for s in self.shapes)
+        n_rg = (hidden + 1) * self.rg
+        self.older = {self.P - n_rg, self.P - n_rg - self.n_look} - {self.P}      # P of the game without --offer-range / --look
         self.n_mi = self.P - self.P_base                     # appended params (--mi / --offer / --twocomp)
 
     def mi_init(self):
@@ -207,7 +213,7 @@ class Spec:
     def ext_init(self):
         if self.tc:
             return self.tc_init()
-        return self.mi_init() if self.mi else np.concatenate([self.offer_init(), self.look_init()])
+        return self.mi_init() if self.mi else np.concatenate([self.offer_init(), self.tail_init()])
 
     def look_init(self):
         """Declared init of the appended --look params (fresh init and warm start from a theta without --look): m output
@@ -219,6 +225,15 @@ class Spec:
         out = np.zeros((sh, 2))
         out[:, 0] = np.random.default_rng([LOOK_INIT_SEED]).standard_normal(sh) / np.sqrt(sh)
         return np.concatenate([np.zeros(sh), out.ravel(), np.zeros(2 + self.hidden + 1)])
+
+    def tail_init(self):
+        """Declared init of what --look and then --offer-range append (--offer-range: all 0, so the fixed draw)."""
+        return np.concatenate([self.look_init(), np.zeros((self.hidden + 1) * self.rg)])
+
+    def range_z(self, theta, h):
+        """--offer-range: z (n,) of the HNs with hidden rows h."""
+        W, b = self.unpack(theta)[-2:]
+        return h @ W[:, 0] + b[0]
 
     def look_draw(self, theta, h):
         """--look: interval index (n,) until the HN draws candidates again."""
@@ -232,8 +247,8 @@ class Spec:
         th = np.asarray(th, np.float64).ravel()
         if th.size == self.P:
             return th
-        if self.look and th.size == self.P - self.n_look:
-            return np.concatenate([th, self.look_init()])
+        if th.size in self.older:
+            return np.concatenate([th, self.tail_init()[th.size - self.P:]])
         if (self.mi or self.offer or self.tc) and th.size == self.P_base:
             return np.concatenate([th, self.ext_init()])
         raise ValueError(f"theta P {th.size} != spec P {self.P}"

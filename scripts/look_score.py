@@ -222,6 +222,7 @@ def main():
     a = ap.parse_args()
     st, runs = a.steps.split(","), []
     assert set(st) <= set("abc")
+    S.CFG = dataclasses.replace(S.CFG, offer_range=Q.logged_range(a.look.split(",") + a.long.split(",")))
     for look, paths in ((1, a.look.split(",")), (0, a.long.split(","))):
         for p in paths:
             assert os.path.abspath(p) != os.path.abspath(a.log)

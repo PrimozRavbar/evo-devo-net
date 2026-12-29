@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import closed_twins as CT  # noqa: E402
 import tryandkeep_speech_ctl as T  # noqa: E402
 import tryandkeep_ww as V  # noqa: E402
-from tryandkeep_score import sha, ttest  # noqa: E402
+from tryandkeep_score import logged_range, sha, ttest  # noqa: E402
 from evo_devo_net.devnet import closed as C  # noqa: E402
 from evo_devo_net.devnet import game as G  # noqa: E402
 from evo_devo_net.devnet import trykeep as TK  # noqa: E402
@@ -55,6 +55,13 @@ MIN_GAIN, BLIND, ALPHA, MAX_COST, PPO = 15.0, 85.0, 0.05, 2.0, 145.6
 ARMS = ("zeroed", "replayed", "yoked", "wperm", "layerswap")
 MAX_STUCK = 0.5                                            # layerswap: above this mean share it is uninformative
 SEC = dict(dev=5.0, ep=0.45)                               # s per development / episode on 1 loaded core
+
+
+RANGE_ARM = "yoked_reach"                                  # --offer-range runs only: yoked twin with the reaches shuffled among HNs
+
+
+def arms():
+    return ARMS + ((RANGE_ARM,) if V.CFG.offer_range else ())
 
 
 def es_cfg():
@@ -186,8 +193,8 @@ def test_unit(log, runs, th, seed, k, arm=None):
     refuse_test(log, runs)
     net, out = V.grow(th, seed), {}
     q = V.S.cost(net)["learn_fwd_dev"]                      # controls: the cost of the development they come from
-    if arm == "yoked":
-        net = TK.yoked(net.cfg, seed, net.rec, k)
+    if arm in ("yoked", RANGE_ARM):
+        net = TK.yoked(net.cfg, seed, net.rec, k, shuffle=arm == RANGE_ARM)
         out = dict(net.yk)
     elif arm == "wperm":
         A = np.flatnonzero(net.alive)
@@ -213,7 +220,7 @@ def step_b(log, runs, start, ref):
         assert u["theta"] == ref["sha"], "this log scored another blind reference"
         todo = [(f"b_start_k{k}", start, None)]
         for n, th in fin.items():
-            todo += [(f"b_{n}_final_k{k}", th, None)] + [(f"CONTROL_b_{n}_{a}_k{k}", th, a) for a in ARMS]
+            todo += [(f"b_{n}_final_k{k}", th, None)] + [(f"CONTROL_b_{n}_{a}_k{k}", th, a) for a in arms()]
         for key, th, arm in todo:
             u = log.unit(key, lambda: test_unit(log, runs, th, s, k, arm))
             assert u["theta"] == sha(th), f"{key}: this log scored another genome"
@@ -225,7 +232,7 @@ def step_b(log, runs, start, ref):
 def step_c(log, runs):
     K = TEST[0]
     pre = ["CONTROL_blind_ref", "b_start"] + [x for r in runs for x in [f"b_{r['name']}_final"] +
-                                              [f"CONTROL_b_{r['name']}_{a}" for a in ARMS]]
+                                              [f"CONTROL_b_{r['name']}_{a}" for a in arms()]]
     assert all(f"{x}_k{k}" in log.d for x in pre for k in range(K)), "step c needs step b finished"
 
     def get(x, f="ret"):
@@ -262,6 +269,9 @@ def step_c(log, runs):
             w.append(p <= ALPHA)
             log.say(f"CONTROL {n} {a}: {show(x)} | final - {a} {g:+.2f} p {p:.4f} -> beaten: {w[-1]}")
         two.append(all(w))
+        for a in arms()[len(ARMS):]:
+            x = f"CONTROL_b_{n}_{a}"
+            log.say("CONTROL {} {} (not part of the rule): {} | final - {} {:+.2f} p {:.4f}".format(n, a, show(x), a, *ttest(f, get(x))))
         same = sum(log.d[f"b_{n}_final_k{k}"]["each"] == log.d[f"CONTROL_b_{n}_zeroed_k{k}"]["each"] for k in range(K))
         x = f"CONTROL_b_{n}_layerswap"
         sh = get(x, "stuck")
@@ -296,7 +306,8 @@ def main():
     a = ap.parse_args()
     files, st = a.runs.split(","), a.steps.split(",")
     assert os.path.abspath(a.log) not in map(os.path.abspath, files + [a.blind]) and set(st) <= set("abc")
-    start = np.load(a.start).astype(np.float64)
+    V.CFG = dataclasses.replace(V.CFG, offer_range=logged_range(files))
+    start = G.spec_for(V.CFG).map_theta(np.load(a.start))                 # --offer-range: an older start genome is mapped as the ES did
     runs = [read_run(p, a.start) for p in files]
     assert len({r["name"] for r in runs}) == len(runs) == len({r["seed"] for r in runs}), "ES runs must differ"
     es = {ep_seed(r["seed"], i, 1000 + k) for r in runs for i in range(RUN["iters"]) for k in range(RUN["eval_seeds"])}
@@ -314,7 +325,7 @@ def main():
     assert not old or old[0].split(" cfg ")[1].strip() == tag, "log of other runs / genomes"
     log.say(f"tryandkeep_ww_score steps {a.steps} cfg {tag}")
     na = RUN["ga_mu"] * len(runs) - sum(k.startswith("a_val") for k in log.d)
-    nb = TEST[0] * (2 + len(runs) * (1 + len(ARMS))) - sum(k.startswith(("b_", "CONTROL_")) for k in log.d)
+    nb = TEST[0] * (2 + len(runs) * (1 + len(arms()))) - sum(k.startswith(("b_", "CONTROL_")) for k in log.d)
     log.say(f"estimate on 1 core: step a {na} units left, {na * VAL[0] * (SEC['dev'] + 2 * VAL[1] * SEC['ep']) / 60:.0f} min | step "
             f"b {nb} units left, {nb * (SEC['dev'] + TEST[1] * SEC['ep']) / 60:.0f} min")
     if "a" in st:
