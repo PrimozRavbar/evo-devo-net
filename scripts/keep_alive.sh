@@ -78,6 +78,10 @@ if [ "$(grep -l "^TEST top parent" runs/trykeep/ES_gsc_look_s[2-5].log runs/tryk
 fi
 job runs/trykeep/RANGE_ww_search.log "^DONE" "RANGE_ww_search.log" runs/trykeep/RANGE_ww_search.out python scripts/ww_search.py --log runs/trykeep/RANGE_ww_search.log --export runs/trykeep/ww_search_top8.npz
 for s in 5 6 7; do tf $s A 8000; tf $s B 600; done
+for s in 0 1; do job runs/multi/START_search_$s.log "^DONE" "START_search_$s.log" runs/multi/START_search_$s.out python scripts/start_search.py --log runs/multi/START_search_$s.log --shard $s/2; done
+if grep -q "^DONE" runs/multi/START_search_0.log 2>/dev/null && grep -q "^DONE" runs/multi/START_search_1.log 2>/dev/null; then
+  job runs/multi/START_final.log "^DONE" "START_final.log" runs/multi/START_final.out python scripts/start_search.py --log runs/multi/START_final.log --final runs/multi/START_search_0.log,runs/multi/START_search_1.log --export runs/multi/start_theta.npy
+fi
 for s in 4 5 6 7; do
   grep -q "^TEST top parent" runs/trykeep/ES_gsc_fitA_s$s.log 2>/dev/null && [ -e runs/trykeep/.refine_audit_pass ] && \
   job runs/trykeep/REFINE_gsc_fitA_s$s.log "^RESULT" "REFINE_gsc_fitA_s$s.log" runs/trykeep/REFINE_gsc_fitA_s$s.out python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s$s.log --log runs/trykeep/REFINE_gsc_fitA_s$s.log
