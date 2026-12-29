@@ -155,6 +155,25 @@ def nm_init():
     return np.concatenate([np.eye(K)[0], np.eye(K).ravel(), np.zeros(3 * K * K), np.zeros(K), np.ones(K)])
 
 
+def cell_maker(cfg):
+    """--cell-k k > 0, EVOLVED CELL: None, or (update, flops per HN). Every HN has k hidden states X (.., n, k) and sends x = X @ gv.
+    update(X, I (.., n) = weighted inputs + bias, a (n,) = the leak the policy set): Z = I Ain[0] + X Arec + (X U1) * (I U2[0]) + cb;
+    X += clip(lam a, 0, 1) (act(Z) - X). The numbers (--cell-par) and act are the same for all HNs and evolve with the game;
+    nm_init() is the plain leaky tanh. Same code in development and in the frozen net."""
+    k = cfg.cell_k
+    if not k:
+        return None
+    P, act = nm_unpack(cfg.cell_par if len(cfg.cell_par) else nm_init(), k), NM_ACTS[cfg.cell_act]
+    ain, u2, rec, u1, cb, gv = P["Ain"][0], P["U2"][0], P["Arec"], P["U1"], P["cb"], P["gv"]
+
+    def update(X, drive, a):
+        dr = drive[..., None]
+        ac = np.clip(P["lam"] * a[:, None], 0.0, 1.0)
+        X = (1 - ac) * X + ac * act(dr * ain + X @ rec + (X @ u1) * (dr * u2) + cb)
+        return X, X @ gv
+    return update, 1 + 4 * k * k + 20 * k                   # bias; two matrix products; k x (2 + 3 + 1 + act 8 + leak 4 + output 2)
+
+
 def nm_unpack(par, k):
     K = NM_KMAX
     v = np.asarray(par, np.float64)
@@ -241,6 +260,9 @@ class Cfg:
     look: int = 0                     # 1: LOOK AGAIN LATER (with --offer-tk): memory m + look interval per synapse
     offer_range: int = 0              # 1: CHOOSE RANGE (with --offer-tk): the HN head sets the reach of its candidate draw
                                       # 2: CANDIDATES EVOLVE: + the shares of 5 candidate kinds, reach up to the whole grid
+    cell_k: int = 0                   # >0: EVOLVED CELL with k hidden states (plain neuron games; see cell_maker)
+    cell_act: str = "tanh"            # evolved cell: tanh | relu | sigmoid | spike
+    cell_par: tuple = ()              # evolved cell: its NM_P numbers (game gene); () = the plain leaky tanh
     offer_tries: int = 4              # --offer-range 2: attempts per candidate
     look_arm: str = ""                # CONTROL twins of --look: mperm (m scrambled) | mzero (m shown as 0)
     twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
@@ -361,6 +383,10 @@ class Net:
         self.pos = np.full((n, 2), -1, np.int64)
         self.occ = np.full((c.H, c.W), -1, np.int64)
         self.x = np.zeros(n + 1)                            # x[cap] = 0 (empty slot source)
+        self.cell = cell_maker(c)
+        if self.cell:
+            assert not (c.nm_k or c.gate_syn or c.mi or c.twocomp or c.stf or c.delay or c.obs_ema), "--cell-k: plain neuron games"
+            self.cx = np.zeros((n, c.cell_k))               # hidden states
         self.a = np.ones(n)
         self.b = np.zeros(n)
         self.din = input_dim_for(c)
@@ -509,6 +535,8 @@ class Net:
         self.pos[i] = (y, xx)
         self.occ[y, xx] = i
         self.x[i] = 0.0
+        if self.cell:
+            self.cx[i] = 0.0
         self.hist[i] = 0.0
         if self.nm:
             self.X[i] = 0.0
@@ -673,7 +701,11 @@ class Net:
             du = self._drive(A, u)
         if self.tk and not self.frozen_flag:
             TK.on_step(self, A, s + du, u)
-        self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + du)
+        if self.cell:
+            self.cx[A], self.x[A] = self.cell[0](self.cx[A], s + self.b[A] + du, self.a[A])
+            self.cnt["fwd"] += (self.cell[1] - 8) * len(A)
+        else:
+            self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + du)
         if self.tc:                                         # slow trace: c += r (x - c)
             self.cv[A] += self.rr[A] * (self.x[A] - self.cv[A])
             self.cnt["fwd"] += 3 * len(A)
@@ -717,7 +749,11 @@ class Net:
         du = wu @ np.atleast_1d(u)
         if self.tk and not self.frozen_flag:
             TK.on_step(self, A, s + du, u)
-        self.x[A] = a1 * self.x[A] + a * np.tanh(s + b + du)
+        if self.cell:
+            self.cx[A], self.x[A] = self.cell[0](self.cx[A], s + b + du, a)
+            fl += (self.cell[1] - 8) * len(A)
+        else:
+            self.x[A] = a1 * self.x[A] + a * np.tanh(s + b + du)
         self.cnt["fwd"] += fl
         if self.tk:
             if not self.frozen_flag:
@@ -1317,6 +1353,8 @@ class Net:
                 self.occ[tuple(self.pos[i])] = -1
                 self.pos[i] = -1
                 self.x[i] = 0.0
+                if self.cell:
+                    self.cx[i] = 0.0
                 if self.nm:
                     self.X[i] = 0.0
                 self.next_call[i] = 1 << 60
@@ -1948,19 +1986,25 @@ class Net:
         if self.cfg.gate_syn or self.mi or self.tc:
             return self._frozen_gsyn(A, idx, a, b, wu, chA, WuT, fin, self._frozen_gin(A))
 
+        cell = self.cell
+
         def states_fn(u):
             X = np.empty((len(u), n))
-            x = np.zeros(n)
+            x, cx = np.zeros(n), np.zeros((n, self.cfg.cell_k))
             if WuT is not None:                             # in_vec: drive w_u . u
                 dr = np.asarray(u, np.float64).reshape(len(u), -1) @ WuT
             elif np.ndim(u) == 2:                           # multi-channel: own channel per HN
                 u = np.asarray(u)[:, chA]
             for t in range(len(u)):
-                x = (1 - a) * x + a * np.tanh(M @ x + b + (dr[t] if WuT is not None else wu * u[t]))
+                pre = M @ x + b + (dr[t] if WuT is not None else wu * u[t])
+                if cell:
+                    cx, x = cell[0](cx, pre, a)
+                else:
+                    x = (1 - a) * x + a * np.tanh(pre)
                 X[t] = x
             return X
 
-        return states_fn, 2 * M.nnz + 8 * n + fin
+        return states_fn, 2 * M.nnz + (cell[1] if cell else 8) * n + fin
 
     def _frozen_in(self, A):
         """in_vec: (drive-type w_u[A]^T (din, n), fwd flops/step 2 * nonzero input synapses
@@ -2150,6 +2194,7 @@ class Net:
             if stf:
                 uf = np.broadcast_to(Uf, (B,) + Uf.shape).copy()
             xm = np.zeros((B, n)) if mean else None
+            cx = np.zeros((B, n, self.cfg.cell_k))
             for t in range(Uc.shape[1]):
                 ut = dq[:, t] if WuT is not None else wu * uin[:, t]
                 if fastg:
@@ -2174,7 +2219,10 @@ class Net:
                     pre = (W * uf * xs).sum(2) + b + ut
                 else:
                     pre = x[:, :n] @ Mt + b + ut
-                x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
+                if self.cell:
+                    cx, x[:, :n] = self.cell[0](cx, pre, a)
+                else:
+                    x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
                 if tc is not None:                          # c += r (x - c)
                     cs[:, :n] += tc[1] * (x[:, :n] - cs[:, :n])
                 if mean:
@@ -2187,7 +2235,7 @@ class Net:
             U = np.asarray(U, np.float64)
             return np.concatenate([run(U[i:i + chunk]) for i in range(0, len(U), chunk)], 0)
 
-        fs = 2 * E + 8 * n + fin
+        fs = 2 * E + (self.cell[1] if self.cell else 8) * n + fin
         if G is not None:
             fs += 5 * int(G.sum())
         if mi is not None:
@@ -2226,7 +2274,7 @@ class Net:
         Mt = sp.csr_matrix((W[rr, cc], (S[rr, cc], rr)), shape=(n, n))
 
         def make_step(B):
-            st = dict(x=np.zeros((B, n + 1)), c=np.zeros((B, n + 1)))
+            st = dict(x=np.zeros((B, n + 1)), c=np.zeros((B, n + 1)), h=np.zeros((B, n, self.cfg.cell_k)))
             if stf:
                 st["uf"] = np.broadcast_to(Uf, (B,) + Uf.shape).copy()
 
@@ -2252,13 +2300,16 @@ class Net:
                     pre = (W * st["uf"] * xs).sum(2) + b + ut
                 else:
                     pre = x[:, :n] @ Mt + b + ut
-                x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
+                if self.cell:
+                    st["h"], x[:, :n] = self.cell[0](st["h"], pre, a)
+                else:
+                    x[:, :n] = (1 - a) * x[:, :n] + a * np.tanh(pre)
                 if tc is not None:                          # c += r (x - c)
                     st["c"][:, :n] += tc[1] * (x[:, :n] - st["c"][:, :n])
                 return x[:, :n].copy()
             return step
 
-        fs = 2 * E + 8 * n + fin
+        fs = 2 * E + (self.cell[1] if self.cell else 8) * n + fin
         if G is not None:
             fs += 5 * int(G.sum())
         if mi is not None:

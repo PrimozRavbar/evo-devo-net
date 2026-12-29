@@ -75,6 +75,8 @@ def reset_state(net):
     if net.tk:
         net.tk_ep = 0                                       # no history pair across episodes
     net.x[:] = 0.0
+    if net.cell:
+        net.cx[:] = 0.0
     if net.nm:
         net.X[:] = 0.0
     if net.tc:

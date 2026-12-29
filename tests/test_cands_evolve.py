@@ -106,3 +106,74 @@ def test_dual_and_primal_ridge_agree(monkeypatch):
         monkeypatch.setattr(H, "FIT_ES", T)
         out.append(H.score(mk, N, "l96_20_8", False)["val"])
     assert out[0] > 0 and abs(out[0] - out[1]) <= 0.1 * out[0] + 1e-9
+
+
+CELL = dataclasses.replace(BASE, cell_k=1)
+
+
+def _pair(par, k, act="tanh"):
+    from evo_devo_net.tasks2 import chaos as H
+    c = XE.member_cfg(dataclasses.replace(BASE, cell_k=k, cell_act=act, cell_par=tuple(par)), "l96_20_8")
+    sp = G.spec_for(c)
+    net = G.Net(c, 3)
+    net.develop(sp.init(1), sp, H.dev_stream(c.task, c.T_d, 5), starts=np.arange(c.T_d) % 100 == 0)
+    return net
+
+
+def test_plain_cell_is_the_old_neuron():
+    from evo_devo_net.tasks2 import chaos as H
+    c = XE.member_cfg(BASE, "l96_20_8")
+    sp = G.spec_for(c)
+    old = G.Net(c, 3)
+    old.develop(sp.init(1), sp, H.dev_stream(c.task, c.T_d, 5), starts=np.arange(c.T_d) % 100 == 0)
+    for k in (1, 2, 4):
+        new = _pair(G.nm_init(), k)
+        assert np.array_equal(old.src, new.src) and np.allclose(old.w, new.w, atol=1e-9) and np.allclose(old.x, new.x, atol=1e-9)
+        assert new.cnt["fwd"] > old.cnt["fwd"] and new.cnt["pol"] == old.cnt["pol"]
+
+
+def test_evolved_cell_same_in_every_path():
+    r = np.random.default_rng(1)
+    for k, act in ((1, "relu"), (2, "tanh"), (4, "spike")):
+        net = _pair(G.nm_init() + 0.3 * r.normal(size=G.NM_P), k, act)
+        net.frozen_flag = True
+        U = r.normal(size=(3, 12, 20))
+        q, f1 = net.frozen_query(mean=True)
+        sf, f2 = net.frozen()
+        mk, f3 = net.frozen_batch()
+        X, st = np.stack([sf(u) for u in U]), mk(3)
+        Y = np.stack([st(U[:, t]) for t in range(12)], 1)
+        assert np.allclose(X, Y) and np.allclose(q(U), np.concatenate([X[:, -1], X.mean(1)], 1)) and f1 == f2 == f3
+        A = np.flatnonzero(net.alive)
+        net.x[:], net.cx[:] = 0, 0
+        for t in range(12):                                 # development step
+            net.step(U[0, t], reset=t == 0)
+        assert np.allclose(net.x[A], X[0, -1])
+
+
+def test_cell_genes():
+    gs = GG.GeneSpace(CELL)
+    g = gs.lift(G.spec_for(BASE).init(2))
+    _, c, _ = gs.resolve(g, CELL)
+    assert (c.cell_k, c.cell_act, c.H) == (1, "tanh", 16) and np.allclose(c.cell_par, G.nm_init())
+    v = GG.base_values(CELL)
+    v.update(cell_k=4, cell_act="relu")
+    g4 = np.concatenate([g[:gs.Pt], GG.encode(v)])
+    _, c, _ = gs.resolve(g4, CELL)
+    assert (c.cell_k, c.cell_act) == (4, "relu")
+    n1, n4 = (int(gs.active(x)[-G.NM_P:].sum()) for x in (g, g4))
+    assert n1 == 7 and n4 == 4 + 4 + 16 + 16 + 4 + 4 + 4
+    assert GG.GeneSpace(BASE).P < gs.P
+
+
+def test_any_mutated_game_can_be_built():
+    gs, r = GG.GeneSpace(CELL), np.random.default_rng(0)
+    g, seen = gs.lift(G.spec_for(BASE).init(2)), set()
+    for _ in range(150):
+        x = g + gs.sigma_vec(0.05, 1.5) * r.normal(size=gs.P)
+        _, c, sp = gs.resolve(x, CELL)
+        c = dataclasses.replace(XE.member_cfg(c, "l96_20_8"), H=16, W=16, in_cols=min(c.in_cols, 16), n_seed_in=4, n_seed_hid=4)
+        net = G.Net(c, 1)
+        net.step(np.zeros(20))
+        seen.add((c.offer_tk > 0, c.cell_k))
+    assert (True, 4) in seen and (True, 1) in seen and any(not t for t, _ in seen)

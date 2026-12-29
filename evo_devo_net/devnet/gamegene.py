@@ -186,8 +186,14 @@ _EVO = {"aspect": [g("aspect", (1, 2, 4), put=lambda d, v, b: d.update(H=b.H // 
                   g("offer_tries", (2, 4, 8, 16)), g("tk_every", (8, 16, 32, 64))]}
 REGISTRY_EVO = [y for x in REGISTRY_TK for y in _EVO.get(x.name, [x])]   # --offer-range 2: grid size, growth time, candidate rules evolve
 
+# --cell-k 1 at the start: the cell model evolves too (hidden states, activation, update and message numbers)
+REGISTRY_CELL = REGISTRY_EVO + [g("cell_k", (1, 2, 4)), g("cell_act", tuple(G.NM_ACTS)), v("cell_par", G.nm_init(), "cell_k")]
+
 
 def registry(base):
+    if base.cell_k:
+        assert base.offer_range == 2, "--cell-k with --game-gene: --offer-range 2"
+        return REGISTRY_CELL
     if base.offer_range == 2:
         return REGISTRY_EVO
     return REGISTRY_TK if base.offer_tk else REGISTRY
@@ -257,7 +263,7 @@ def base_values(base):
 def encode(vals):
     """q that decodes to vals (categorical margin MARGIN, binaries +-MARGIN, reals exact)."""
     q = []
-    for x in REGISTRY_EVO if "size" in vals else REGISTRY_TK if "tk" in vals else REGISTRY:
+    for x in REGISTRY_CELL if "cell_k" in vals else REGISTRY_EVO if "size" in vals else REGISTRY_TK if "tk" in vals else REGISTRY:
         v = vals[x.name]
         if x.kind == "vec":
             q += np.asarray(v, np.float64).ravel().tolist()
@@ -336,6 +342,7 @@ def _used(c, base):
             d["motor_temp"] = 0
     elif not _discrete(base.task):
         d["motor_temp"] = 0
+    d["cell_par"] = ()
     d["nm_par"], d["obs_proj"] = (), len(c.obs_proj) > 0    # their numbers are handled one by one
     return d
 
@@ -372,6 +379,8 @@ def decode_vals(vals, base):
     fix(d, base)
     if base.offer_tk:
         fix_tk(d)
+    if d["cell_k"] and (d["nm_k"] or d["gate_syn"] or d["mi"] or d["twocomp"]):        # these games have their own neuron
+        d.update(cell_k=0, cell_act="tanh", cell_par=())
     cfg = G.Cfg(**{k: x for k, x in d.items() if not k.startswith("_")})
     assert all(getattr(cfg, k) == getattr(base, k) for k in NOT_GAME), "gene changed a non-game field"
     return cfg
@@ -391,7 +400,7 @@ def short(cfg):
             f"{cfg.n_seed_hid} {cfg.in_layout} incols{cfg.in_cols} inC{cfg.in_C} WMAX{cfg.WMAX:.2f} "
             f"WW{cfg.W_WIRE:.2f} DW{cfg.DW:.2f} IN0{cfg.IN0:.2f} obs_off{cfg.obs_off:#x} syn_off"
             f"{cfg.syn_off:#x} op_off{cfg.op_off:#x} nm_k{cfg.nm_k} {cfg.nm_act} obs_proj{int(len(cfg.obs_proj) > 0)} sig {cfg.signal} birth {cfg.birth}"
-            + (f" ll{cfg.lifelong} pio{cfg.protect_io} mt{cfg.motor_temp:g}" if cfg.n_seed_out else ""))
+            + (f" cell{cfg.cell_k}{cfg.cell_act}" if cfg.cell_k else "") + (f" ll{cfg.lifelong} pio{cfg.protect_io} mt{cfg.motor_temp:g}" if cfg.n_seed_out else ""))
 
 
 class GeneSpace:
@@ -399,6 +408,8 @@ class GeneSpace:
 
     def __init__(self, base):
         check_base(base)
+        if base.cell_k and not base.cell_par:
+            base = G.Cfg(**{**base.dict(), "cell_par": tuple(G.nm_init())})
         self.base, self.reg = base, registry(base)
         self.Q = sum(x.n for x in self.reg)
         plain = dict(offer_tk=0, look=0, offer_range=0) if base.offer_tk else {}
@@ -500,6 +511,9 @@ class GeneSpace:
                 if x.name == "nm_par" and cfg.nm_k:
                     u = G.nm_unpack(np.arange(x.n, dtype=np.float64), cfg.nm_k)
                     m[k + np.concatenate([np.ravel(z) for z in u.values()]).astype(int)] = True
+                elif x.name == "cell_par" and cfg.cell_k:   # of Ain and U2 only row 0 is used
+                    u = G.nm_unpack(np.arange(x.n, dtype=np.float64), cfg.cell_k)
+                    m[k + np.concatenate([np.ravel(z[0] if n in ("Ain", "U2") else z) for n, z in u.items()]).astype(int)] = True
                 elif x.name == "obs_proj" and cfg.obs_proj and vals["obs_proj_on"]:
                     m[k:k + x.n] = True
             else:

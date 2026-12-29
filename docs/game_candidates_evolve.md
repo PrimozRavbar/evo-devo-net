@@ -19,3 +19,8 @@ LAUNCH (written before any run). ES, everything evolves, start N ~2900, 2 seeds 
  BPTT tuned on validation, with all costs (ES, development, readout, BPTT) side by side. Held-out tasks are scored once, after all finals are fixed.
  Reported with every result: N, P, N/P, learn/fwd_dev, connection length, kinds used. Known: start genome is poor on L96 (0.06-0.12 Lyapunov times; random 0.29,
  local random 0.67 at N 1000); first grown nets did not gain from N.
+EVOLVED HN MODEL (USER: everything must evolve), --cell-k 1, game.cell_maker: every HN has k hidden states X, sends x = X @ gv; Z = I Ain + X Arec + (X U1)(I U2) + cb;
+ X += clip(lam a) (act(Z) - X); I = weighted inputs + bias, a = leak, both set by the policy. Genes: k 1 / 2 / 4, act tanh / relu / sigmoid / spike, the numbers of
+ the update. Start k 1 = the plain leaky tanh exactly. Recurrent input, observations, try-and-keep and readout all use x only (N features, not N k). Flops counted.
+LAUNCH C: the LAUNCH command above + --cell-k 1, logs runs/evo/ES_C_s<s>.log, seeds 0 and 1, same RULE. It replaces ES_E_s0, which is stopped when C starts
+ (at iteration ~2 of 40, before any result was looked at beyond iteration 0; its log stays) so that both seeds play the same game.
