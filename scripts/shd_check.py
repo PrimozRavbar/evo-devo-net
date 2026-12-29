@@ -18,12 +18,13 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from evo_devo_net.tasks2 import seqcls as SQ  # noqa: E402
 from evo_devo_net.tasks2 import shd as S  # noqa: E402
 from evo_devo_net.tasks2.dyck import _onehot  # noqa: E402
 from evo_devo_net.tasks2.reservoir import Flops, _basis  # noqa: E402
 
 p = argparse.ArgumentParser()
-p.add_argument("--task", choices=["shd", "gsc"], default="shd")
+p.add_argument("--task", choices=["shd", "gsc"] + list(SQ.GROUPS), default="shd")
 p.add_argument("--n-fit", dest="n_fit", type=int, default=0, help="ridge fit subset of the fit pool (0: all)")
 p.add_argument("--grid", default="", help='esn: explicit configs "rho:in:leak,..." (replaces the 3 defaults)')
 p.add_argument("--configs", default="all", help="esn: comma list of config indices (0,1,2) or all")
@@ -32,6 +33,7 @@ p.add_argument("--model", choices=["esn", "gru"], required=True)
 p.add_argument("--N", type=int, default=1024)
 p.add_argument("--H", type=int, default=128)
 p.add_argument("--minutes", type=float, default=40.0)
+p.add_argument("--steps", type=int, default=0, help="GRU: train exactly this many steps instead of --minutes (machine load has no effect)")
 p.add_argument("--lr", type=float, default=1e-3)
 p.add_argument("--batch", type=int, default=64)
 p.add_argument("--ckpt", type=int, default=200, help="GRU: steps between checkpoints")
@@ -44,6 +46,14 @@ if a.task == "shd":
     Xtr, ytr, _, Xte, yte = S.data()
     fi, vi = S.pools()
     T, DIN, NCLS, CFGS, WSC = S.T_BINS, S.DIN, S.NCLS, [(0.9, 1.0, 0.5), (0.95, 1.0, 0.2), (0.99, 0.5, 0.05)], 10.0
+elif a.task in SQ.GROUPS:                          # a word group of GSC (tasks2/gsc_groups.py): same settings as gsc
+    M = SQ.module(a.task)
+    X, y, _, Xte, yte = M.data5()
+    f0, v0 = M.pools()
+    Xtr, ytr, Xte = np.concatenate([X[f0], X[v0]]), np.concatenate([y[f0], y[v0]]), Xte[np.arange(len(yte))]
+    fi, vi = np.arange(len(f0)), len(f0) + np.arange(len(v0))
+    T, DIN, NCLS, WSC = M.T_BINS, M.DIN, M.NCLS, np.sqrt(M.DIN)
+    CFGS = [(0.9, 1.0, 0.5), (0.95, 1.0, 0.2), (0.99, 0.5, 0.1)]
 else:                                              # Google Speech Commands v2, 35 words, log-mel 40 (tasks2/gsc.py)
     from evo_devo_net.tasks2 import gsc as GS
     d = GS.data()
@@ -104,9 +114,8 @@ if a.model == "esn":
         av, at, al = ridge_eval(feat)
         if a.subset:                                 # ES fitness protocol (tasks2/shd.evaluate_ds, test=False)
             from evo_devo_net.devnet.game import data_seeds
-            from evo_devo_net.tasks2 import gsc as GSM
             nf, nv, ns = (int(v) for v in a.subset.split(","))
-            M = S if a.task == "shd" else GSM
+            M = SQ.module(a.task)
             sv = [S.evaluate_ds(M, lambda U, f=feat: f(U), data_seeds(1000 + j)[1], False, nf, nv)["acc_val"]
                   for j in range(ns)]
             print(f"  SUBSET {a.subset} esn {a.task} N {N} rho {rho} in {ins} leak {leak} acc_val mean "
@@ -160,7 +169,7 @@ else:
                 best = (av, at, s, flops)
             print(f"  gru {a.task} H {H} step {s} train_flops {flops:.3e} acc_val {av:.4f} acc_test {at:.4f} "
                   f"| {time.time() - t0:.0f}s", flush=True)
-        if time.time() - t0 > budget:
+        if s >= a.steps if a.steps else time.time() - t0 > budget:
             break
         ii = fi[r.integers(0, len(fi), a.batch)]
         x = torch.tensor(np.asarray(Xtr[np.sort(ii)], np.float32))
@@ -178,9 +187,8 @@ else:
           f"fwd/step {fwd_ss} | {time.time() - t0:.0f}s", flush=True)
     if a.subset:                                     # ES fitness protocol on the trained GRU's [final, mean] h
         from evo_devo_net.devnet.game import data_seeds
-        from evo_devo_net.tasks2 import gsc as GSM
         nf, nv, ns = (int(v) for v in a.subset.split(","))
-        M = S if a.task == "shd" else GSM
+        M = SQ.module(a.task)
         sv = [S.evaluate_ds(M, run, data_seeds(1000 + j)[1], False, nf, nv)["acc_val"] for j in range(ns)]
         print(f"RESULT SUBSET {a.subset} CONTROL {a.task} frozen-gru H {H} (weights at step {s}) ridge acc_val mean "
               f"{np.mean(sv):.4f} sd {np.std(sv):.4f} {np.round(sv, 4).tolist()}", flush=True)

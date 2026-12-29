@@ -24,6 +24,7 @@ Tasks:
     = din 768 (one group per pooled pixel with --in-C 3; the CONTROL refs used 2x2 -> 32x32x3), 17
     actions, default reward (achievement unlocks + health change), length 10000; the k-th reset of an
     env made with seed s is crafter's own deterministic (seed, episode) world.
+  *_fb (cheetah, walker, ant, hopper): forward / backward locomotion, tasks2/loco.py.
 CONTROL references (runs/explore_gap/, seed 0, 15 min / 1 thread; ret50 = last 50 training episodes):
   fourrooms: PPO GRU64 0.596 (1.15M steps), random ESN256 + PPO head 0.243 at 500k steps.
   waterworld: PPO GRU64 +0.81, ESN256 + head -25.4, uniform random -148.0, zero thrust +18.73 (32 eps).
@@ -32,13 +33,15 @@ from __future__ import annotations
 
 import numpy as np
 
+from evo_devo_net.tasks2 import loco as LO
+
 MG = {"fourrooms": "MiniGrid-FourRooms-v0", "doorkey8": "MiniGrid-DoorKey-8x8-v0",
       "memory13": "MiniGrid-MemoryS13Random-v0"}
 TASKS = {**{k: dict(din=500, n_out=7, discrete=True) for k in MG},
          "waterworld": dict(din=182, n_out=2, discrete=False),
          "breakout": dict(din=400, n_out=6, discrete=True),
          "freeway": dict(din=700, n_out=6, discrete=True),
-         "crafter": dict(din=768, n_out=17, discrete=True)}
+         "crafter": dict(din=768, n_out=17, discrete=True), **LO.TASKS}
 MINATAR = ("breakout", "freeway")
 
 
@@ -134,7 +137,10 @@ class CrafterEnv:
         return self.enc(o), float(r), bool(d)
 
 
-def make(task, seed):
+def make(task, seed, body=None, ep_len=300):
+    """body, ep_len: locomotion only."""
+    if task in LO.TASKS:
+        return LO.LocoEnv(task, seed, body, ep_len)
     if task == "waterworld":
         return WaterWorldEnv(seed)
     if task in MINATAR:

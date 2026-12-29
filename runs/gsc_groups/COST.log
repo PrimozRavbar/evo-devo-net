@@ -1,0 +1,17 @@
+task_check tasks shd,gsc_g1,gsc_g2,gsc_g3,gsc_g4 policies 0 start runs/trykeep/gsc_best_theta.npy cpu seconds, 1 process
+DATA {"key": "shd_start_0", "raw": 0.2833333333333333, "ratio": 0.8106596701319384, "learn": 1474123.0, "fwd_dev": 1818424.0, "clip": 79560000.0, "readout": 77767872.0, "N": 66, "E": 39, "s": 0.94494334, "sec": 0.95}
+DATA {"key": "shd_start_1", "raw": 0.25666666666666665, "ratio": 0.7588078852128576, "learn": 865085.0, "fwd_dev": 1140058.0, "clip": 45720000.0, "readout": 27768856.0, "N": 37, "E": 12, "s": 0.6421249120000003, "sec": 0.64}
+START shd: 0.8 s per genome | learn/fwd_dev 0.811 0.759 | raw +0.2833 +0.2567 | N 66 E 39
+DATA {"key": "gsc_g1_start_0", "raw": 0.5366666666666666, "ratio": 0.6947783551568978, "learn": 1084870.0, "fwd_dev": 1561462.0, "clip": 64915200.0, "readout": 44344400.0, "N": 55, "E": 30, "s": 0.3603283770000001, "sec": 0.36}
+DATA {"key": "gsc_g1_start_1", "raw": 0.49333333333333335, "ratio": 0.6840006073205485, "learn": 819917.0, "fwd_dev": 1198708.0, "clip": 50626800.0, "readout": 26092920.0, "N": 42, "E": 21, "s": 0.28984890499999993, "sec": 0.29}
+START gsc_g1: 0.3 s per genome | learn/fwd_dev 0.695 0.684 | raw +0.5367 +0.4933 | N 55 E 30
+DATA {"key": "gsc_g2_start_0", "raw": 0.5533333333333333, "ratio": 0.6907564020267112, "learn": 1108367.0, "fwd_dev": 1604570.0, "clip": 62092800.0, "readout": 41139248.0, "N": 53, "E": 24, "s": 0.35665381699999976, "sec": 0.36}
+DATA {"key": "gsc_g2_start_1", "raw": 0.4766666666666667, "ratio": 0.673386811788819, "learn": 838442.0, "fwd_dev": 1245112.0, "clip": 53978400.0, "readout": 27288848.0, "N": 43, "E": 25, "s": 0.296302657, "sec": 0.3}
+START gsc_g2: 0.3 s per genome | learn/fwd_dev 0.691 0.673 | raw +0.5533 +0.4767 | N 53 E 24
+DATA {"key": "gsc_g3_start_0", "raw": 0.5566666666666666, "ratio": 0.6874084975149352, "learn": 1084611.0, "fwd_dev": 1577826.0, "clip": 63327600.0, "readout": 41139248.0, "N": 53, "E": 33, "s": 0.3512295509999994, "sec": 0.36}
+DATA {"key": "gsc_g3_start_1", "raw": 0.6433333333333333, "ratio": 0.6817790315718998, "learn": 782066.0, "fwd_dev": 1147096.0, "clip": 46746000.0, "readout": 23798600.0, "N": 40, "E": 11, "s": 0.28429049600000056, "sec": 0.29}
+START gsc_g3: 0.3 s per genome | learn/fwd_dev 0.687 0.682 | raw +0.5567 +0.6433 | N 53 E 33
+DATA {"key": "gsc_g4_start_0", "raw": 0.5833333333333334, "ratio": 0.6912708155826347, "learn": 1096903.0, "fwd_dev": 1586792.0, "clip": 59799600.0, "readout": 39593000.0, "N": 52, "E": 20, "s": 0.3524379729999998, "sec": 0.35}
+DATA {"key": "gsc_g4_start_1", "raw": 0.5666666666666667, "ratio": 0.6714451834681747, "learn": 869590.0, "fwd_dev": 1295102.0, "clip": 53096400.0, "readout": 27288848.0, "N": 43, "E": 28, "s": 0.30045875099999986, "sec": 0.3}
+START gsc_g4: 0.3 s per genome | learn/fwd_dev 0.691 0.671 | raw +0.5833 +0.5667 | N 52 E 20
+ALL 5 tasks together, start genome, one evaluation: 2.1 s | learn/fwd_dev 0.707 | flops: development forward 7.09e+06 learn 5.01e+06 scoring forward 2.9e+08 readout 1.88e+08

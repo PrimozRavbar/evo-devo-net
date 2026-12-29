@@ -258,6 +258,7 @@ class Cfg:
                                       # from softmax(y / motor_temp) with the game's CRN hash uniforms (I/O rule)
     protect_io: int = 0               # 1: DIE refused (counted fail) for HNs in the input region (column < in_cols)
                                       # or, with n_seed_out > 0, the motor region (I/O layout rule; game gene)
+    loco_len: int = 300               # locomotion tasks (tasks2/loco.py): steps per episode
     xtasks: str = ""                  # --task xtask: member tasks (tasks2/xtask.py), comma separated
     xt_k: int = 0                     # --task xtask ES fitness: members sampled per evaluation (0 = all); the
                                       # subset is drawn from the episode seed (same for all candidates of an it)
@@ -282,7 +283,7 @@ def input_dim_for(cfg):
     if cfg.task == "shd":
         from evo_devo_net.tasks2.shd import DIN
         return DIN
-    if cfg.task == "gsc":
+    if cfg.task.startswith("gsc"):                           # gsc and its word groups (tasks2/gsc_groups.py)
         from evo_devo_net.tasks2.gsc import DIN
         return DIN
     if cfg.task == "seqcls":
@@ -2779,7 +2780,7 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
     for j, t in enumerate(SQ.members(cfg.tasks)):
         M = SQ.module(t)
         c = dataclasses.replace(cfg, task=t)
-        rseed = getattr(M, "GSC_SEED", rseed0) if (test and t == "gsc") else rseed0
+        rseed = getattr(M, "GSC_SEED", rseed0) if (test and t.startswith("gsc")) else rseed0
         net = Net(c, ep_seed)
         if test:
             q0, _ = shd_query(net)

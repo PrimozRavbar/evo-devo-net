@@ -23,6 +23,7 @@ import numpy as np
 
 from evo_devo_net.genome.policy import hash_uniform
 from evo_devo_net.tasks2 import closedloop as CLP
+from evo_devo_net.tasks2 import loco as LO
 
 from . import game as G
 
@@ -129,19 +130,23 @@ def episode_closed(theta, spec, cfg, ep_seed, test=False):
     assert not cfg.stf and cfg.delay == 0 and not cfg.obs_ema, "closed loop: no stf / delay / obs-ema"
     dseed, rseed = (CLOSED_DEV_TEST_SEED, CLOSED_TEST_SEED) if test else G.data_seeds(ep_seed)
     n_sc = N_TEST if test else cfg.n_val
+    kw = {}
+    if cfg.task in LO.TASKS:                            # forward / backward pairs; one body per evaluation, dev and scoring alike
+        assert n_sc % 2 == 0, "locomotion is scored on forward / backward pairs: --n-val must be even"
+        kw = dict(body=LO.draw_body(cfg.task, CLOSED_TEST_SEED if test else ep_seed), ep_len=cfg.loco_len)
     out = {}
     if test:                                            # step 0: seed net, frozen, no development
         net0 = G.Net(cfg, ep_seed)
         net0.frozen_flag = True
-        r0, _, _, _ = live(net0, CLP.make(cfg.task, rseed), 0, n_sc, n_out)
+        r0, _, _, _ = live(net0, CLP.make(cfg.task, rseed, **kw), 0, n_sc, n_out)
         out.update(step0_ret_test=float(np.mean(r0)), step0_N=net0.N)
     net = G.Net(cfg, ep_seed)
-    dev_rets, _, ro_dev, t = live(net, CLP.make(cfg.task, dseed), cfg.T_d, None, n_out, theta, spec)
+    dev_rets, _, ro_dev, t = live(net, CLP.make(cfg.task, dseed, **kw), cfg.T_d, None, n_out, theta, spec)
     G._common_out(net, cfg, out)                        # dev counts (fwd_dev, obs, pol, learn, ...)
     obs0, pol0, fwd0 = net.cnt["obs"], net.cnt["pol"], net.cnt["fwd"]
     if not cfg.lifelong:
         net.frozen_flag = True                          # scoring: any write asserts
-    rets, steps, ro_sc, _ = live(net, CLP.make(cfg.task, rseed), 0, n_sc, n_out,
+    rets, steps, ro_sc, _ = live(net, CLP.make(cfg.task, rseed, **kw), 0, n_sc, n_out,
                                  theta if cfg.lifelong else None, spec, t)
     if not cfg.lifelong:
         assert net.cnt["pol"] == pol0

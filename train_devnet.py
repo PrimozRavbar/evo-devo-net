@@ -246,6 +246,14 @@ def main():
     if cfg.task == "seqcls" and not os.environ.get("SEQCLS_ANY_PROTOCOL"):   # fitness refs need the same protocol
         from evo_devo_net.tasks2 import seqcls as SQ
         assert (cfg.sq_fit, cfg.sq_val) == (SQ.SQ_FIT, SQ.SQ_VAL), "seqcls: --sq-fit/--sq-val must match REFS protocol"
+    if cfg.task == "seqcls":
+        from evo_devo_net.tasks2 import seqcls as SQ
+        SQ.check_es(cfg.tasks)
+    if cfg.task == "xtask":
+        from evo_devo_net.tasks2 import xtask as XT
+        XT.check_es(cfg.xtasks)
+    from evo_devo_net.tasks2 import loco as LO
+    assert cfg.task not in LO.HELD_OUT, f"{cfg.task} is held out: never in an ES score"
     assert cfg.task != "xtask" or not cfg.xt_k or a.eval_seeds == 1, "--xt-k needs --eval-seeds 1 (one subset per it)"
     cfgs = size_cfgs(cfg, a.scale_fit)
     cfg = cfgs[0]
@@ -477,7 +485,7 @@ def main():
             bad = [x >= a.max_learn for x in ratios]
             sfs += (f" | ineligible (learn/fwd_dev >= {a.max_learn:g} on a task) {sum(bad)}/{len(bad)} genomes, parents {sum(bad[:nk])}/{nk}"
                     f" | worst-task learn/fwd_dev min {min(ratios):.3f} median {np.median(ratios):.3f} max {max(ratios):.3f}")
-        if cfg.task == "seqcls" and "," in cfg.tasks:
+        if cfg.task == "xtask" or cfg.task == "seqcls" and "," in cfg.tasks:
             t3 = [sum(r[z] for r in res) / len(res) for z in ("fwd_dev", "learn", "clip_fwd", "readout")]
             sfs += (f" | cost per genome and seed, all tasks: development forward {t3[0]:.3g} learn {t3[1]:.3g} clip forward {t3[2]:.3g} "
                     f"readout {t3[3]:.3g} flops")
@@ -676,7 +684,7 @@ def main():
         from evo_devo_net.tasks2 import xtask as XT
         per = " ".join(f"{t}: test {r['test_' + t]:+.4f} s_test {r['s_test_' + t]:+.3f} step0 {r['step0_' + t]:+.4f} "
                        f"s_step0 {r['s_step0_' + t]:+.3f} val {r['raw_' + t]:+.4f} N {r['N_' + t]} E {r['E_' + t]} "
-                       f"learn/fwd_dev {r['ld_' + t]:.3f} refs RAND/RANDNET/BP {XT.REFS_TEST[t][0]}/{XT.RANDNET[t]}/"
+                       f"learn/fwd_dev {r['ld_' + t]:.3f} refs RAND/RANDNET/BP {XT.REFS_TEST[t][0]}/{XT.RANDNET.get(t)}/"
                        f"{XT.REFS_TEST[t][1]}" for t in XT.members(cfg.xtasks))
         log(f"TEST top parent HEADLINE xtask (seqcls: dev net + ridge, closed loop: motor HNs = actions, no "
             f"trained head; fixed TEST seeds per member): {per} | mean s_test {r['s_test']:+.4f} mean s_step0 "

@@ -139,6 +139,7 @@ def test_subset_same_for_seed_and_refs_fixed():
     assert XT.subset(xs, 3, 123) == XT.subset(xs, 3, 123) and len(XT.subset(xs, 3, 123)) == 3
     assert XT.subset(xs, 0, 1) == XT.members(xs)
     assert len({tuple(XT.subset(xs, 3, s)) for s in range(50)}) > 5
-    assert all(b > r for r, b in XT.REFS.values()) and set(XT.REFS) == set(XT.members(xs))
+    assert all(XT.REFS[t][1] > XT.REFS[t][0] for t in XT.members(xs))
+    assert all(v is None or v[1] > v[0] for v in XT.REFS.values())                 # None: not measured yet, refused by members()
     from evo_devo_net.tasks2 import seqcls as SQ
-    assert all(XT.REFS[t] == SQ.REFS[t] and XT.REFS_TEST[t] == SQ.REFS_TEST[t] for t in XT.SEQCLS)
+    assert all(XT.REFS[t] == SQ.REFS.get(t) and XT.REFS_TEST[t] == SQ.REFS_TEST.get(t) for t in XT.SEQCLS)

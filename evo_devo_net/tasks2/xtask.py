@@ -25,6 +25,16 @@ genome's in_C gene is not used in xtask. Closed members: n_seed_out N_SEED_OUT m
 columns clamped to W - out_cols - 1 (as gamegene.fix for closed tasks), NVAL scored episodes in the ES fitness."""
 import numpy as np
 
+from . import loco as LO
+from . import seqcls as SQ
+
+# Locomotion refs (RAND, BP), mean return over forward / backward pairs at --loco-len 300. None = not measured: FILL IN BEFORE LAUNCH;
+# a run with an unset member is refused. Standing still and input-blind nets score 0 by construction.
+LOCO_REFS = {
+    "cheetah_fb": None, "cheetah_fb_pos": None, "cheetah_fb_body": None, "walker_fb": None,
+    "cheetah_fb_newbody": None, "ant_fb": None, "hopper_fb": None,          # held out: never in an ES score
+}
+HELD_OUT = LO.HELD_OUT + SQ.HELD_OUT
 REFS = {                                 # (RAND, BP) of the ES fitness (val)
     "shd": (0.4203, 0.6910),
     "gsc": (0.2993, 0.8327),
@@ -32,15 +42,17 @@ REFS = {                                 # (RAND, BP) of the ES fitness (val)
     "fourrooms": (0.0490, 0.5958),
     "breakout": (0.5450, 8.76),
     "freeway": (17.3333, 61.00),
+    **{g: SQ.REFS.get(g) for g in SQ.GROUPS}, **LOCO_REFS,
 }
-REFS_TEST = {**REFS, "shd": (0.6170, 0.8057), "gsc": (0.6009, 0.8871)}
+REFS_TEST = {**REFS, "shd": (0.6170, 0.8057), "gsc": (0.6009, 0.8871), **{g: SQ.REFS_TEST.get(g) for g in SQ.GROUPS}}
 RANDNET = {                              # CONTROL, TEST line only: best random net + trained head / ridge (max over N)
     "shd": 0.697, "gsc": 0.736,          # ESN N1024 + ridge (runs/shd_ctl)
     "waterworld": -25.44, "fourrooms": 0.4958, "breakout": 5.37, "freeway": 28.10,   # ESN / rand net + PPO head
 }
-SEQCLS = ("shd", "gsc")
-IN_C = {"shd": 5, "gsc": 5, "waterworld": 13, "fourrooms": 10, "breakout": 4, "freeway": 7}
-NVAL = {"waterworld": 2, "fourrooms": 10, "breakout": 5, "freeway": 1}
+SEQCLS = ("shd", "gsc") + tuple(SQ.GROUPS)
+IN_C = {"shd": 5, "gsc": 5, "waterworld": 13, "fourrooms": 10, "breakout": 4, "freeway": 7,
+        **{g: 5 for g in SQ.GROUPS}, **{t: v["din"] for t, v in LO.TASKS.items()}}      # locomotion: every input HN gets every sensor
+NVAL = {"waterworld": 2, "fourrooms": 10, "breakout": 5, "freeway": 1, **{t: 4 for t in LO.TASKS}}    # locomotion: 2 forward + 2 backward
 N_SEED_OUT = 7
 SUBSET_STREAM = 61_000_017
 
@@ -48,6 +60,15 @@ SUBSET_STREAM = 61_000_017
 def members(xtasks):
     ts = [t for t in xtasks.split(",") if t]
     assert ts and len(set(ts)) == len(ts) and all(t in REFS for t in ts), xtasks
+    assert all(REFS[t] is not None for t in ts), f"xtask: set REFS first for {[t for t in ts if REFS[t] is None]}"
+    return ts
+
+
+def check_es(xtasks):
+    """An ES score never uses a held-out task; plain gsc holds every word group's words, so it does not go with the groups."""
+    ts = members(xtasks)
+    assert not set(ts) & set(HELD_OUT), f"held out, never in an ES score: {sorted(set(ts) & set(HELD_OUT))}"
+    assert "gsc" not in ts or not set(ts) & set(SQ.GROUPS), "gsc contains the words of every group, the held-out one included"
     return ts
 
 
