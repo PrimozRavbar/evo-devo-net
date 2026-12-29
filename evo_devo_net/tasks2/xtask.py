@@ -57,24 +57,25 @@ N_SEED_OUT = 7
 SUBSET_STREAM = 61_000_017
 
 
-def members(xtasks):
+def members(xtasks, rank=False):
+    """rank (--xt-rank): scores are ranks of raw scores, so unset refs are fine."""
     ts = [t for t in xtasks.split(",") if t]
     assert ts and len(set(ts)) == len(ts) and all(t in REFS for t in ts), xtasks
-    assert all(REFS[t] is not None for t in ts), f"xtask: set REFS first for {[t for t in ts if REFS[t] is None]}"
+    assert rank or all(REFS[t] is not None for t in ts), f"xtask: set REFS first for {[t for t in ts if REFS[t] is None]}"
     return ts
 
 
-def check_es(xtasks):
+def check_es(xtasks, rank=False):
     """An ES score never uses a held-out task; plain gsc holds every word group's words, so it does not go with the groups."""
-    ts = members(xtasks)
+    ts = members(xtasks, rank)
     assert not set(ts) & set(HELD_OUT), f"held out, never in an ES score: {sorted(set(ts) & set(HELD_OUT))}"
     assert "gsc" not in ts or not set(ts) & set(SQ.GROUPS), "gsc contains the words of every group, the held-out one included"
     return ts
 
 
-def subset(xtasks, k, ep_seed):
+def subset(xtasks, k, ep_seed, rank=False):
     """Members evaluated for this episode seed (all if k <= 0 or k >= n); sorted in member order."""
-    ts = members(xtasks)
+    ts = members(xtasks, rank)
     if k <= 0 or k >= len(ts):
         return ts
     rng = np.random.default_rng([int(ep_seed) & ((1 << 62) - 1), SUBSET_STREAM])
@@ -83,7 +84,10 @@ def subset(xtasks, k, ep_seed):
 
 
 def norm(t, score, test=False):
-    r, b = (REFS_TEST if test else REFS)[t]
+    v = (REFS_TEST if test else REFS)[t]
+    if v is None:                                           # only reached with --xt-rank
+        return float("nan")
+    r, b = v
     return (score - r) / (b - r)
 
 

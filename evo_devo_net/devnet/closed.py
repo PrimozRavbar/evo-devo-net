@@ -45,7 +45,12 @@ def motor_groups(net, n_out):
 
 
 def readout(net, n_out):
-    m, g = motor_groups(net, n_out)
+    if not net.sc_on:
+        m, g = motor_groups(net, n_out)
+    else:                                                   # the same HNs until the next policy call
+        if net.mg is None:
+            net.mg = motor_groups(net, n_out)
+        m, g = net.mg
     s = np.bincount(g, weights=net.x[m], minlength=n_out)
     k = np.bincount(g, minlength=n_out)
     return np.where(k > 0, s / np.maximum(k, 1), 0.0), CLP.readout_flops(len(m), n_out)
@@ -87,6 +92,7 @@ def _calls(net, theta, spec, t):
             ids = net._gate(ids, theta, spec, t)
         if len(ids):
             net.policy_call(ids, theta, spec, t)
+        net.keep_arrays(True)
 
 
 def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
@@ -97,6 +103,7 @@ def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
     u = env.reset()
     reset_state(net)
     R = 0.0
+    net.keep_arrays(True)
     while True:
         net.step(u)
         y, fl = readout(net, n_out)
@@ -120,6 +127,7 @@ def live(net, env, n_steps, n_eps, n_out, theta=None, spec=None, t0=0):
             reset_state(net)
         if n_eps is None and steps >= n_steps:
             break
+    net.keep_arrays(False)
     return rets, steps, ro, t
 
 

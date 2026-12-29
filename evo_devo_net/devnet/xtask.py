@@ -12,7 +12,9 @@ import dataclasses
 
 import numpy as np
 
+from evo_devo_net.genome.es import centred_ranks
 from evo_devo_net.tasks2 import closedloop as CLP
+from evo_devo_net.tasks2 import loco as LO
 from evo_devo_net.tasks2 import xtask as XT
 
 from . import closed as CL
@@ -51,9 +53,51 @@ def member_episode(theta, spec, cfg, t, ep_seed, test=False):
     return raw, XT.norm(t, raw), o, rt, s0
 
 
-def episode_xtask(theta, spec, cfg, ep_seed, test=False):
+def rank_scores(res, n_cand, dead=0.0):
+    """--xt-rank 1. res: the results of n_cand candidates x K evaluations, in (candidate, evaluation) order; every candidate plays the same
+    members in evaluation k. Per evaluation and member the candidates are ranked by raw score (centred ranks in [-0.5, 0.5], ties
+    averaged). A candidate's score = mean over members of its mean rank over the evaluations of that member: each member counts once,
+    however many evaluations it has. dead (--xt-dead): a locomotion return within +/- dead counts as 0 (the logged raw scores do not
+    change)."""
+    K, by = len(res) // n_cand, {}
+    for k in range(K):
+        rs = res[k::K]
+        assert all(r["members"] == rs[0]["members"] for r in rs)
+        for t in rs[0]["members"]:
+            raw = np.array([r[f"raw_{t}"] for r in rs], float)
+            assert np.isfinite(raw).all()
+            if t in LO.TASKS:
+                raw = np.where(np.abs(raw) <= dead, 0.0, raw)
+            by.setdefault(t, []).append(centred_ranks(raw))
+    return np.mean([np.mean(v, 0) for v in by.values()], 0)
+
+
+def plan(xtasks, seeds, loco_seeds):
+    """Members of each evaluation of an iteration: locomotion in the first loco_seeds ones, every other member in the first seeds ones."""
+    ts = XT.members(xtasks, True)
+    p = [tuple(t for t in ts if k < (loco_seeds if t in LO.TASKS else seeds)) for k in range(max(seeds, loco_seeds))]
+    return [x for x in p if x]
+
+
+def rank_flops(n_cand, n_ranks):
+    """Sorting n_cand raw scores, averaging ties, centring, summing: once per member and seed."""
+    return n_ranks * n_cand * (np.ceil(np.log2(n_cand)) + 5)
+
+
+def raw_str(res, n_cand):
+    """Log: every candidate's raw score per member, mean over seeds, in candidate order (parents first)."""
+    K = len(res) // n_cand
+    ts = sorted({t for r in res for t in r["members"]})
+    return " | raw per candidate " + " ".join(
+        f"{t} [" + " ".join("%.4g" % np.mean([r[f"raw_{t}"] for r in res[j * K:(j + 1) * K] if f"raw_{t}" in r] or [np.nan])
+                            for j in range(n_cand)) + "]" for t in ts)
+
+
+def episode_xtask(theta, spec, cfg, ep_seed, test=False, only=None):
+    """only: the members to play (--xt-loco-seeds, see plan), else all / the --xt-k subset."""
     assert (cfg.sq_fit, cfg.sq_val) == (600, 300), "xtask: seqcls members need the REFS protocol 600 / 300"
-    ts = XT.members(cfg.xtasks) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed)
+    ts = XT.members(cfg.xtasks, cfg.xt_rank) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed, cfg.xt_rank)
+    ts = ts if only is None else list(only)
     out, sv, st, by, clip = {}, [], [], {}, 0.0
     for j, t in enumerate(ts):
         raw, s, o, rt, s0 = member_episode(theta, spec, cfg, t, ep_seed, test)

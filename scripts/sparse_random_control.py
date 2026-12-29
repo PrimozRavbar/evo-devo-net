@@ -42,8 +42,9 @@ def grow(log, **over):
     return box["net"]
 
 
-def randomise(net, cfg, draw):
-    """In place: same counts per HN, everything else random. The draw is shared by the 3 settings."""
+def randomise(net, cfg, draw, own_mask=False):
+    """In place: same counts per HN, everything else random. The draw is shared by the 3 settings.
+    own_mask: an HN's input channels are drawn from those its cell may hold (the game's I/O layout), not from all."""
     rho, ins, leak = cfg
     r = np.random.default_rng([4242, draw])
     A = np.flatnonzero(net.alive)
@@ -56,7 +57,7 @@ def randomise(net, cfg, draw):
         W[i, net.src[i, s]] = net.w[i, s]
         net.wu[i] = 0.0
         if k_in[i]:
-            net.wu[i, r.choice(net.wu.shape[1], k_in[i], replace=False)] = r.standard_normal(k_in[i]) * ins / np.sqrt(k_in[i])
+            net.wu[i, r.choice(net._in_mask(i) if own_mask else net.wu.shape[1], k_in[i], replace=False)] = r.standard_normal(k_in[i]) * ins / np.sqrt(k_in[i])
     rad = np.abs(np.linalg.eigvals(W[np.ix_(A, A)])).max()
     net.w[A] *= rho / rad if rad > 1e-6 else 1.0          # no loop in the net: nothing to scale
     net.b[A] = r.uniform(-0.2, 0.2, len(A))

@@ -36,7 +36,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_W, SET_BIAS, SET_LEAK, WIRE
 
 NOT_GAME = ("task", "hidden", "syn_head", "syn_hidden", "fit_alpha", "n_val", "mg_horizon", "mg_nval",
             "auto_L", "auto_L_test", "icl_d", "icl_k", "dyck_k", "dyck_m", "dyck_T", "par_n", "par_tau",
-            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k", "loco_len")
+            "par_T", "suite", "forage_mode", "tasks", "sq_fit", "sq_val", "n_seed_out", "out_cols", "xtasks", "xt_k", "xt_rank", "loco_len")
 assert set(NOT_GAME) <= {f.name for f in fields(G.Cfg)}
 MARGIN = 0.5
 OBS_NAMES = ("mean", "sd", "lag1", "lagL", "src_corr_mean", "src_corr_max", "u_corr", "is_input",
@@ -331,10 +331,11 @@ def _discrete(task):
 
 def worst_ratio(rs):
     """learn/fwd_dev of one genome on its worst task: per task, summed over its evaluation developments rs."""
-    ts = [t for t in rs[0].get("learn_by_task", {})]
+    ts = list(dict.fromkeys(t for r in rs for t in r.get("learn_by_task", {})))
     if not ts:
         return sum(r["learn"] for r in rs) / sum(r["fwd_dev"] for r in rs)
-    return max(sum(r["learn_by_task"][t][0] for r in rs) / sum(r["learn_by_task"][t][1] for r in rs) for t in ts)
+    by = {t: [r["learn_by_task"][t] for r in rs if t in r["learn_by_task"]] for t in ts}         # --xt-loco-seeds: not every task every seed
+    return max(sum(x[0] for x in v) / sum(x[1] for x in v) for v in by.values())
 
 
 INELIGIBLE = 1e6                                            # rank offset: every eligible genome comes first

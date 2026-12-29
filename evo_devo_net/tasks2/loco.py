@@ -34,6 +34,12 @@ LEGS = ("bthigh", "bshin", "bfoot", "fthigh", "fshin", "ffoot")
 BODY_STREAM, DIR_STREAM = 83_000_009, 83_000_023
 
 
+def _quiet():
+    """MuJoCo prints a deprecation note for the cheetah's own settotalmass attribute at every build; every other warning stays."""
+    import mujoco
+    mujoco.set_mju_user_warning(lambda m: None if "settotalmass" in str(m) else print("MuJoCo warning:", m, flush=True))
+
+
 def draw_body(task, seed):
     """(mass factor, leg length factor) for this evaluation; None: the standard body."""
     if task not in RANGES:
@@ -77,9 +83,17 @@ def cheetah_xml(mass, leg):
     return ET.tostring(root, encoding="unicode")
 
 
+FAST = True                                                # tests switch it off to compare
+
+
 class LocoEnv:
+    """FAST: HalfCheetah and Walker2d are stepped on the MuJoCo model directly, without gymnasium's wrappers, reward terms and force
+    outputs, which are not used here: exactly the same states, rewards and episode ends."""
     def __init__(self, task, seed, body=None, ep_len=300):
         import gymnasium as gym
+        from mujoco import mj_step
+        self.mj_step = mj_step
+        _quiet()
         name, self.n, self.nu, kw = BODIES[task]
         assert (body is not None) == (task in RANGES), f"{task}: body values {'missing' if body is None else 'not allowed'}"
         kw, f = dict(kw), None
@@ -93,6 +107,10 @@ class LocoEnv:
             os.unlink(f.name)
         self.hi = self.env.action_space.high
         self.seed, self.k, self.dir = int(seed), 0, 1.0
+        u = self.env.unwrapped
+        self.fast, self.falls = FAST and name in ("HalfCheetah-v5", "Walker2d-v5"), name == "Walker2d-v5"
+        self.m, self.d, self.skip, self.dt, self.ep_len, self.i = u.model, u.data, u.frame_skip, u.dt, ep_len, 0
+        self.nq = self.m.nq - 1
 
     def _obs(self, o):
         return np.append(np.clip(np.asarray(o[:self.n], np.float64), -CLIP, CLIP), self.dir)
@@ -102,8 +120,28 @@ class LocoEnv:
         first = 1.0 if np.random.default_rng([DIR_STREAM, self.seed & ((1 << 62) - 1), pair]).random() < 0.5 else -1.0
         self.dir = -first if second else first
         self.k += 1
+        self.i = 0
         return self._obs(self.env.reset(seed=self.seed * 1000 + pair)[0])
 
+    def _fast(self, y):
+        d = self.d
+        x0 = d.qpos[0]
+        d.ctrl[:] = np.minimum(np.maximum(np.asarray(y, np.float64), -1), 1) * self.hi
+        self.mj_step(self.m, d, nstep=self.skip)
+        q = d.qpos
+        v = (q[0] - x0) / self.dt
+        o = np.empty(self.n + 1)
+        o[:self.nq] = q[1:]
+        if self.n > self.nq:
+            o[self.nq:-1] = d.qvel
+        np.minimum(np.maximum(o, -CLIP, out=o), CLIP, out=o)
+        o[-1] = self.dir
+        self.i += 1
+        fell = self.falls and not self.env.unwrapped.is_healthy
+        return o, float(v) * self.dir, bool(fell or self.i >= self.ep_len)
+
     def step(self, y):
+        if self.fast:
+            return self._fast(y)
         o, _, te, tr, info = self.env.step(np.clip(np.asarray(y, np.float64), -1, 1) * self.hi)
         return self._obs(o), float(info["x_velocity"]) * self.dir, bool(te or tr)
