@@ -2,7 +2,8 @@
 (standardised, x U_SCALE), a ridge readout is fitted to the next step, then the net runs on its own predictions.
 Score vpt: mean over windows of the time until the rms error over sites exceeds 0.4 SD, in model time units (Lyapunov times for F 8: x 1.68).
 Development, fit, validation and test come from different stretches (development: another start state). The ES score uses the short
-protocol (FIT_ES fit steps, 10 validation windows); TEST: the long one, alpha by validation, 20 other windows, read once."""
+protocol (FIT_ES fit steps, 10 validation windows); TEST: the long one, alpha by validation, 20 other windows. The TEST windows of l96_40_8 were already
+read for untrained nets (runs/l96); those of the held-out versions were not."""
 import functools
 
 import numpy as np
@@ -50,13 +51,22 @@ def score(make, N, t, test):
     """make(B) -> step(u (B, D)) -> x (B, N), from x = 0. dict(val, test, alpha, steps: net steps run, readout_flops)."""
     y, val, tst = data(t)
     T, hor, D = (FIT_TEST, HOR, y.shape[1]) if test else (FIT_ES, HOR_ES, y.shape[1])
-    st, X, steps = make(1), np.ones((T, N + 1)), WASH + T
+    dual = N + 1 > T                                         # same solution, T x T system: memory does not grow with N^2
+    st, X, steps = make(1), np.ones((T, N + 1), np.float32 if N > 12000 else np.float64), WASH + T
     for k in range(WASH + T):
         x = st(y[k][None] * U_SCALE)
         if k >= WASH:
             X[k - WASH, :N] = x[0]
-    A, C = X.T @ X, X.T @ y[WASH + 1:WASH + T + 1]
-    del X
+    Y = y[WASH + 1:WASH + T + 1]
+    if dual:
+        A, C = np.zeros((T, T)), Y
+        for k in range(0, N + 1, 2000):
+            Z = X[:, k:k + 2000].astype(np.float64)
+            A += Z @ Z.T
+    else:
+        A, C = X.T @ X, X.T @ Y
+        X = None
+    diag = A.diagonal().copy()
 
     def roll(W, z):
         st, u, v, n = make(len(z)), z[:, 0], np.full(len(z), hor), 0
@@ -73,7 +83,9 @@ def score(make, N, t, test):
         return float(v.mean() * DT), n * len(z)
     best = None
     for a in ALPHAS:
-        W = sl.solve(A + a * T * np.eye(N + 1), C, assume_a="pos")
+        A[np.diag_indices_from(A)] = diag + a * T
+        W = sl.cho_solve(sl.cho_factor(A, lower=True, check_finite=False), C)
+        W = X.T @ W if dual else W
         s, n = roll(W, val)
         steps += n
         if best is None or s > best[0]:
@@ -81,4 +93,5 @@ def score(make, N, t, test):
     ts, n = roll(best[2], tst) if test else (None, 0)
     M = N + 1
     return dict(val=best[0], test=ts, alpha=best[1], steps=steps + n,
-                readout_flops=T * M * (M + 2 * D) + len(ALPHAS) * (M ** 3 / 3 + 2 * M * M * D) + 2 * M * D * (steps + n))
+                readout_flops=(T * T * M + len(ALPHAS) * (T ** 3 / 3 + 2 * T * T * D + 2 * T * M * D) if dual else
+                               T * M * (M + 2 * D) + len(ALPHAS) * (M ** 3 / 3 + 2 * M * M * D)) + 2 * M * D * (steps + n))

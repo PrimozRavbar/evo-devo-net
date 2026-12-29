@@ -88,6 +88,11 @@ mt() {  # mt <G|F> <seed>: multi-task ES, G = game gene on, F = CONTROL fixed ga
 if grep -q "^DONE start_search" runs/multi/START_final.log 2>/dev/null && [ -e runs/multi/start_theta.npy ]; then
   for s in 0 1; do mt G $s; mt F $s; done   # seeds 2, 3 (16x16) dropped 2026-12-29: USER wants the size caps removed
 fi
+ev() {  # ev <seed>: everything evolves, 2 worker processes (docs/game_candidates_evolve.md, audited 2026-12-29); needs 2 free cores
+  local L=runs/evo/ES_E_s$1 old=$(pgrep -fc "^python train_devnet.*runs/multi/ES_") new=$(pgrep -f "^python train_devnet.*runs/evo/ES_E" -a | grep -oE "ES_E_s[0-9]+.log" | sort -u | grep -vc "ES_E_s$1.log")
+  if ! pgrep -f "^python .*ES_E_s$1.log" >/dev/null && ! grep -q "^TEST top parent" $L.log 2>/dev/null && [ $((old + 2 * new)) -gt 2 ]; then echo "QUEUED    $L.log"; return; fi
+  MAXP=9 job $L.log "^TEST top parent" "ES_E_s$1.log" $L.out python train_devnet.py --task xtask --xtasks l96_40_8,l96_40_10,l96_20_8,gsc_g1,gsc_g2 --xt-rank 1 --sq-fit 600 --sq-val 300 --H 64 --W 64 --T-d 8000 --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout space --in-C 5 --in-cols 32 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --look 1 --offer-range 2 --game-gene 1 --gg-sigma 0.2 --max-learn 2.0 --sigma 0.05 --pairs 4 --ga-mu 4 --eval-seeds 1 --rs-init 0 --init-theta runs/l96/F_s0_mid_theta.npy --workers 2 --save-parents 1 --iters 40 --seed $1 --log $L.log; }
+mkdir -p runs/evo; ev 0; ev 1
 for s in 4 5 6 7; do
   grep -q "^TEST top parent" runs/trykeep/ES_gsc_fitA_s$s.log 2>/dev/null && [ -e runs/trykeep/.refine_audit_pass ] && \
   job runs/trykeep/REFINE_gsc_fitA_s$s.log "^RESULT" "REFINE_gsc_fitA_s$s.log" runs/trykeep/REFINE_gsc_fitA_s$s.out python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s$s.log --log runs/trykeep/REFINE_gsc_fitA_s$s.log

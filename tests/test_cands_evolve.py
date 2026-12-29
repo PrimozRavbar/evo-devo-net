@@ -92,3 +92,17 @@ def test_ridge_learns_the_map_with_a_big_random_net():
     b = r.uniform(-1, 1, N)
     s = H.score(lambda B_: lambda u: np.tanh(u @ B.T + b), N, "l96_20_8", False)
     assert s["val"] > 0.3
+
+
+def test_dual_and_primal_ridge_agree(monkeypatch):
+    from evo_devo_net.tasks2 import chaos as H
+    r = np.random.default_rng(0)
+    N, B, b = 500, r.uniform(-1, 1, (500, 20)), r.uniform(-1, 1, 500)
+    mk = lambda B_: lambda u: np.tanh(u @ B.T + b)  # noqa: E731
+    monkeypatch.setattr(H, "ALPHAS", (1e-4,))
+    monkeypatch.setattr(H, "HOR_ES", 60)
+    out = []
+    for T in (501, 500):                                    # N + 1 = 501: primal, then dual with one step less
+        monkeypatch.setattr(H, "FIT_ES", T)
+        out.append(H.score(mk, N, "l96_20_8", False)["val"])
+    assert out[0] > 0 and abs(out[0] - out[1]) <= 0.1 * out[0] + 1e-9
