@@ -343,6 +343,9 @@ def spec_for(cfg):
                 mi=bool(cfg.mi), offer=bool(cfg.offer), twocomp=bool(cfg.twocomp))
 
 
+STEP_KEEP = True                      # Net.keep_arrays (tests switch it off to compare)
+
+
 class Net:
     def __init__(self, cfg, ep_seed):
         c = self.cfg = cfg
@@ -642,6 +645,8 @@ class Net:
             self._field_step()
         if self.nm:
             return self._step_nm(u)
+        if self.sc_on:
+            return self._step_kept(u)
         A = np.flatnonzero(self.alive)
         D = self.cfg.delay
         if D > 0:                                           # x_src(t - d) from the ring buffer
@@ -679,6 +684,42 @@ class Net:
             self.hist[A, k] = self.x[A]
             self.uhist[k] = u
             self.cnt["obs"] += len(A) + self.din            # history writes
+        self.t += 1
+
+    sc_on, sc, mg = False, None, None                       # see keep_arrays
+
+    def keep_arrays(self, on):
+        """Speed only, same numbers: between two policy calls nothing but the states changes, so step() may reuse the gathered weight /
+        source / input arrays. Only the loops that see every policy call (develop, closed.live) switch this on, and call
+        keep_arrays(True) again after each one; anything else steps the plain way. Plain neurons only."""
+        c = self.cfg
+        self.sc = self.mg = None
+        self.sc_on = bool(on and STEP_KEEP and self.vec and not (self.nm or c.delay > 0 or c.stf or c.gate_syn or self.mi or c.obs_ema
+                                                                 or self.tc or self.ig))
+
+    def _step_kept(self, u):
+        """step() for a plain net with the arrays kept since the last policy call."""
+        if self.sc is None:
+            A = np.flatnonzero(self.alive)
+            wu, a = self.wu[A], self.a[A]
+            self.sc = (A, self.src[A], self.w[A], wu, 1 - a, a, self.b[A],
+                       2 * int((wu != 0).sum()), 2 * int((self.src[A] < self.cap).sum()) + 8 * len(A))
+        A, src, w, wu, a1, a, b, fl_in, fl = self.sc
+        s = (w * self.x[src]).sum(1)
+        self.cnt["fwd"] += fl_in
+        du = wu @ np.atleast_1d(u)
+        if self.tk and not self.frozen_flag:
+            TK.on_step(self, A, s + du, u)
+        self.x[A] = a1 * self.x[A] + a * np.tanh(s + b + du)
+        self.cnt["fwd"] += fl
+        if self.tk:
+            if not self.frozen_flag:
+                TK.after_step(self, A, u)
+        else:
+            k = self.t % self.cfg.WIN
+            self.hist[A, k] = self.x[A]
+            self.uhist[k] = u
+            self.cnt["obs"] += len(A) + self.din
         self.t += 1
 
     def _nm_core(self, XA, wx, tag1, g, du, gin, b, a, rr):
@@ -1849,6 +1890,7 @@ class Net:
 
     def develop(self, theta, spec, u_dev, op_mask=None, hook=None, starts=None):
         assert not self.tk or starts is not None, "--offer-tk: develop needs the clip / episode starts"
+        self.keep_arrays(True)
         for t in range(len(u_dev)):
             if starts is None:
                 self.step(u_dev[t])
@@ -1865,8 +1907,11 @@ class Net:
                     ids = self._gate(ids, theta, spec, t)
                 if len(ids):
                     self.policy_call(ids, theta, spec, t, op_mask)
+                self.keep_arrays(True)
             if hook is not None:
                 hook(self, t, len(ids))
+                self.keep_arrays(True)
+        self.keep_arrays(False)
 
     # ---------------------------------------------------------------- frozen readout net
     def frozen(self):

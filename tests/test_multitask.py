@@ -37,6 +37,26 @@ def test_rank_score_on_a_toy_population():
     assert np.argmin(s) == 3 and np.array_equal(s[:3], got[:3])
 
 
+def test_dead_band_and_unequal_seeds():
+    """2 candidates' worth of jitter counts as standing still, on locomotion only; each member counts once whatever its seeds."""
+    def r(ms, **raw):
+        return dict(members=list(ms), **{f"raw_{k}": v for k, v in raw.items()})
+    A, B = "cheetah_fb", "gsc_g1"
+    run = [[0.05, 3, 3, 3], [-0.1, 2, 2, 2], [0.11, 1, 1, 1]]                                    # locomotion, 4 evaluations
+    sp = [[.50, .1], [.55, .2], [.45, .3]]                                                       # speech, 2
+    res = [r((A, B), cheetah_fb=run[j][k], gsc_g1=sp[j][k]) if k < 2 else r((A,), cheetah_fb=run[j][k]) for j in range(3) for k in range(4)]
+    loco = np.mean([[-.25, -.25, .5]] + [[.5, 0, -.5]] * 3, 0)                                   # 0.05 and -0.1 tie at 0, 0.11 does not
+    speech = np.mean([[0, .5, -.5], [-.5, 0, .5]], 0)
+    assert np.allclose(XE.rank_scores(res, 3, 0.1), (loco + speech) / 2)
+    loco0 = np.mean([[0, -.5, .5]] + [[.5, 0, -.5]] * 3, 0)
+    assert np.allclose(XE.rank_scores(res, 3), (loco0 + speech) / 2) and res[0]["raw_cheetah_fb"] == 0.05
+    same = [r((B,), gsc_g1=x) for x in (0.01, 0.02)]
+    assert XE.rank_scores(same, 2, 0.1).tolist() == [-.5, .5]                                    # no dead band on speech
+    assert XE.plan("cheetah_fb,gsc_g1,walker_fb", 2, 4) == [("cheetah_fb", "gsc_g1", "walker_fb")] * 2 + [("cheetah_fb", "walker_fb")] * 2
+    by = [dict(learn_by_task=dict(a=(1, 1), b=(1, 4))), dict(learn_by_task=dict(a=(3, 1)))]
+    assert GG.worst_ratio(by) == 2.0 and GG.worst_ratio(by[::-1]) == 2.0
+
+
 def test_unset_refs_are_fine_with_ranks_but_held_out_tasks_are_not(monkeypatch, tmp_path):
     import train_devnet as D
     assert XT.check_es(XS, 1) == XS.split(",")
@@ -61,7 +81,7 @@ def es(tmp_path, monkeypatch, name, start, **kw):
     import train_devnet as D
     b = dataclasses.replace(S.CFG, task="xtask", xtasks=XS, xt_rank=1, look=1, offer_range=1, T_d=800, loco_len=40, sq_fit=600, sq_val=300)
     fl = {k: v for k, v in b.dict().items() if v != getattr(G.Cfg(), k)}
-    fl.update(dict(iters=3, pairs=2, ga_mu=2, eval_seeds=2, workers=1, seed=0, init_theta=start, log=str(tmp_path / f"{name}.log")), **kw)
+    fl.update(dict(iters=3, pairs=2, ga_mu=2, eval_seeds=1, xt_loco_seeds=2, xt_dead=0.1, workers=1, seed=0, init_theta=start, log=str(tmp_path / f"{name}.log")), **kw)
     monkeypatch.setattr(sys, "argv", ["x"] + [z for k, v in fl.items() for z in ("--" + k.replace("_", "-"), str(v))])
     D.main()
     return b, open(tmp_path / f"{name}.log").read()
@@ -74,6 +94,7 @@ def test_es_resume_and_final_scores(monkeypatch, tmp_path):
     start = str(tmp_path / "start.npy")
     np.save(start, 3 * G.spec_for(b0).init(1))
     base, t = es(tmp_path, monkeypatch, "G", start, game_gene=1, gg_sigma=0.05)
+    assert "evaluations per candidate and iteration: cheetah_fb,gsc_g1 | cheetah_fb" in t
     its = [x for x in t.splitlines() if x.startswith("it ")]
     assert len(its) == 3 and all("rank_score" in x and "raw per candidate" in x and "cum ES flops" in x and " s nan" not in x for x in its)
     # the top parent of an iteration is the first candidate: its raw scores are logged twice
@@ -97,6 +118,7 @@ def test_es_resume_and_final_scores(monkeypatch, tmp_path):
     t = open(log).read()
     u = {d["key"]: d for d in (json.loads(x[5:]) for x in t.splitlines() if x.startswith("DATA "))}
     assert len(u) == 3 * 4 * 2 and t.count(" HELD OUT ") == 2 and t.count("CONTROL yoked +") >= 1 and "RUN F: game gene off" in t
+    assert "  start: N mean " in t and "| ES ops total 0 (no ES)" in t and "  F: N mean " in t and "| grid 16x16 | active P 357 |" in t
     assert "GENOME F: active P 357" in t and "GENOME G: active P" in t
     # grown = the ES episode with the same seed (locomotion: 2 of its 4 episodes)
     monkeypatch.setitem(XT.NVAL, "cheetah_fb", 2)

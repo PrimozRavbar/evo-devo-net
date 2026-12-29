@@ -188,7 +188,8 @@ def _work(job):
         return G.episode_shd(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "xtask":
         from evo_devo_net.devnet import xtask as XTG
-        return XTG.episode_xtask(th, _C["spec"], _C["cfg"], s, test=test)
+        s, only = s if isinstance(s, tuple) else (s, None)               # (seed, members): --xt-loco-seeds
+        return XTG.episode_xtask(th, _C["spec"], _C["cfg"], s, test=test, only=only)
     if _C["cfg"].task == "seqcls":
         return G.episode_seqcls(th, _C["spec"], _C["cfg"], s, test=test)
     if _C["cfg"].task == "parity":
@@ -237,6 +238,10 @@ def main():
     p.add_argument("--refine-batch", dest="refine_batch", type=int, default=32)
     p.add_argument("--refine-lr", dest="refine_lr", type=float, default=2e-3)
     p.add_argument("--game-gene", dest="game_gene", type=int, default=0, help="1: evolve the game (gamegene.py)")
+    p.add_argument("--xt-dead", dest="xt_dead", type=float, default=0.0, help="--xt-rank: a locomotion return within +/- this counts "
+                   "as 0 in the ranks (the logged raw scores do not change)")
+    p.add_argument("--xt-loco-seeds", dest="xt_loco_seeds", type=int, default=0, help="--xt-rank: developments per candidate and "
+                   "iteration on each locomotion member; 0: --eval-seeds, which the other members always use")
     p.add_argument("--max-learn", dest="max_learn", type=float, default=-1.0, help="a genome with learn/fwd_dev >= this on any task "
                    "ranks below every eligible one; 0: off; default 2.0 for --game-gene on a try-and-keep base, else off")
     p.add_argument("--gg-sigma", dest="gg_sigma", type=float, default=0.3, help="ES sigma of the game gene q")
@@ -256,6 +261,8 @@ def main():
         "--xt-rank: --task xtask, one grid, no --rs-init (ranks exist only inside an iteration)"
     from evo_devo_net.tasks2 import loco as LO
     assert cfg.task not in LO.HELD_OUT, f"{cfg.task} is held out: never in an ES score"
+    assert cfg.xt_rank or not (a.xt_dead or a.xt_loco_seeds), "--xt-dead / --xt-loco-seeds need --xt-rank 1"
+    assert a.xt_dead >= 0 and a.xt_loco_seeds >= 0 and not (a.xt_loco_seeds and cfg.xt_k), "--xt-loco-seeds does not go with --xt-k"
     assert cfg.task != "xtask" or not cfg.xt_k or a.eval_seeds == 1, "--xt-k needs --eval-seeds 1 (one subset per it)"
     cfgs = size_cfgs(cfg, a.scale_fit)
     cfg = cfgs[0]
@@ -459,7 +466,12 @@ def main():
         es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed, gg.active if tkg else None)
         if a.init_parents:
             es.parents = [x.copy() for x in init_ps]
-    K = a.eval_seeds
+    K, only = a.eval_seeds, None
+    if a.xt_loco_seeds:
+        from evo_devo_net.devnet import xtask as XTG
+        only = XTG.plan(cfg.xtasks, a.eval_seeds, a.xt_loco_seeds)
+        K = len(only)
+        log("evaluations per candidate and iteration: " + " | ".join(",".join(x) for x in only))
     for it in range(start, a.iters):
         if ck and it > start:
             np.savez(ck + ".tmp.npz", parents=np.array(es.parents), it=it - 1,
@@ -467,12 +479,13 @@ def main():
             os.replace(ck + ".tmp.npz", ck)
         t1 = time.time()
         sh = [ep_seed(a.seed, it, 1000 + k) for k in range(K)]
+        sh = list(zip(sh, only)) if only else sh
         cands = es.ask(it)
         res, per = evaluate(cands, sh)
         sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
         if cfg.xt_rank:
             from evo_devo_net.devnet import xtask as XTG
-            sc = XTG.rank_scores(res, len(cands))
+            sc = XTG.rank_scores(res, len(cands), a.xt_dead)
         top = res[:K]                                         # last generation's top parent (first size)
         sfs = sf_str(res, per)
         n_c = len(res) // len(cands)                          # developments per genome (sizes x seeds)
@@ -492,8 +505,8 @@ def main():
             sfs += (f" | ineligible (learn/fwd_dev >= {a.max_learn:g} on a task) {sum(bad)}/{len(bad)} genomes, parents {sum(bad[:nk])}/{nk}"
                     f" | worst-task learn/fwd_dev min {min(ratios):.3f} median {np.median(ratios):.3f} max {max(ratios):.3f}")
         if cfg.task == "xtask" or cfg.task == "seqcls" and "," in cfg.tasks:
-            t3 = [sum(r[z] for r in res) / len(res) for z in ("fwd_dev", "learn", "clip_fwd", "readout")]
-            sfs += (f" | cost per genome and seed, all tasks: development forward {t3[0]:.3g} learn {t3[1]:.3g} clip forward {t3[2]:.3g} "
+            t3 = [sum(r[z] for r in res) / len(cands) for z in ("fwd_dev", "learn", "clip_fwd", "readout")]
+            sfs += (f" | cost per genome, all tasks and seeds: development forward {t3[0]:.3g} learn {t3[1]:.3g} clip forward {t3[2]:.3g} "
                     f"readout {t3[3]:.3g} flops")
 
         if cfg.task == "xtask":
@@ -546,9 +559,9 @@ def main():
         if cfg.task == "xtask":
             from evo_devo_net.tasks2 import xtask as XT
             ms = top[0]["members"]
-            tp = " ".join(f"{t} raw {np.mean([r['raw_' + t] for r in top]):+.4f} "
-                          f"{'' if cfg.xt_rank else 's %+.3f ' % np.mean([r['s_' + t] for r in top])}N {np.mean([r['N_' + t] for r in top]):.0f} "
-                          f"learn/fwd_dev {np.mean([r['ld_' + t] for r in top]):.3f}" for t in ms)
+            tm = lambda z: np.mean([r[z] for r in top if z in r])  # noqa: E731
+            tp = " ".join(f"{t} raw {tm('raw_' + t):+.4f} {'' if cfg.xt_rank else 's %+.3f ' % tm('s_' + t)}N {tm('N_' + t):.0f} "
+                          f"learn/fwd_dev {tm('ld_' + t):.3f}" for t in ms)
             logit(f"it {it} top_parent {'rank_score' if cfg.xt_rank else 's_val'} {sc[0]:+.4f} best {sc.max():+.4f} median "
                 f"{np.median(sc):+.4f} | members {','.join(ms)} | top {tp} | top N {np.mean([r['N'] for r in top]):.0f} E "
                 f"{np.mean([r['E'] for r in top]):.0f} | pop N mean {np.mean([r['N'] for r in res]):.0f} max "

@@ -331,10 +331,11 @@ def _discrete(task):
 
 def worst_ratio(rs):
     """learn/fwd_dev of one genome on its worst task: per task, summed over its evaluation developments rs."""
-    ts = [t for t in rs[0].get("learn_by_task", {})]
+    ts = list(dict.fromkeys(t for r in rs for t in r.get("learn_by_task", {})))
     if not ts:
         return sum(r["learn"] for r in rs) / sum(r["fwd_dev"] for r in rs)
-    return max(sum(r["learn_by_task"][t][0] for r in rs) / sum(r["learn_by_task"][t][1] for r in rs) for t in ts)
+    by = {t: [r["learn_by_task"][t] for r in rs if t in r["learn_by_task"]] for t in ts}         # --xt-loco-seeds: not every task every seed
+    return max(sum(x[0] for x in v) / sum(x[1] for x in v) for v in by.values())
 
 
 INELIGIBLE = 1e6                                            # rank offset: every eligible genome comes first

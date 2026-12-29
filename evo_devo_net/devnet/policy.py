@@ -261,12 +261,11 @@ class Spec:
         return np.concatenate([base, self.ext_init()])
 
     def unpack(self, theta):
-        out, k = [], 0
-        for s in self.shapes:
-            n = int(np.prod(s))
-            out.append(theta[k:k + n].reshape(s))
-            k += n
-        return out
+        sp = self.__dict__.get("_spans")
+        if sp is None or len(sp) != len(self.shapes):       # computed once: the shapes are fixed after __init__
+            k = np.cumsum([0] + [int(np.prod(s)) for s in self.shapes]).tolist()
+            sp = self._spans = list(zip(k[:-1], k[1:], self.shapes))
+        return [theta[a:b].reshape(s) for a, b, s in sp]
 
     def act(self, theta, obs, ep_seed, t, ids, op_mask=None, return_h=False):
         """obs (n, obs_dim) -> op (n,), slot (n,), amount (n,) in (-1,1), count (n,) in (-1,1).

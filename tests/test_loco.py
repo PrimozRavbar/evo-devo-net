@@ -165,7 +165,7 @@ def test_one_es_run_mixes_sequence_and_locomotion_with_the_game_gene(monkeypatch
     monkeypatch.setattr(sys, "argv", ["x"] + [z for k, v in fl.items() for z in ("--" + k.replace("_", "-"), str(v))])
     D.main()
     t = open(tmp_path / "a.log").read()
-    assert "members gsc_g1,cheetah_fb" in t and "genomes, parents" in t and "cost per genome and seed, all tasks" in t and "TEST top parent" in t
+    assert "members gsc_g1,cheetah_fb" in t and "genomes, parents" in t and "cost per genome, all tasks and seeds" in t and "TEST top parent" in t
     conf = json.loads(t.splitlines()[0][7:])
     assert conf["xtask"]["REFS"]["cheetah_fb"] == [0.0, 100.0]
     th, c, sp = gs.resolve(g, b)
@@ -175,3 +175,41 @@ def test_one_es_run_mixes_sequence_and_locomotion_with_the_game_gene(monkeypatch
         assert r[key] == pytest.approx(sum(o[key] for o in one.values()))
     assert r["learn_by_task"] == {m: (o["learn"], o["fwd_dev"]) for m, o in one.items()}
     assert r["score"] == pytest.approx(np.mean([r["s_gsc_g1"], r["s_cheetah_fb"]])) and r["s_cheetah_fb"] == r["raw_cheetah_fb"] / 100
+
+
+@pytest.mark.parametrize("t", ["cheetah_fb", "cheetah_fb_pos", "cheetah_fb_body", "walker_fb"])
+def test_fast_env_is_exactly_the_gymnasium_env(t, monkeypatch):
+    a = env(t, 4, 60)
+    monkeypatch.setattr(LO, "FAST", False)
+    b = env(t, 4, 60)
+    assert a.fast and not b.fast
+    rng, ends = np.random.default_rng(0), []
+    for ep in range(6):
+        u, v, done, n = a.reset(), b.reset(), False, 0
+        assert np.array_equal(u, v)
+        while not done:
+            y = rng.normal(size=6) * (2.0 if ep % 2 else 0.3)
+            (u, r, done), (v, q, e) = a.step(y), b.step(y)
+            assert np.array_equal(u, v) and r == q and done == e and u.dtype == v.dtype
+            n += 1
+        ends.append(n)
+    assert t != "walker_fb" or min(ends) < 60                                      # falls are covered
+
+
+@pytest.mark.parametrize("vals", [{}, dict(look=0, range=0), dict(tk=0), dict(tk=0, gate_syn=1), dict(tk=0, nm_k=2), dict(tk=0, model="mi"),
+                                  dict(tk=0, model="twocomp"), dict(tk=0, gate=1, signal="field"), dict(lifelong=1)])
+def test_kept_arrays_change_no_number(vals, monkeypatch):
+    b = base(task="xtask", xtasks="shd,cheetah_fb,walker_fb", xt_rank=1, sq_fit=600, sq_val=300)
+    gs = GG.GeneSpace(b)
+    p = gs.resolve(gs.lift(3 * G.spec_for(b).init(1), GG.encode({**GG.base_values(b), **vals})), b)
+    out, used = [], []
+    real = G.Net._step_kept
+    monkeypatch.setattr(G.Net, "_step_kept", lambda self, u: (used.append(1), real(self, u))[1])
+    for on in (True, False):
+        monkeypatch.setattr(G, "STEP_KEEP", on)
+        monkeypatch.setattr(LO, "FAST", on)
+        out.append([XE.episode_xtask(p[0], p[2], p[1], s) for s in (1, 2)])
+        if on:
+            n = len(used)
+    assert len(used) == n and (n > 0) == (not {"gate_syn", "nm_k"} & set(vals) and vals.get("model", "") not in ("mi", "twocomp"))
+    np.testing.assert_equal(out[0], out[1])                                        # every score, count and statistic

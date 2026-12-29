@@ -102,7 +102,7 @@ def unit(p, t, k, fit):
     n = net.cnt
     fwd = n["fwd"]
     out = dict(theta=sha(th), fit=fit, N=net.N, E=net.edges(), E_in=int((net.wu != 0).sum()), lifelong=life,
-               learn_fwd_dev=(n["obs"] + n["pol"]) / fwd)
+               learn_fwd_dev=(n["obs"] + n["pol"]) / fwd, dev_ops=fwd + n["obs"] + n["pol"])
     base = copy.deepcopy(net)
     out["grown"] = score(net, t, sd, kw, fit, policy=(th, sp, step) if life else None)[0]
     if life:
@@ -149,6 +149,13 @@ def main():
     get = lambda n, t, z: np.array([u.get(z, np.nan) for u in U[n, t]], float)  # noqa: E731
     f = lambda x: f"{x.mean():+.4f} (sd {x.std(ddof=1):.4f})"  # noqa: E731
     d = lambda x, y: "{:+.4f} p {:.4f}".format(*ttest(x, y))  # noqa: E731
+    es_ops = {"start": "0 (no ES)", **{r[0]: r[4].split("total ")[1] for r in runs}}
+    log.say("ARMS (N, grid and ops may differ because the game evolves)")
+    for n, (_, c, _, P) in who.items():
+        z = [np.mean(get(n, t, "N")) for t in ts]
+        log.say(f"  {n}: N mean {np.mean(z):.0f} (per task {min(z):.0f} to {max(z):.0f}) | grid {c.H}x{c.W} | active P {P} | N/P {np.mean(z) / P:.2f} | "
+                f"ES ops total {es_ops[n]} | ops of one development + its learning {np.mean([np.mean(get(n, t, 'dev_ops')) for t in ts]):.4g}"
+                + (" | LIFELONG: controls not like for like on closed-loop tasks" if c.lifelong else ""))
     for t in ts:
         log.say(f"TASK {t}{' HELD OUT' if t in held else ''} (paired over developments, one-sided p; not a verdict)")
         for n in who:
@@ -160,7 +167,7 @@ def main():
                     + (f" | CONTROL yoked {f(y)}, grown - it {d(g, y)}, short repairs {sum(u['yoked_short'] for u in U[n, t])}/"
                        f"{sum(u['yoked_made'] for u in U[n, t])}" if np.isfinite(y).all() else " | CONTROL yoked: none, try-and-keep is off")
                     + f" | N {m('N'):.0f} E {m('E'):.0f} E_in {m('E_in'):.0f} | learn/fwd_dev {m('learn_fwd_dev'):.3f} max "
-                    f"{get(n, t, 'learn_fwd_dev').max():.3f}" + (f" LIFELONG, {m('learn_fwd_dev_with_scoring'):.3f} with the calls while scored" if life else ""))
+                    f"{get(n, t, 'learn_fwd_dev').max():.3f}" + (f" LIFELONG, {m('learn_fwd_dev_with_scoring'):.3f} with the calls while scored, controls not like for like" if life else ""))
     log.say("DONE multitask_score")
 
 
