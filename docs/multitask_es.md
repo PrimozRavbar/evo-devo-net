@@ -32,7 +32,7 @@ LAUNCH PLAN AND RULE (written 2026-12-29 before the start search has finished; a
  WIRING: W(final, its yoked twin) in the same way on the members; without it "the grown wiring matters" is not said. No try-and-keep in the game = untested.
  GAME HELPS: main measure = mean W(G final, F final) over the 4 held-out tasks, same ES seed paired, 4 pairs, one-sided p <= 0.05; else "undecided" (or
  "worse" if significant the other way). Ops, N and learn/fwd_dev per arm next to it: "at the same evaluations, not the same cost".
- Final genome = last top parent; must be under 2.0 learn/fwd_dev on every member, else the best parent that is; none = the run failed.
+ Final genome = last top parent; must be under 2.0 learn/fwd_dev on every member, else the best saved parent that is (latest iteration first, then ES rank); none = the run failed.
  All claims hold "from this start genome"; every speech group has its own ridge readout; N <= 256 in the start game, N >> P not met.
  Audit 2026-12-29: merge PASS, launch PASS with these edits (in). lifelong = 1 in an evolved game: W against sparse / yoked on running tasks is "not like for
  like", no claim. A miss is "undecided", never "does not transfer" (power ~17% for a true gain of 0.5 sd at the strictest Holm step). Rank score is not

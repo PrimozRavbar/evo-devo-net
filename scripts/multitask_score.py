@@ -3,7 +3,8 @@ MEMBERS (default, --members-only): 1. fixes every run's final genome in the log:
 measures it, is under 2.0 on every member (ELIG fresh developments, summed per member), else the first eligible saved parent, looking at the
 last iteration in rank order, then at the iteration before, and so on (no score is looked at); none: the run failed. 2. scores finals and
 start on the 8 members. Verdicts LEARNED and WIRING.
-HELD OUT (--heldout, same --log): refused unless the finals of all 8 runs (G and F, seeds 0-3) are already fixed in the log. Every unit is
+HELD OUT (--heldout, same --log): refused unless the finals of all 8 runs (G and F, seeds 0-3) are already fixed in the log (a run logged as
+failed counts as fixed: its arm and GAME HELPS are undecided, the other runs are scored). Every unit is
 measured once; a marker beside the runs ties them to this one log. Verdicts TRANSFERS and GAME HELPS.
 DEV development seeds per ES seed, different between ES seeds, shared by G, F and the start inside one. Per development:
   grown            the net the policy grew, scored as in the ES
@@ -130,7 +131,7 @@ def unit(p, t, s, k, fit, controls=True):
         return out
     sel = []
     for z in R.CFGS:
-        r = R.randomise(copy.deepcopy(base), z, 300 + k, own_mask=True)
+        r = R.randomise(copy.deepcopy(base), z, 300 + 100 * s + k, own_mask=True)
         assert (r.N, r.edges(), int((r.wu != 0).sum())) == (out["N"], out["E"], out["E_in"])
         sel.append(score(r, t, sd, kw, fit, choice=True))
     b = int(np.argmax([x[1] for x in sel]))
@@ -231,6 +232,26 @@ def game_helps(w):
             f"{' '.join('%.3f' % x for x in w)}, p {p:.4f} (worse: p {q:.4f}) -> " + ("helps" if p <= ALPHA else "worse" if q <= ALPHA else "undecided"))
 
 
+def total_ratio(us, key="learn_fwd_dev"):
+    """learn / fwd_dev summed over the developments us (a unit logs fwd + learn as dev_ops)."""
+    fwd = np.array([u["dev_ops"] / (1 + u["learn_fwd_dev"]) for u in us])
+    return float((fwd * [u.get(key, u["learn_fwd_dev"]) for u in us]).sum() / fwd.sum())
+
+
+def cost_note(by):
+    """by[t]: a final's units. Tasks where learn/fwd_dev reaches LIMIT; lifelong: also with the policy calls made while it is scored."""
+    tx, key = "", "learn_fwd_dev_with_scoring"
+    over = {k: [f"{t} {total_ratio(u, k):.2f}" for t, u in by.items() if total_ratio(u, k) >= LIMIT] for k in ("learn_fwd_dev", key)}
+    life = {t: total_ratio(u, key) for t, u in by.items() if u[0]["lifelong"]}
+    if over["learn_fwd_dev"]:
+        tx += f" | OVER THE HARD LIMIT ({LIMIT}): {', '.join(over['learn_fwd_dev'])}"
+    if life:
+        tx += " | lifelong, learn/fwd_dev with the calls while scored: " + ", ".join(f"{t} {x:.2f}" for t, x in life.items())
+        if over[key]:
+            tx += f" | with them OVER THE HARD LIMIT ({LIMIT}): {', '.join(over[key])}"
+    return tx
+
+
 # ---------------------------------------------------------------- what the ES logs say
 def es_lines(run):
     """Per iteration, running members: share of the logged raw values (every candidate; each value = mean over its developments, so a single
@@ -266,10 +287,11 @@ def main():
     old = Log(a.log).d if os.path.exists(a.log) else {}
     if a.heldout:                                           # nothing is written before all of this holds
         assert got == want, f"--heldout needs all {len(want)} runs, got {got}"
-        no = [r["name"] for r in runs if not old.get(f"final_{r['name']}", {}).get("source")]
-        assert not no, f"--heldout: finals not fixed in {a.log} (run --members-only first; a failed run has none): {no}"
+        no = [r["name"] for r in runs if f"final_{r['name']}" not in old]
+        assert not no, f"--heldout: finals not fixed in {a.log} (run --members-only first): {no}"
         for r in runs:
-            load_final(r, old[f"final_{r['name']}"])
+            if old[f"final_{r['name']}"]["source"]:         # None: the run failed, which is fixed too
+                load_final(r, old[f"final_{r['name']}"])
         mark, me = os.path.join(os.path.dirname(os.path.abspath(runs[0]["path"])), "HELDOUT_SCORED_IN"), os.path.abspath(a.log)
         if os.path.exists(mark):
             assert open(mark).read().strip() == me, f"held-out tasks were already scored in {open(mark).read().strip()}"
@@ -307,7 +329,8 @@ def main():
         log.say(f"  {r['name']}: N mean {np.mean(z):.0f} (per task {min(z):.0f} to {max(z):.0f}) | grid {c.H}x{c.W} | active P {P} | N/P {np.mean(z) / P:.2f} | "
                 f"ES ops total {r['ops'].split('total ')[1]} | ops of one development + its learning "
                 f"{np.mean([np.mean(get(r['arm'], r['seed'], t, 'dev_ops')) for t in ts]):.4g} | learn/fwd_dev mean {np.mean(q):.3f} worst task {max(q):.3f}"
-                + (" | LIFELONG: controls not like for like on running tasks" if c.lifelong else ""))
+                + (" | LIFELONG: controls not like for like on running tasks" if c.lifelong else "")
+                + cost_note({t: U[r["arm"], r["seed"], t] for t in ts}))
     for t in ts:
         log.say(f"TASK {t}{' HELD OUT' if a.heldout else ''}: raw mean over developments (sd), W against it")
         for r in live:
@@ -341,13 +364,18 @@ def main():
             log.say(mean_verdict(f"WIRING {arm}", {t: [W(get(arm, r["seed"], t), get(arm, r["seed"], t, ARMS[2]), t) for r in rs] for t in ts}, ts,
                                  "the grown wiring matters", "the grown wiring matters, across tasks",
                                  "not like for like (lifelong = 1), no claim" if life else ""))
-    if a.heldout and len(ready) == 2:
-        log.say(game_helps([np.mean([W(get("G", s, t), get("F", s, t), t) for t in ts]) for s in SEEDS]))
+    if a.heldout:
+        log.say(game_helps([np.mean([W(get("G", s, t), get("F", s, t), t) for t in ts]) for s in SEEDS]) if len(ready) == 2 else
+                "VERDICT GAME HELPS: undecided, a run failed")
         for arm in "GF":
             rs = [r for r in live if r["arm"] == arm]
             log.say(f"  {arm}: ES ops " + " ".join(r["ops"].split("total ")[1] for r in rs) + " | N "
                     + " ".join("%.0f" % np.mean([get(arm, r["seed"], t, "N").mean() for t in ts]) for r in rs) + " | learn/fwd_dev "
                     + " ".join("%.3f" % np.mean([get(arm, r["seed"], t, "learn_fwd_dev").mean() for t in ts]) for r in rs))
+            for r in rs:
+                n = cost_note({t: U[arm, r["seed"], t] for t in ts})
+                if n:
+                    log.say(f"  {r['name']}{n}")
     log.say(f"DONE multitask_score {'HELD OUT' if a.heldout else 'MEMBERS'}. All claims hold from this start genome; one ridge readout per speech group; N >> P is not met")
 
 

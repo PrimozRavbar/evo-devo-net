@@ -171,6 +171,15 @@ def test_scorer_smoke_on_toy_runs(monkeypatch, tmp_path):
     other.write_text("".join(x + "\n" for x in t.splitlines() if '"final_' in x))
     with pytest.raises(AssertionError, match="already scored"):
         go(al, "--heldout", to=other)
+    # a logged failed run counts as fixed: its arm and GAME HELPS are undecided, the other arm is judged
+    fail = tmp_path / "fail.log"
+    fail.write_text("".join(("DATA " + json.dumps(dict(key="final_G1", source=None, theta="", ratio={})) if '"final_G1"' in x else x) + "\n"
+                            for x in t.splitlines() if '"key"' in x))
+    (tmp_path / "HELDOUT_SCORED_IN").unlink()
+    go(al, "--heldout", to=fail)
+    t = open(fail).read().split("multitask_score HELD OUT runs")[-1]
+    assert "FINAL G1 (arm G, seed 1): RUN FAILED" in t and "VERDICT arm G: undecided, 1 of 2 finals, failed: G1" in t
+    assert "VERDICT TRANSFERS G " not in t and t.count("VERDICT TRANSFERS F ") == 2 and "VERDICT GAME HELPS: undecided, a run failed" in t
     # a run that is not the launch command is refused
     monkeypatch.setattr(MS, "RUN", {**MS.RUN, "sigma": 0.1})
     with pytest.raises(AssertionError, match="launch command"):
@@ -193,6 +202,27 @@ def test_final_falls_back_to_the_last_eligible_parent(monkeypatch, tmp_path):
     np.save(tmp_path / "R_parents" / "it1.npy", np.zeros((2, P)))
     with pytest.raises(AssertionError, match="changed after"):
         MS.load_final(run, f)
+
+
+@pytest.mark.skipif(not GS.WORDS, reason="no GSC data")
+def test_sparse_draw_differs_per_es_seed(monkeypatch):
+    small(monkeypatch)
+    b = dataclasses.replace(S.CFG, task="xtask", xtasks=XS, xt_rank=1, look=1, offer_range=1, T_d=800, sq_fit=600, sq_val=300)
+    draws, real = [], MS.R.randomise
+    monkeypatch.setattr(MS.R, "randomise", lambda net, z, d, **k: (draws.append(d), real(net, z, d, **k))[1])
+    for s in MS.SEEDS:
+        for k in (0, 9):
+            MS.unit(MS.play(3 * G.spec_for(b).init(1), b, None), "gsc_g1", s, k, 600)
+    assert draws[::3] == [300, 309, 400, 409, 500, 509, 600, 609]
+
+
+def test_cost_note():
+    u = lambda r, w=None, f=1.0: dict(learn_fwd_dev=r, dev_ops=f * (1 + r), lifelong=w is not None, **({} if w is None else dict(learn_fwd_dev_with_scoring=w)))  # noqa: E731
+    assert MS.total_ratio([u(3.0, f=1.0), u(1.0, f=3.0)]) == 1.5                                # sums, not a mean of ratios
+    assert MS.cost_note(dict(a=[u(1.9), u(1.9)])) == ""
+    assert "OVER THE HARD LIMIT (2.0): b 2.00" in MS.cost_note(dict(a=[u(1.0)], b=[u(1.5), u(2.5)]))
+    n = MS.cost_note(dict(a=[u(1.0, 2.5)], b=[u(0.5)]))
+    assert "with the calls while scored: a 2.50 | with them OVER THE HARD LIMIT (2.0): a 2.50" in n and n.count("OVER") == 1
 
 
 def test_expected_settings_are_the_written_launch_command():
