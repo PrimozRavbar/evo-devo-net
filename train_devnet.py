@@ -207,8 +207,44 @@ def _work(job):
     return G.episode(th, _C["spec"], _C["cfg"], s, test=test, mc=test)
 
 
-def run(pool, jobs, xcfg=None):
-    """xcfg (--task xtask): every member of an evaluation is its own job, so one slow genome keeps all workers busy; same results."""
+def run_skip(pool, jobs, xcfg, limit):
+    """--skip-costly 1: one evaluation per genome. Every genome plays its first member; the others start only if learn/fwd_dev stays below
+    the limit (--max-learn, worst member). A genome at or over it is ineligible whatever the rest gives. The top parent (job 0) plays all."""
+    from concurrent.futures import FIRST_COMPLETED, wait
+    from evo_devo_net.devnet import xtask as XTG
+    ts = XTG.members_of(xcfg, jobs[0][1], jobs[0][2])
+    got, owner, over = [{} for _ in jobs], {}, set()
+
+    def start(j, members):
+        for t in members:
+            owner[pool.submit(_work, (*jobs[j][:3], jobs[j][3] if len(jobs[j]) > 3 else 0, t))] = (j, t)
+    for j in range(len(jobs)):
+        start(j, ts if j == 0 else ts[:1])
+    left = set(owner)
+    while left:
+        done, left = wait(left, return_when=FIRST_COMPLETED)
+        for f in done:
+            j, t = owner[f]
+            if f.cancelled():
+                continue
+            got[j][t] = f.result()
+            o = got[j][t][0][2]
+            if j and o["learn"] / o.get("fwd_plain", o["fwd_dev"]) >= limit:
+                over.add(j)
+                [g.cancel() for g in left if owner[g][0] == j]
+            elif j and t == ts[0]:
+                n = set(owner)
+                start(j, ts[1:])
+                left |= set(owner) - n
+    assert all(len(g) == len(ts) or j in over for j, g in enumerate(got))
+    return [XTG.merge([t for t in ts if t in g], [g[t][0] for t in ts if t in g], next(iter(g.values()))[1], j[2]) for j, g in zip(jobs, got)]
+
+
+def run(pool, jobs, xcfg=None, limit=0.0):
+    """xcfg (--task xtask): every member of an evaluation is its own job, so one slow genome keeps all workers busy; same results.
+    limit > 0 (--skip-costly 1): run_skip."""
+    if limit > 0:
+        return run_skip(pool, jobs, xcfg, limit)
     if pool and xcfg is not None:
         from evo_devo_net.devnet import xtask as XTG
         ts = [XTG.members_of(xcfg, *((j[1][0], j[2], j[1][1]) if isinstance(j[1], tuple) else (j[1], j[2]))) for j in jobs]
@@ -250,6 +286,8 @@ def main():
     p.add_argument("--refine-batch", dest="refine_batch", type=int, default=32)
     p.add_argument("--refine-lr", dest="refine_lr", type=float, default=2e-3)
     p.add_argument("--game-gene", dest="game_gene", type=int, default=0, help="1: evolve the game (gamegene.py)")
+    p.add_argument("--skip-costly", dest="skip_costly", type=int, default=0, help="1: a genome at or over --max-learn on one member does "
+                   "not play the others, and only the genomes below the limit are ranked")
     p.add_argument("--xt-dead", dest="xt_dead", type=float, default=0.0, help="--xt-rank: a locomotion return within +/- this counts "
                    "as 0 in the ranks (the logged raw scores do not change)")
     p.add_argument("--xt-loco-seeds", dest="xt_loco_seeds", type=int, default=0, help="--xt-rank: developments per candidate and "
@@ -338,6 +376,8 @@ def main():
                                 if rcfg["S"] else None,
                                 **(charlm_conf() if cfg.task == "charlm" else {})}))
     # an executor, not multiprocessing.Pool: when the system kills a worker the run stops with an error (keep_alive.sh resumes it), no silent hang
+    assert not a.skip_costly or (cfg.xt_rank and a.max_learn > 0 and a.eval_seeds == 1 and not a.xt_loco_seeds and len(fit_idx) == 1
+                                 and a.workers > 1), "--skip-costly: --xt-rank 1, --max-learn, one evaluation per genome, workers > 1"
     pool = ProcessPoolExecutor(a.workers, initializer=_init, initargs=(cfgs, rcfg, a.game_gene)) if a.workers > 1 else None
     if pool is None:
         _init(cfgs, rcfg, a.game_gene)
@@ -345,7 +385,8 @@ def main():
 
     def evaluate(ths, seeds):
         """results in (theta, fitness size, seed) order and scores (n_theta, SF, n_seeds)."""
-        res = run(pool, [(th, s, False, si) for th in ths for si in fit_idx for s in seeds], cfg if cfg.task == "xtask" else None)
+        res = run(pool, [(th, s, False, si) for th in ths for si in fit_idx for s in seeds], cfg if cfg.task == "xtask" else None,
+                  a.max_learn if a.skip_costly else 0.0)
         return res, np.array([r["score"] for r in res]).reshape(len(ths), SF, len(seeds))
 
     def sf_str(res, per):
@@ -498,7 +539,13 @@ def main():
         sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
         if cfg.xt_rank:
             from evo_devo_net.devnet import xtask as XTG
-            sc = XTG.rank_scores(res, len(cands), a.xt_dead)
+            if a.skip_costly:                                 # ranks among the eligible genomes only; the others get the lowest score
+                ok = [j for j, x in enumerate(res) if GGM.worst_ratio([x]) < a.max_learn]
+                sc = np.full(len(cands), -0.5)
+                if ok:
+                    sc[ok] = XTG.rank_scores([res[j] for j in ok], len(ok), a.xt_dead)
+            else:
+                sc = XTG.rank_scores(res, len(cands), a.xt_dead)
         top = res[:K]                                         # last generation's top parent (first size)
         sfs = sf_str(res, per)
         n_c = len(res) // len(cands)                          # developments per genome (sizes x seeds)

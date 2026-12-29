@@ -29,3 +29,10 @@ Audit of C (2026-12-29): FAIL as first committed, fixed: the old evolved neuron 
 Speed (same nets, round-off only, same counts): one evaluation 48 -> 22 s (l96_40_8), 38 -> 22 s (gsc_g1). ES_E_s0 took 2938 s for iteration 0 and was stopped before
  iteration 1 ended: no result. Run time of C: unknown until its first iterations; if it is over 24 h per seed, that is reported, the 40 iterations stay.
 Re-audit after the fixes: PASS, launched 2026-12-29. Note: in ES_C logs quote the per-member learn/fwd_dev (plain-HN forward), not the ep / cum fields.
+
+**--skip-costly 1 (ES bookkeeping, 2026-12-29, after ES_C_s1 it 13 / ES_C_s0 it 4; needs audit).** Why: one genome with N ~60,000 and K 25
+(learn/fwd_dev far over the limit 2.0) took hours although it can never be selected. Change, same for both seeds: every genome plays its
+first member; if learn/fwd_dev there is at or over --max-learn it is ineligible (as before) and does not play the others; otherwise the
+others are played (and stopped once one is over). Only eligible genomes are ranked, so the ranks do not depend on which members an
+ineligible genome happened to play; ineligible genomes come last, as before. No limit on N; the games, the policy and the costs counted for
+what was played do not change. The runs switch at a checkpoint, between iterations.

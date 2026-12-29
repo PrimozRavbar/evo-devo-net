@@ -204,6 +204,7 @@ def offer_split(M):
 OFFER_LAM = 4.0                       # --offer: long-range length constant (Chebyshev cells, fixed)
 OFFER_TRIES = 4                       # --offer: rejection-sampling attempts per requested candidate
 QUERY_MAX = 125_000_000               # frozen_query: most numbers in one input-drive table (memory only)
+NO_HIT = (np.zeros(0, np.int64),) * 2
 GAME_STREAM = 0x5EED                  # rng stream offset for game randomness (placement, picks)
 DEV_TEST_SEED = 2024                  # fixed development stream for the reported test
 
@@ -1331,11 +1332,11 @@ class Net:
             else:
                 fill = self.src[i] < self.cap
                 np.add.at(self.fo, self.src[i, fill], -1)
-                hit = self.src == i
+                hit = np.nonzero(self.src == i) if self.fo[i] else NO_HIT       # fan-out 0: no synapse to search for
                 if self.tk:                                 # fan-out updates of own sources and of i
-                    TK._charge(self, int(fill.sum()) + int(hit.sum()), "tk_store")
+                    TK._charge(self, int(fill.sum()) + len(hit[0]), "tk_store")
                 if self.lk:
-                    for q, f in zip(*np.nonzero(hit)):
+                    for q, f in zip(*hit):
                         LK.changed(self, q, False, self.w[q, f], None)
                 self.src[hit] = self.cap
                 self.w[hit] = 0.0
