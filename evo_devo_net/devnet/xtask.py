@@ -95,14 +95,22 @@ def raw_str(res, n_cand):
                             for j in range(n_cand)) + "]" for t in ts)
 
 
+def members_of(cfg, ep_seed, test=False, only=None):
+    ts = XT.members(cfg.xtasks, cfg.xt_rank) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed, cfg.xt_rank)
+    return ts if only is None else list(only)
+
+
 def episode_xtask(theta, spec, cfg, ep_seed, test=False, only=None):
     """only: the members to play (--xt-loco-seeds, see plan), else all / the --xt-k subset."""
     assert (cfg.sq_fit, cfg.sq_val) == (600, 300), "xtask: seqcls members need the REFS protocol 600 / 300"
-    ts = XT.members(cfg.xtasks, cfg.xt_rank) if test else XT.subset(cfg.xtasks, cfg.xt_k, ep_seed, cfg.xt_rank)
-    ts = ts if only is None else list(only)
+    ts = members_of(cfg, ep_seed, test, only)
+    return merge(ts, (member_episode(theta, spec, cfg, t, ep_seed, test) for t in ts), cfg.offer_tk, test)
+
+
+def merge(ts, parts, offer_tk, test=False):
+    """One evaluation from its members' episodes (parts: member_episode results, in the order of ts)."""
     out, sv, st, by, clip = {}, [], [], {}, 0.0
-    for j, t in enumerate(ts):
-        raw, s, o, rt, s0 = member_episode(theta, spec, cfg, t, ep_seed, test)
+    for j, (t, (raw, s, o, rt, s0)) in enumerate(zip(ts, parts)):
         out.update({f"raw_{t}": raw, f"s_{t}": s, f"N_{t}": o["N"], f"E_{t}": o["E"],
                     f"ld_{t}": o["learn"] / o.get("fwd_plain", o["fwd_dev"])})
         sv.append(s)
@@ -116,7 +124,7 @@ def episode_xtask(theta, spec, cfg, ep_seed, test=False, only=None):
             out.update({k: v for k, v in o.items() if k not in ("score", "acc_val", "acc_test")})
             Ns, Es = [o["N"]], [o["E"]]
         else:
-            for k in SUM_KEYS + (tuple(z for z in o if z.startswith("offer_")) if cfg.offer_tk else ()):
+            for k in SUM_KEYS + (tuple(z for z in o if z.startswith("offer_")) if offer_tk else ()):
                 if k in o:
                     out[k] = out.get(k, 0) + o[k]
             for k, m in (("look", LK.merge), ("reach", RG.merge)):

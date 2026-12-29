@@ -189,6 +189,8 @@ def _work(job):
     if _C["cfg"].task == "xtask":
         from evo_devo_net.devnet import xtask as XTG
         s, only = s if isinstance(s, tuple) else (s, None)               # (seed, members): --xt-loco-seeds
+        if len(job) > 4:                                                 # one member only, see run()
+            return XTG.member_episode(th, _C["spec"], _C["cfg"], job[4], s, test), _C["cfg"].offer_tk
         return XTG.episode_xtask(th, _C["spec"], _C["cfg"], s, test=test, only=only)
     if _C["cfg"].task == "seqcls":
         return G.episode_seqcls(th, _C["spec"], _C["cfg"], s, test=test)
@@ -205,7 +207,17 @@ def _work(job):
     return G.episode(th, _C["spec"], _C["cfg"], s, test=test, mc=test)
 
 
-def run(pool, jobs):
+def run(pool, jobs, xcfg=None):
+    """xcfg (--task xtask): every member of an evaluation is its own job, so one slow genome keeps all workers busy; same results."""
+    if pool and xcfg is not None:
+        from evo_devo_net.devnet import xtask as XTG
+        ts = [XTG.members_of(xcfg, *((j[1][0], j[2], j[1][1]) if isinstance(j[1], tuple) else (j[1], j[2]))) for j in jobs]
+        r = iter(pool.map(_work, [(*j[:3], j[3] if len(j) > 3 else 0, t) for j, tt in zip(jobs, ts) for t in tt], chunksize=1))
+        out = []
+        for j, tt in zip(jobs, ts):
+            p = [next(r) for _ in tt]
+            out.append(XTG.merge(tt, [x for x, _ in p], p[0][1], j[2]))
+        return out
     return pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
 
 
@@ -332,7 +344,7 @@ def main():
 
     def evaluate(ths, seeds):
         """results in (theta, fitness size, seed) order and scores (n_theta, SF, n_seeds)."""
-        res = run(pool, [(th, s, False, si) for th in ths for si in fit_idx for s in seeds])
+        res = run(pool, [(th, s, False, si) for th in ths for si in fit_idx for s in seeds], cfg if cfg.task == "xtask" else None)
         return res, np.array([r["score"] for r in res]).reshape(len(ths), SF, len(seeds))
 
     def sf_str(res, per):

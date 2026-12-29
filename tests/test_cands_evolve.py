@@ -202,3 +202,17 @@ def test_batched_features_equal_the_reference(monkeypatch):
         a, b = nets
         assert np.array_equal(a.src, b.src) and np.allclose(a.w, b.w, atol=1e-6) and np.allclose(a.wu, b.wu, atol=1e-6)
         assert all(np.allclose(a.cnt[k], b.cnt[k], atol=1e-3) for k in a.cnt)
+
+
+def test_one_job_per_member_gives_the_same_results():
+    import train_devnet as TD
+    from multiprocessing import Pool
+    c = dataclasses.replace(BASE, task="xtask", xtasks="l96_20_8,l96_40_8", xt_rank=1, sq_fit=600, sq_val=300, cell_k=1, T_d=600)
+    gs = GG.GeneSpace(c)
+    g = gs.lift(G.spec_for(BASE).init(2))
+    ths = [g, g + gs.sigma_vec(0.05, 0.2) * np.random.default_rng(3).normal(size=gs.P)]
+    jobs = [(t, s, False, 0) for t in ths for s in (5, (5, ("l96_40_8",)))]
+    with Pool(2, TD._init, ((c,), None, 1)) as p:
+        a, b = TD.run(p, jobs), TD.run(p, jobs, c)
+    for x, y in zip(a, b):
+        assert x.keys() == y.keys() and all(str(x[k]) == str(y[k]) for k in x)
