@@ -77,3 +77,33 @@ DATA {"key": "A7_k4", "theta": "0ae1639091bd6f26", "acc": 0.559, "N": 256, "E": 
 DATA {"key": "A7_k5", "theta": "0ae1639091bd6f26", "acc": 0.5566666666666666, "N": 256, "E": 864, "learn_fwd_dev": 1.4085043279929674, "CONTROL_sparse": [0.4826666666666667, 0.5503333333333333, 0.5576666666666666]}
 DATA {"key": "A7_k6", "theta": "0ae1639091bd6f26", "acc": 0.546, "N": 256, "E": 874, "learn_fwd_dev": 1.4230868302735107, "CONTROL_sparse": [0.5136666666666667, 0.547, 0.556]}
 DATA {"key": "A7_k7", "theta": "0ae1639091bd6f26", "acc": 0.54, "N": 256, "E": 951, "learn_fwd_dev": 1.352372952377088, "CONTROL_sparse": [0.45, 0.5063333333333333, 0.5196666666666667]}
+DATA {"key": "A7_k8", "theta": "0ae1639091bd6f26", "acc": 0.5546666666666666, "N": 256, "E": 965, "learn_fwd_dev": 1.4090704140005006, "CONTROL_sparse": [0.5006666666666667, 0.537, 0.5463333333333333]}
+DATA {"key": "A7_k9", "theta": "0ae1639091bd6f26", "acc": 0.5476666666666666, "N": 256, "E": 912, "learn_fwd_dev": 1.409298435227269, "CONTROL_sparse": [0.487, 0.5283333333333333, 0.5606666666666666]}
+DATA {"key": "B7_k0", "theta": "fae1648f1bd5216c", "acc": 0.5536666666666666, "N": 256, "E": 1414, "learn_fwd_dev": 1.3476140329119717}
+DATA {"key": "B7_k1", "theta": "fae1648f1bd5216c", "acc": 0.561, "N": 256, "E": 1439, "learn_fwd_dev": 1.3199209520056325}
+DATA {"key": "B7_k2", "theta": "fae1648f1bd5216c", "acc": 0.5633333333333334, "N": 256, "E": 1360, "learn_fwd_dev": 1.3389565780021218}
+DATA {"key": "B7_k3", "theta": "fae1648f1bd5216c", "acc": 0.5666666666666667, "N": 256, "E": 1493, "learn_fwd_dev": 1.3383408039438065}
+DATA {"key": "B7_k4", "theta": "fae1648f1bd5216c", "acc": 0.59, "N": 256, "E": 1396, "learn_fwd_dev": 1.3237023650847275}
+DATA {"key": "B7_k5", "theta": "fae1648f1bd5216c", "acc": 0.5676666666666667, "N": 256, "E": 1387, "learn_fwd_dev": 1.3402132673865776}
+DATA {"key": "B7_k6", "theta": "fae1648f1bd5216c", "acc": 0.553, "N": 256, "E": 1452, "learn_fwd_dev": 1.3517790782742094}
+DATA {"key": "B7_k7", "theta": "fae1648f1bd5216c", "acc": 0.5496666666666666, "N": 256, "E": 1414, "learn_fwd_dev": 1.321971515531275}
+DATA {"key": "B7_k8", "theta": "fae1648f1bd5216c", "acc": 0.578, "N": 256, "E": 1394, "learn_fwd_dev": 1.340350831344534}
+DATA {"key": "B7_k9", "theta": "fae1648f1bd5216c", "acc": 0.563, "N": 256, "E": 1405, "learn_fwd_dev": 1.3378642809361132}
+  start: 0.5488 sd 0.0123 N 256 E 861 learn/fwd_dev max 1.478
+  A4: 0.5585 sd 0.0108 N 256 E 1522 learn/fwd_dev max 1.384 | CONTROL sparse 0.5551
+  B4: 0.5387 sd 0.0077 N 256 E 1090 learn/fwd_dev max 1.396
+  A5: 0.5981 sd 0.0116 N 256 E 2106 learn/fwd_dev max 1.289 | CONTROL sparse 0.5562
+  B5: 0.5577 sd 0.0117 N 256 E 2550 learn/fwd_dev max 1.241
+  A6: 0.5768 sd 0.0105 N 256 E 2358 learn/fwd_dev max 1.288 | CONTROL sparse 0.5670
+  B6: 0.5771 sd 0.0093 N 256 E 1743 learn/fwd_dev max 1.330
+  A7: 0.5521 sd 0.0064 N 256 E 909 learn/fwd_dev max 1.423 | CONTROL sparse 0.5551
+  B7: 0.5646 sd 0.0122 N 256 E 1415 learn/fwd_dev max 1.352
+  BILL A4: total ES ops 1.031e+13 over 930 evaluations (forward incl. development 3.98e+12, learning in development 1.17e+10, ridge 6.32e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL B4: total ES ops 3.045e+12 over 930 evaluations (forward incl. development 7.30e+11, learning in development 1.26e+10, ridge 2.30e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL A5: total ES ops 1.108e+13 over 930 evaluations (forward incl. development 4.74e+12, learning in development 1.38e+10, ridge 6.33e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL B5: total ES ops 3.119e+12 over 930 evaluations (forward incl. development 8.06e+11, learning in development 1.33e+10, ridge 2.30e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL A6: total ES ops 1.062e+13 over 930 evaluations (forward incl. development 4.34e+12, learning in development 1.16e+10, ridge 6.27e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL B6: total ES ops 3.061e+12 over 930 evaluations (forward incl. development 7.47e+11, learning in development 1.27e+10, ridge 2.30e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL A7: total ES ops 9.961e+12 over 930 evaluations (forward incl. development 3.63e+12, learning in development 1.22e+10, ridge 6.32e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+  BILL B7: total ES ops 3.068e+12 over 930 evaluations (forward incl. development 7.52e+11, learning in development 1.28e+10, ridge 2.30e+12; up to the last checkpoint) | GRU BPTT training 8.9e12
+RESULT FIT SIZE TEST (validation gain): A - B +0.0118 p 0.1915 | A - start +0.0226 p 0.0584 | n 4 seeds -> FAIL (gains >= 0.02, p <= 0.05); same iterations, NOT the same cost

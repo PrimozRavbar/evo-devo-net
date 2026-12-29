@@ -23,3 +23,6 @@ CONTROL inswap N 256 E 1480 E_in 399 lr 0.001 | epoch 0 (ridge, no backprop) acc
 FINAL CONTROL inswap N 256 E 1480 E_in 399 lr 0.001 best-by-val epoch 5 acc_val 0.6624 acc_test 0.6458 ops 8.57e+11 | before 0.5972
 CONTROL inswap N 256 E 1480 E_in 399 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.6273 acc_test 0.5972 ops 2.42e+10
   CONTROL inswap lr 0.003 epoch 1 loss 25.199 acc_val 0.1992 acc_test 0.1954 ops 1.91e+11 | 99s
+  CONTROL inswap lr 0.003 epoch 2 loss 13.033 acc_val 0.2424 acc_test 0.2438 ops 3.57e+11 | 166s
+  CONTROL inswap lr 0.003 epoch 3 loss 7.518 acc_val 0.4243 acc_test 0.4166 ops 5.24e+11 | 222s
+  CONTROL inswap lr 0.003 epoch 4 loss 3.858 acc_val 0.5451 acc_test 0.5417 ops 6.91e+11 | 279s
