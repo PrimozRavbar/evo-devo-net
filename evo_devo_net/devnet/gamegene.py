@@ -182,9 +182,9 @@ _IDX = {x.name: k for k, x in enumerate(REGISTRY)}
 assert len({x.name for x in REGISTRY}) == len(REGISTRY)
 
 
-NM_TASKS = ("charlm", "shd", "gsc", "seqcls",  # shd: per-sample Net.frozen() (game.shd_query)
-            "fourrooms", "doorkey8", "memory13", "waterworld",   # closed loop: live Net.step (nm path)
-            "breakout", "freeway", "crafter", "xtask")           # xtask: members are seqcls / closed loop
+NM_LOOP = ("fourrooms", "doorkey8", "memory13", "waterworld", "breakout", "freeway", "crafter")   # closed loop: live Net.step (nm path)
+NM_TASKS = ("charlm", "shd", "gsc", "gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4", "gsc_g5", "seqcls",  # shd: per-sample Net.frozen()
+            ) + NM_LOOP + ("xtask",)                                                             # (game.shd_query); xtask: both kinds
 
 
 def fix(d, base):
@@ -214,7 +214,7 @@ def fix(d, base):
         d["in_C"] = 1
     d["n_seed_in"], d["n_seed_hid"] = min(d["n_seed_in"], d["H"]), min(d["n_seed_hid"], d["H"])
     d["in_cols"] = min(d["in_cols"], d["W"])
-    if base.task in NM_TASKS[4:-1]:       # closed loop: input region must not reach the motor region
+    if base.task in NM_LOOP:       # closed loop: input region must not reach the motor region
         d["in_cols"] = max(1, min(d["in_cols"], d["W"] - d["out_cols"] - 1))
 
 
@@ -307,7 +307,7 @@ def _used(c, base):
         d["field_decay"] = 0
     if c.in_layout == "full":
         d["in_C"] = 0
-    if base.task in ("shd", "gsc", "seqcls"):               # no motor HNs, scored frozen
+    if base.task in ("shd", "seqcls") or base.task.startswith("gsc"):  # no motor HNs, scored frozen
         d.update(lifelong=0, motor_temp=0)
     elif base.task != "xtask" and not _discrete(base.task):
         d["motor_temp"] = 0

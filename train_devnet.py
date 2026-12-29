@@ -246,6 +246,9 @@ def main():
     if cfg.task == "seqcls" and not os.environ.get("SEQCLS_ANY_PROTOCOL"):   # fitness refs need the same protocol
         from evo_devo_net.tasks2 import seqcls as SQ
         assert (cfg.sq_fit, cfg.sq_val) == (SQ.SQ_FIT, SQ.SQ_VAL), "seqcls: --sq-fit/--sq-val must match REFS protocol"
+    if cfg.task == "seqcls":
+        from evo_devo_net.tasks2 import seqcls as SQ
+        SQ.check_es(cfg.tasks)
     assert cfg.task != "xtask" or not cfg.xt_k or a.eval_seeds == 1, "--xt-k needs --eval-seeds 1 (one subset per it)"
     cfgs = size_cfgs(cfg, a.scale_fit)
     cfg = cfgs[0]

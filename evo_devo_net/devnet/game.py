@@ -282,7 +282,7 @@ def input_dim_for(cfg):
     if cfg.task == "shd":
         from evo_devo_net.tasks2.shd import DIN
         return DIN
-    if cfg.task == "gsc":
+    if cfg.task.startswith("gsc"):                           # gsc and its word groups (tasks2/gsc_groups.py)
         from evo_devo_net.tasks2.gsc import DIN
         return DIN
     if cfg.task == "seqcls":
@@ -2779,7 +2779,7 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
     for j, t in enumerate(SQ.members(cfg.tasks)):
         M = SQ.module(t)
         c = dataclasses.replace(cfg, task=t)
-        rseed = getattr(M, "GSC_SEED", rseed0) if (test and t == "gsc") else rseed0
+        rseed = getattr(M, "GSC_SEED", rseed0) if (test and t.startswith("gsc")) else rseed0
         net = Net(c, ep_seed)
         if test:
             q0, _ = shd_query(net)

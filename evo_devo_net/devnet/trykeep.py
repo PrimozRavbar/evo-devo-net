@@ -25,7 +25,8 @@ from evo_devo_net.genome.policy import hash_uniform
 
 TK_FEAT = 6
 VAR0 = 1e-10                          # variance below this: constant signal, corr 0
-SPEECH = ("shd", "gsc")               # --task shd | gsc | seqcls (its members): readout = ridge, no motor HNs, dopamine 0
+SPEECH = ("shd", "gsc", "gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4", "gsc_g5")
+# --task shd | gsc | seqcls (its members): readout = ridge, no motor HNs, dopamine 0
 TK_STREAM = 733_000_003               # hash stream of the pair offsets
 
 

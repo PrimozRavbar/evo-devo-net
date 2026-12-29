@@ -6,6 +6,8 @@ on the full val pool; BP_t = GRU H128 BPTT (head on [final, mean] h, Adam 3e-3, 
 best-by-val val acc. Sources: runs/shd_ctl/*.log (CONTROL)."""
 import numpy as np
 
+from .gsc_groups import GROUPS, HELD_OUT  # noqa: F401
+
 REFS = {                               # ES fitness refs, SAME protocol as the fitness (--sq-fit 600 --sq-val 300):
     "shd": (0.4203, 0.6910),           # mean val acc over 10 readout seeds (data_seeds(1000..1009)), ridge on
     "gsc": (0.2993, 0.8327),           # [final, mean]: RAND = ESN N256 best config, BP = trained GRU H128 (fm head,
@@ -22,9 +24,20 @@ def module(t):
         from . import shd as M
     elif t == "gsc":
         from . import gsc as M
+    elif t in GROUPS:
+        from .gsc_groups import module as group
+        M = group(t)
     else:
         raise ValueError(t)
     return M
+
+
+def check_es(tasks):
+    """An ES score never uses a held-out version; plain gsc holds every group's words, so it does not go with the groups."""
+    ts = members(tasks)
+    assert not set(ts) & set(HELD_OUT), f"{HELD_OUT} is held out: never in an ES score"
+    assert "gsc" not in ts or not set(ts) & set(GROUPS), "gsc contains the words of every group, the held-out one included"
+    return ts
 
 
 def members(tasks):
