@@ -1,5 +1,5 @@
 """Replay the iteration an ES run died in, every (genome, member) in its own process with a memory limit: prints N, time, peak memory or
-the place where the memory ran out. Usage: mem_replay.py <log> <limit GB> <workers>. Diagnosis only, writes nothing."""
+the place where the memory ran out. Usage: mem_replay.py <log without .log (else keep_alive.sh takes this for the run)> <limit GB> <workers>. Diagnosis only, writes nothing."""
 import json, resource, sys, time, traceback  # noqa: E401
 from multiprocessing import Pool
 
@@ -8,7 +8,7 @@ sys.path.insert(0, ".")
 import train_devnet as T  # noqa: E402
 from evo_devo_net.devnet import game as G, gamegene as GGM, xtask as XTG  # noqa: E402
 
-log, gb, nw = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
+log, gb, nw = sys.argv[1] + ".log", float(sys.argv[2]), int(sys.argv[3])
 raw = next(json.loads(x[7:]) for x in open(log) if x.startswith("config {"))
 raw["offer"] = 8                                          # the log line overwrites the flag with a description
 cfg = G.Cfg(**{k: tuple(v) if isinstance(v, list) else v for k, v in raw.items() if k in G.Cfg.__dataclass_fields__})
