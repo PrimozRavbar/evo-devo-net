@@ -40,3 +40,4 @@ CONTROL sparse set 0 N 256 E 875 E_in 388 lr 0.003 | epoch 0 (ridge, no backprop
   CONTROL sparse set 0 lr 0.003 epoch 1 loss 2.266 acc_val 0.5476 acc_test 0.5315 ops 1.58e+11 | 84s
   CONTROL sparse set 0 lr 0.003 epoch 2 loss 1.954 acc_val 0.5694 acc_test 0.5434 ops 2.94e+11 | 150s
   CONTROL sparse set 0 lr 0.003 epoch 3 loss 1.683 acc_val 0.6202 acc_test 0.5908 ops 4.3e+11 | 221s
+  CONTROL sparse set 0 lr 0.003 epoch 4 loss 1.445 acc_val 0.6335 acc_test 0.6091 ops 5.65e+11 | 283s
