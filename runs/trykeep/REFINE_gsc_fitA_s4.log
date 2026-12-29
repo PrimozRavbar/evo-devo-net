@@ -2,3 +2,8 @@ refine_gsc run runs/trykeep/ES_gsc_fitA_s4.log lrs 1e-3,3e-3 epochs 5 | operatio
 grown N 256 E 1480 E_in 399 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5970 acc_test 0.5803 ops 2.42e+10
   grown lr 0.001 epoch 1 loss 6.448 acc_val 0.3265 acc_test 0.3325 ops 1.91e+11 | 88s
   grown lr 0.001 epoch 2 loss 4.350 acc_val 0.4303 acc_test 0.4240 ops 3.57e+11 | 154s
+  grown lr 0.001 epoch 3 loss 2.907 acc_val 0.4797 acc_test 0.4708 ops 5.24e+11 | 217s
+  grown lr 0.001 epoch 4 loss 1.950 acc_val 0.5730 acc_test 0.5599 ops 6.91e+11 | 281s
+  grown lr 0.001 epoch 5 loss 1.488 acc_val 0.6422 acc_test 0.6301 ops 8.57e+11 | 348s
+FINAL grown N 256 E 1480 E_in 399 lr 0.001 best-by-val epoch 5 acc_val 0.6422 acc_test 0.6301 ops 8.57e+11 | before 0.5803
+grown N 256 E 1480 E_in 399 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.5970 acc_test 0.5803 ops 2.42e+10
