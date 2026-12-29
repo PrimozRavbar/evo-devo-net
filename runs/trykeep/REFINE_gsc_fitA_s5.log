@@ -10,3 +10,9 @@ grown N 256 E 2022 E_in 471 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.63
   grown lr 0.003 epoch 1 loss 3.139 acc_val 0.4545 acc_test 0.4552 ops 2.24e+11 | 125s
   grown lr 0.003 epoch 2 loss 2.642 acc_val 0.5026 acc_test 0.4808 ops 4.21e+11 | 229s
   grown lr 0.003 epoch 3 loss 2.443 acc_val 0.4858 acc_test 0.4632 ops 6.18e+11 | 320s
+  grown lr 0.003 epoch 4 loss 2.388 acc_val 0.4516 acc_test 0.4312 ops 8.16e+11 | 403s
+  grown lr 0.003 epoch 5 loss 2.293 acc_val 0.5250 acc_test 0.5132 ops 1.01e+12 | 489s
+FINAL grown N 256 E 2022 E_in 471 lr 0.003 best-by-val epoch 0 acc_val 0.6399 acc_test 0.6124 ops 2.66e+10 | before 0.6124
+CHOSEN grown: before 0.6124 after 0.6124 ops 2.66e+10
+CONTROL inswap N 256 E 2022 E_in 471 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6599 acc_test 0.6416 ops 2.66e+10
+  CONTROL inswap lr 0.001 epoch 1 loss 1.642 acc_val 0.6107 acc_test 0.5929 ops 2.24e+11 | 108s
