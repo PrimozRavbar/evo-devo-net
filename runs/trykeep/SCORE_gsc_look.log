@@ -30,3 +30,5 @@ DATA {"key": "a_val_ES_gsc_look_s2_p0_k2", "theta": "40c5e0f212c28df4", "acc_val
 DATA {"key": "a_val_ES_gsc_look_s2_p0_k3", "theta": "40c5e0f212c28df4", "acc_val": 0.3466666666666667, "N": 256, "E": 241, "learn_fwd_dev": 0.6922077867820852, "sec": 1.26}
 DATA {"key": "a_val_ES_gsc_look_s2_p0_k4", "theta": "40c5e0f212c28df4", "acc_val": 0.27666666666666667, "N": 256, "E": 271, "learn_fwd_dev": 0.7005749867400966, "sec": 1.44}
 DATA {"key": "a_val_ES_gsc_look_s2_p0_k5", "theta": "40c5e0f212c28df4", "acc_val": 0.30666666666666664, "N": 256, "E": 251, "learn_fwd_dev": 0.7249417988039636, "sec": 1.37}
+DATA {"key": "a_val_ES_gsc_look_s2_p0_k6", "theta": "40c5e0f212c28df4", "acc_val": 0.27, "N": 256, "E": 233, "learn_fwd_dev": 0.7360383263255488, "sec": 1.5}
+DATA {"key": "a_val_ES_gsc_look_s2_p0_k7", "theta": "40c5e0f212c28df4", "acc_val": 0.3566666666666667, "N": 256, "E": 287, "learn_fwd_dev": 0.7054071465743422, "sec": 1.23}
