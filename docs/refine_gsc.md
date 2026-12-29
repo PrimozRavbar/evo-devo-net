@@ -14,3 +14,5 @@ VERSION 1 STOPPED 2026-12-29 (runs/trykeep/REFINE_v1broken_*.log): training was 
  val 0.581 -> 0.635-0.649 from an 8000-clip ridge start): readout lr 1e-3, cosine decay over the run, clipping on the net only. Unchanged:
  arms, rule, lrs 1e-3 / 3e-3, 5 epochs. TEST values of version 1 were printed and read, and not used for the fix.
  The SHD refinement of 2026-12-28 ("backprop adds nothing") used the same kind of start and constant lr: that conclusion is UNSAFE.
+ Also changed in version 2: readout gain 10 -> 25. s5 was used to find the fix, so it is not an untouched run. A run whose chosen grown epoch is 0
+ cannot support "wiring helps backprop". Audit 2 (2026-12-29): PASS; the fix raises grown +0.040, inswap +0.041, sparse +0.049 (val, one pass, s5).

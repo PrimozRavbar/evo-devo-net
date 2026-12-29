@@ -2,3 +2,11 @@ fit_test_score seeds [4, 5, 6, 7] nets 10 fit 8000 n_val 3000 | validation only
 DATA {"key": "start_k0", "theta": "997a983e4550a54a", "acc": 0.551, "N": 256, "E": 856, "learn_fwd_dev": 1.4686690171735275}
 DATA {"key": "start_k1", "theta": "997a983e4550a54a", "acc": 0.5306666666666666, "N": 256, "E": 882, "learn_fwd_dev": 1.436372551270404}
 DATA {"key": "start_k2", "theta": "997a983e4550a54a", "acc": 0.5503333333333333, "N": 256, "E": 857, "learn_fwd_dev": 1.4551755807539728}
+DATA {"key": "start_k3", "theta": "997a983e4550a54a", "acc": 0.5576666666666666, "N": 256, "E": 915, "learn_fwd_dev": 1.4476898179878745}
+DATA {"key": "start_k4", "theta": "997a983e4550a54a", "acc": 0.5646666666666667, "N": 256, "E": 863, "learn_fwd_dev": 1.4531668605903083}
+DATA {"key": "start_k5", "theta": "997a983e4550a54a", "acc": 0.553, "N": 256, "E": 834, "learn_fwd_dev": 1.4661579236145799}
+DATA {"key": "start_k6", "theta": "997a983e4550a54a", "acc": 0.543, "N": 256, "E": 935, "learn_fwd_dev": 1.4777742077008622}
+DATA {"key": "start_k7", "theta": "997a983e4550a54a", "acc": 0.5366666666666666, "N": 256, "E": 790, "learn_fwd_dev": 1.3601683455556928}
+DATA {"key": "start_k8", "theta": "997a983e4550a54a", "acc": 0.535, "N": 256, "E": 880, "learn_fwd_dev": 1.4685482535452026}
+DATA {"key": "start_k9", "theta": "997a983e4550a54a", "acc": 0.566, "N": 256, "E": 800, "learn_fwd_dev": 1.466850934705669}
+DATA {"key": "A4_k0", "theta": "b4c2887087e461eb", "acc": 0.569, "N": 256, "E": 1512, "learn_fwd_dev": 1.3841995622933971, "CONTROL_sparse": [0.5156666666666667, 0.5593333333333333, 0.567]}

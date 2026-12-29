@@ -33,3 +33,6 @@ GAME GENE + TRY-AND-KEEP (builder 9f3b5d8, not audited or merged): tk, look, ran
  start policy decoded 325-357. Scratch run without a log: 7 of 24 single mutations at gg-sigma 0.3 cost > 2x forward (0.34-8.08).
  Decided before any ES: genes without effect are not perturbed; learn/fwd_dev >= 2.0 on any task = ineligible (the USER's hard minimum;
  no other cost term); gg-sigma chosen from a logged measurement. Audit follows.
+GAME GENE AUDIT 2026-12-29 (469b7d6): PASS, merged. P 435 = 357 policy + 78 gene numbers; N <= 256, N >> P NOT met at 16x16. The chosen FINAL genome
+ must be < 2.0 learn/fwd_dev on every task. If the evolved game has no try-and-keep, "above yoked" is UNTESTED, not failed. Start look and range ON,
+ gg-sigma 0.2. Still to audit before the ES: word split, score scaling, fixed-game CONTROL run, total cost.
