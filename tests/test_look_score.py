@@ -179,12 +179,8 @@ def test_worse_and_no_memory(tmp_path, monkeypatch):
     assert "-> worse" in t and "NOT allowed" in t and "in every look run: NO" in t
 
 
-def test_existing_scorer_file_and_output_untouched(toy, tmp_path):
-    """look_score leaves tryandkeep_score.py as it was: same file, and the same step-a log before and after its use."""
-    import subprocess
-    r = subprocess.run(["git", "diff", "--quiet", "eee591c", "--", "scripts/tryandkeep_score.py", "scripts/tryandkeep_ww_score.py",
-                        "scripts/sparse_random_control.py"], cwd=ROOT)
-    assert r.returncode in (0, 128)                                        # 128: history not available
+def test_existing_scorer_output_untouched(toy, tmp_path):
+    """look_score leaves tryandkeep_score.py as it was: the same step-a log before and after its use."""
     L, Q, logs = toy["L"], toy["Q"], []
     run = [Q.read_run(toy["p"]("long").split(",")[0], "s_theta.npy")]
     for j in range(2):

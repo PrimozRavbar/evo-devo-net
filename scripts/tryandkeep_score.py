@@ -46,6 +46,20 @@ ARMS = ("yoked", "wperm", "inswap")
 SEC = dict(a=2.0, b=10.0)                                   # per unit, measured on 1 loaded core (GSC, N ~100)
 
 
+RANGE_ARM = "yoked_reach"                                  # --offer-range runs only: yoked twin with the reaches shuffled among HNs
+
+
+def arms():
+    return ARMS + ((RANGE_ARM,) if S.CFG.offer_range else ())
+
+
+def logged_range(paths):
+    """--offer-range of finished ES runs (missing in an older log = 0); all runs of one scoring must agree."""
+    v = {json.loads([x for x in open(p) if x.startswith("config ")][-1][7:]).get("offer_range", 0) for p in paths}
+    assert len(v) == 1, f"runs with different --offer-range: {v}"
+    return v.pop()
+
+
 def es_cfg():
     """The Cfg the ES ran: the check's game as --task seqcls."""
     return dataclasses.replace(S.CFG, task="seqcls", tasks=TASK, sq_fit=S.SEL_FIT, sq_val=S.SEL_VAL)
@@ -136,8 +150,8 @@ def test_unit(log, runs, th, seed, k, arm=None):
     assert all(f"a_final_{r['name']}" in logged for r in runs), "TEST refused: step a is not finished for every run"
     net, out = grow(th, seed), {}
     out["learn_fwd_dev"] = S.cost(net)["learn_fwd_dev"]       # controls: the cost of the development they come from
-    if arm == "yoked":
-        net = TK.yoked(net.cfg, seed, net.rec, k)
+    if arm in ("yoked", RANGE_ARM):
+        net = TK.yoked(net.cfg, seed, net.rec, k, shuffle=arm == RANGE_ARM)
     elif arm:
         g = copy.deepcopy((net.w, net.wu))
         A = np.flatnonzero(net.alive)
@@ -157,7 +171,7 @@ def step_b(log, runs, start):
     for k, s in enumerate(test_seeds()):
         todo = [(f"b_start_k{k}", start, None)]
         for n, th in fin.items():
-            todo += [(f"b_{n}_final_k{k}", th, None)] + [(f"CONTROL_b_{n}_{a}_k{k}", th, a) for a in ARMS]
+            todo += [(f"b_{n}_final_k{k}", th, None)] + [(f"CONTROL_b_{n}_{a}_k{k}", th, a) for a in arms()]
         for key, th, arm in todo:
             u = log.unit(key, lambda: test_unit(log, runs, th, s, k, arm))
             assert u["theta"] == sha(th), f"{key}: this log scored another genome"
@@ -175,7 +189,7 @@ def ttest(a, b):
 
 def step_c(log, runs):
     need = [f"b_start_k{k}" for k in range(N_TEST_SEEDS)] + [x for r in runs for k in range(N_TEST_SEEDS) for x in
-            [f"b_{r['name']}_final_k{k}"] + [f"CONTROL_b_{r['name']}_{a}_k{k}" for a in ARMS]]
+            [f"b_{r['name']}_final_k{k}"] + [f"CONTROL_b_{r['name']}_{a}_k{k}" for a in arms()]]
     assert all(x in log.d for x in need), "step c needs step b finished"
     acc = lambda pre: [log.d[f"{pre}_k{k}"]["acc_test"] for k in range(N_TEST_SEEDS)]  # noqa: E731
     fmt = lambda x: f"mean {np.mean(x):.4f} sd {np.std(x, ddof=1):.4f} each {' '.join(f'{v:.4f}' for v in x)}"  # noqa: E731
@@ -197,6 +211,9 @@ def step_c(log, runs):
             log.say(f"CONTROL {n} {a}: {fmt(c)} | final - {a} {g:+.4f} p {p:.4f} -> beaten: {w[a]} (gain >= {MIN_GAIN}, not "
                     f"part of the rule: {g >= MIN_GAIN})")
         two.append(all(w.values()))
+        for a in arms()[len(ARMS):]:
+            c = acc(f"CONTROL_b_{n}_{a}")
+            log.say("CONTROL {} {} (not part of the rule): {} | final - {} {:+.4f} p {:.4f}".format(n, a, fmt(c), a, *ttest(f, c)))
         yk.append(w["yoked"])
         log.say(f"RESULT {n} (ii) final above yoked, wperm and inswap -> {'PASS' if two[-1] else 'FAIL'}")
     grown = [log.d[x] for x in need if not x.startswith("CONTROL")]
@@ -223,7 +240,8 @@ def main():
     RUN["iters"] = a.iters
     paths, st = a.runs.split(","), a.steps.split(",")
     assert os.path.abspath(a.log) not in map(os.path.abspath, paths) and set(st) <= set("abc")
-    start = np.load(a.start).astype(np.float64)
+    S.CFG = dataclasses.replace(S.CFG, offer_range=logged_range(paths))
+    start = G.spec_for(es_cfg()).map_theta(np.load(a.start))              # --offer-range: an older start genome is mapped as the ES did
     runs = [read_run(p, a.start) for p in paths]
     assert len({r["name"] for r in runs}) == len(runs) == len({r["seed"] for r in runs}), "ES runs must differ"
     assert all(re.fullmatch(r"\w+", r["name"]) for r in runs)
@@ -239,7 +257,7 @@ def main():
     assert not old or old[0].split(" cfg ")[1].strip() == tag, "log of other runs / genomes"
     log.say(f"tryandkeep_score steps {a.steps} cfg {tag}")
     na = len(runs) * ((RUN["ga_mu"] + 2 * RUN["pairs"]) * RUN["eval_seeds"] + RUN["ga_mu"] * N_VAL_SEEDS)
-    nb = N_TEST_SEEDS * (1 + len(runs) * (1 + len(ARMS)))
+    nb = N_TEST_SEEDS * (1 + len(runs) * (1 + len(arms())))
     da, db = (sum(k.startswith(p) for k in log.d) for p in (("a_replay", "a_val"), ("b_", "CONTROL_b_")))
     est = {"a": (na - da) * SEC["a"] / 60, "b": (nb - db) * SEC["b"] / 60}
     log.say(f"estimate on 1 core: step a {na - da} of {na} units left, {est['a']:.0f} min | step b {nb - db} of {nb} units left, "

@@ -14,6 +14,7 @@ Resumable: one "DATA {json}" line per unit.
 Usage: OMP_NUM_THREADS=1 python scripts/tryandkeep_ww.py --steps select --log runs/trykeep/ww_select.log
        --export runs/trykeep/ww_start_theta.npy"""
 import argparse
+import dataclasses
 import glob
 import json
 import os
@@ -155,6 +156,10 @@ def main():
     ap.add_argument("--run", default="", help="sight: ES log (read only)")
     ap.add_argument("--every", type=int, default=5)
     a = ap.parse_args()
+    if a.run:                                               # sight: the game the run played
+        from tryandkeep_score import logged_range
+        global CFG
+        CFG = dataclasses.replace(CFG, offer_range=logged_range([a.run]))
     log = S.K.Log(a.log)
     cfg = json.dumps({k: v for k, v in CFG.dict().items() if v != getattr(G.Cfg(), k)})
     old = [x for x in open(a.log) if x.startswith("tryandkeep_ww ")]

@@ -77,7 +77,7 @@ def load_init_theta(path, P, spec=None):
     th = np.asarray(th, np.float64).ravel()
     if spec is not None and (spec.mi or spec.offer or spec.tc) and th.size == spec.P_base:
         return spec.map_theta(th)
-    if spec is not None and spec.look and th.size == spec.P - spec.n_look:
+    if spec is not None and th.size in spec.older:
         return spec.map_theta(th)
     if th.size != P:
         raise ValueError(f"--init-theta {path}: P {th.size} != spec P {P}")
@@ -254,6 +254,8 @@ def main():
     if a.init_parents:
         assert not a.init_theta and gg is None, "--init-parents: not with --init-theta / --game-gene"
         init_ps = np.asarray(np.load(a.init_parents)["parents"], np.float64)
+        if init_ps.ndim == 2 and init_ps.shape[1] in spec.older:
+            init_ps = np.array([spec.map_theta(x) for x in init_ps])
         assert init_ps.shape == (a.ga_mu, spec.P), f"--init-parents {a.init_parents}: {init_ps.shape} != ({a.ga_mu}, {spec.P})"
     sig = gg.sigma_vec(a.sigma, a.gg_sigma, a.gf_sigma if a.gf_sigma > 0 else None) if gg else a.sigma
     assert all(G.spec_for(c).P == spec.P for c in cfgs)
@@ -360,6 +362,9 @@ def main():
         if cfg.look:
             from evo_devo_net.devnet.look import log_str
             ss += log_str([r["look"] for r in rs])
+        if cfg.offer_range:
+            from evo_devo_net.devnet.reach import log_str
+            ss += log_str([r["reach"] for r in rs])
         if cfg.sel_stab:
             ss += (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
@@ -412,9 +417,11 @@ def main():
         log(f"init-theta: ES starts from {a.init_theta} (parents[0]); rs-init skipped"
             + (f"; --offer theta map: P_base {spec.P_base} -> P {spec.P} (declared non-identical continuation, "
                f"{spec.n_mi} offer params appended = offer_init)" if spec.offer and not cfg.offer_tk else "")
-            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk and not cfg.look else "")
+            + (f"; --offer-tk: theta of P {len(theta)} used unchanged" if cfg.offer_tk and not cfg.look and not cfg.offer_range else "")
             + (f"; --look: P {spec.P}, a theta of P {spec.P - spec.n_look} keeps its params and gets look_init() appended"
                if cfg.look else "")
+            + ("; --offer-range: a theta of an older game keeps its params, the new output starts at 0 (the fixed draw)"
+               if cfg.offer_range else "")
             + (f"; --mi theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "
                f"{spec.n_mi} --mi params appended = mi_init)" if spec.mi else "")
             + (f"; --twocomp theta map: P_base {spec.P_base} -> P {spec.P} (old params keep their index, "

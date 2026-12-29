@@ -242,6 +242,8 @@ def rec_pre(net, i, t, syn, op):
                 e["inp"].append((int(a), float(dz), *map(int, iv)))
             elif net.src[i, sl] == sr:                      # source not dead since the decision
                 e["rec"].append((int(a), float(dz), *map(int, iv)))
+    if net.rg:
+        e["reach"] = net.rg_now.get(int(i))                 # None: no draw at this call (--look)
     if op == DIE:
         e["_h"] = np.flatnonzero((net.src == i).any(1)).tolist()
     net._made = e["made"]
@@ -267,7 +269,7 @@ def _eligible(net, i, t):
     return np.flatnonzero(m)
 
 
-def yoked(cfg, ep_seed, rec, draw, check=True):
+def yoked(cfg, ep_seed, rec, draw, check=True, shuffle=False):
     """CONTROL twin of a recorded development: same calls, times, divisions, deaths, biases, leaks; in each call the
     (keep / edit dz / cut) decisions are permuted over the HN's own recurrent (resp. input) synapses, and the accepted
     weights go to a uniform choice of the candidates the game offers the twin in that call (same draw rule and hash
@@ -275,10 +277,16 @@ def yoked(cfg, ep_seed, rec, draw, check=True):
     Two repairs keep that exact, counted in net.yk: 'short' = accepts that found fewer candidates than needed and
     took a uniform eligible HN / mask channel; 'die' = synapses dropped / re-sourced because the dead HN had other
     readers in the twin. --look: a call's recorded looks go to as many of the twin's own synapses, the ones due soonest,
-    each with a permuted (decision, interval) pair; mismatches are counted in net.yk['due'] (look.yoked_due)."""
+    each with a permuted (decision, interval) pair; mismatches are counted in net.yk['due'] (look.yoked_due).
+    --offer-range: each call draws with its recorded reach; shuffle=True: the reaches permuted among the HNs (reach.shuffled)."""
     from . import game as G
     from . import look as LK
+    from . import reach as RG
     net = G.Net(cfg, ep_seed)
+    assert net.rg or not shuffle
+    reach = [e.get("reach") for e in rec]
+    if shuffle:
+        reach = RG.shuffled(rec, cfg.K, np.random.default_rng([778, int(ep_seed), int(draw)]))
     rng = np.random.default_rng([777, int(ep_seed), int(draw)])
     net.yk = dict(short=0, die=0, made=0)
 
@@ -301,11 +309,11 @@ def yoked(cfg, ep_seed, rec, draw, check=True):
             LK.write(net, i, slots, np.zeros(len(dec)), [dec[q][2] for q in p])
         net.apply_syn(i, slots, srcs, np.array([dec[q][1] for q in p]), np.array([dec[q][0] for q in p]))
 
-    for e in rec:
+    for e, lam in zip(rec, reach):
         i, t = e["i"], e["t"]
         if net.lk:
             net.lk_c[i] += 1
-        cands = net._offer_cands(i, t)[0]                   # drawn before the cuts, as in the game
+        cands = net._offer_cands(i, t, lam)[0]                   # drawn before the cuts, as in the game
         sl, ch = np.flatnonzero(net.src[i] < net.cap), np.flatnonzero(net.wu[i])
         syn(i, sl, net.src[i, sl], e["rec"])
         syn(i, cfg.FI + ch, np.full(len(ch), -1), e["inp"])
