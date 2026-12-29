@@ -5,3 +5,14 @@ GAME "CANDIDATES EVOLVE" (USER 2026-12-29: everything must evolve, candidates in
  input layout "space" (nearby rows read nearby channels). Code: devnet/reach.py, gamegene.py REGISTRY_EVO. Tests: tests/test_cands_evolve.py.
 TASKS: tasks2/chaos.py, Lorenz-96 versions l96_<sites>_<forcing>: ES l96_40_8, l96_40_10, l96_20_8; held out l96_60_8, l96_40_12. Ridge readout, free run.
 BARS: random nets with LOCAL partners and the same counts (not plain random), and a GRU by backprop. Report N/P with every result.
+LAUNCH (written before any run). ES, everything evolves, start N ~1700, 2 seeds x 2 processes, 60 iterations:
+ python train_devnet.py --task xtask --xtasks l96_40_8,l96_40_10,l96_20_8,gsc_g1,gsc_g2 --xt-rank 1 --sq-fit 600 --sq-val 300 --H 64 --W 64 --T-d 8000 --K 250
+ --hidden 8 --syn-head 1 --in-vec 1 --in-layout space --in-C 5 --in-cols 32 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --look 1 --offer-range 2
+ --game-gene 1 --gg-sigma 0.2 --max-learn 2.0 --sigma 0.05 --pairs 4 --ga-mu 4 --eval-seeds 1 --rs-init 0 --init-theta runs/l96/F_s0_mid_theta.npy
+ --workers 2 --save-parents 1 --iters 60 --seed s --log runs/evo/ES_E_s<s>.log
+ RULE. SCREEN, 2 seeds (no claim of significance from 2): final vs start genome on fresh developments, every member; PROMISING = both seeds above the start on
+ the mean of the 3 L96 members and not below it on speech. Then more seeds. CLAIMS need >= 4 seeds, one-sided t over ES runs, p <= 0.05, Holm over tasks, on:
+ held-out l96_60_8, l96_40_12, gsc_g5; against random nets with LOCAL partners (same N, E, inputs; settings tuned on other seeds), plain random nets, and a GRU by
+ BPTT tuned on validation, with all costs (ES, development, readout, BPTT) side by side. Held-out tasks are scored once, after all finals are fixed.
+ Reported with every result: N, P, N/P, learn/fwd_dev, connection length, kinds used. Known: start genome is poor on L96 (0.06-0.12 Lyapunov times; random 0.29,
+ local random 0.67 at N 1000); first grown nets did not gain from N.

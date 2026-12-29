@@ -1,0 +1,11 @@
+== 64x64 T_d 8000 seed 1: N 1664 E 8609 input cells 485 P 357 N/P 4.7 learn/fwd_dev 0.87 | link length median 10 | 24s
+  grown: val 0.08 TEST 0.09 Lyapunov times (alpha 1e-08) | 28s
+  CONTROL anywhere: val 0.09 TEST 0.11 Lyapunov times (alpha 1e-08) | 32s
+  CONTROL near: val 0.07 TEST 0.08 Lyapunov times (alpha 1e-06) | 37s
+== 64x64 T_d 8000 seed 2: N 1671 E 8611 input cells 487 P 357 N/P 4.7 learn/fwd_dev 0.86 | link length median 10 | 48s
+  grown: val 0.09 TEST 0.10 Lyapunov times (alpha 1e-06) | 53s
+  CONTROL anywhere: val 0.11 TEST 0.10 Lyapunov times (alpha 1e-06) | 57s
+  CONTROL near: val 0.09 TEST 0.09 Lyapunov times (alpha 1e-08) | 61s
+== 128x128 T_d 16000 seed 1: N 5504 E 31522 input cells 874 P 357 N/P 15.4 learn/fwd_dev 0.94 | link length median 11 | 130s
+  grown: val 0.06 TEST 0.06 Lyapunov times (alpha 1e-08) | 158s
+  CONTROL anywhere: val 0.10 TEST 0.11 Lyapunov times (alpha 1e-08) | 183s
