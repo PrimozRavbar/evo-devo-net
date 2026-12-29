@@ -9,3 +9,9 @@
 == 128x128 T_d 16000 seed 1: N 5504 E 31522 input cells 874 P 357 N/P 15.4 learn/fwd_dev 0.94 | link length median 11 | 130s
   grown: val 0.06 TEST 0.06 Lyapunov times (alpha 1e-08) | 158s
   CONTROL anywhere: val 0.10 TEST 0.11 Lyapunov times (alpha 1e-08) | 183s
+  CONTROL near: val 0.06 TEST 0.07 Lyapunov times (alpha 1e-08) | 207s
+== 128x128 T_d 16000 seed 2: N 5674 E 31996 input cells 855 P 357 N/P 15.9 learn/fwd_dev 0.95 | link length median 11 | 263s
+  grown: val 0.09 TEST 0.10 Lyapunov times (alpha 1e-08) | 284s
+  CONTROL anywhere: val 0.10 TEST 0.09 Lyapunov times (alpha 1e-08) | 308s
+  CONTROL near: val 0.08 TEST 0.08 Lyapunov times (alpha 1e-08) | 333s
+DONE l96_grown
