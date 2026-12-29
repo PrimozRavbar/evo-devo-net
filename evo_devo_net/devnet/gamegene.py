@@ -16,7 +16,17 @@ game's value (q0 = encode of the base values decodes exactly to the base game; a
 Decoding applies the genes in REGISTRY order, then fix() resolves conflicts (documented there).
 Not genes (not rules between HNs): the task and its data, the policy architecture (hidden, syn_head,
 syn_hidden: they set P), the readout (fit_alpha). Game rules not yet genes (they change the policy's
-input / output shapes or conflict with an in_vec base): delay, stf, w_budget, obs_ema, birth_order."""
+input / output shapes or conflict with an in_vec base): delay, stf, w_budget, obs_ema, birth_order.
+
+TRY-AND-KEEP BASE (base --offer-tk > 0; every other base keeps the registry, genome and results it had): REGISTRY_TK = the
+genes above plus the switches tk (try-and-keep offers), look (LOOK AGAIN LATER) and range (CHOOSE RANGE); q0 = the base's
+own settings. tk 0: the plain game of the other genes (model starts at 'plain': WIRE, windowed features, no dopamine
+observation). look and range need tk (else 0). A switch that is off removes its params from the decoded policy, so its outputs
+are neither computed, charged nor used. See fix_tk for what tk 1 overrides.
+theta_super = [plain base heads | mi | twocomp | offer | tk block]; the tk game shares every HN and synapse weight that means the
+same in both games (HN obs 0-15, ops, amounts; synapse weight, corr, lag-1 corr, fan-out, is-input), the tk block holds
+what only it has: dopamine row, drive-corr row, offer head (6 features), look params, range params. Heads the base does not have
+start at 0 with biases that keep them quiet (IDLE)."""
 from dataclasses import fields
 
 import numpy as np
@@ -143,6 +153,30 @@ REGISTRY = [
     # motor readout (discrete closed-loop tasks): argmax (0) or softmax sampling at a fixed temperature
     g("motor_temp", (0.0, 0.1, 0.3, 1.0)),
 ]
+
+
+def _put_m(d, x, b):
+    d["_M"] = x
+    d["offer"] = x if d["offer"] else 0
+
+
+def _switch(field):
+    return g(field[0], (0, 1), put=lambda d, x, b: d.__setitem__(field[1], x and (field[2] or b.offer_tk)),
+             get=lambda b: int(getattr(b, field[1]) > 0))
+
+
+_TK = {"model": g("model", ("plain", "mi", "twocomp", "offer"), put=_model_put, get=lambda b: "plain"),        # used when tk is 0
+       "M": g("M", (8, 16, 32), put=_put_m, get=lambda b: b.offer),
+       "K": g("K", (25, 50, 100, 200, 250, 500)), "WIN": g("WIN", (6, 10, 16, 20))}
+REGISTRY_TK = [_TK.get(x.name, x) for x in REGISTRY] + [_switch(z) for z in (("tk", "offer_tk", 0), ("look", "look", 1),
+                                                                             ("range", "offer_range", 1))]
+IDLE = dict(type=-4.0, flip=-4.0, gate=4.0)       # bias of heads a tk base does not have: drive type, no flip, gate open
+
+
+def registry(base):
+    return REGISTRY_TK if base.offer_tk else REGISTRY
+
+
 Q = sum(x.n for x in REGISTRY)
 _IDX = {x.name: k for k, x in enumerate(REGISTRY)}
 assert len({x.name for x in REGISTRY}) == len(REGISTRY)
@@ -184,18 +218,29 @@ def fix(d, base):
         d["in_cols"] = max(1, min(d["in_cols"], d["W"] - d["out_cols"] - 1))
 
 
+def fix_tk(d):
+    """After fix(), for a try-and-keep base. tk 0: look = range = 0. tk 1: the try-and-keep game defines its own offers, features and
+    neuron, so M sets the offers per draw and these genes have no effect: model, gate, gate_syn, in_gate, nm_k / nm_par / nm_act,
+    obs_proj, signal, sel_stab, the synapse-feature switches (its feature list is another one), protect_io (always 1)."""
+    if not d["offer_tk"]:
+        d.update(look=0, offer_range=0)
+        return
+    d.update(offer=d["_M"], mi=0, twocomp=0, gate=0, gate_syn=0, in_gate=0, nm_k=0, nm_par=(), nm_act="tanh", obs_proj=(),
+             signal="none", sel_stab=0, syn_off=0, protect_io=1)
+
+
 def _sig(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
 def base_values(base):
-    return {x.name: x.get(base) for x in REGISTRY}
+    return {x.name: x.get(base) for x in registry(base)}
 
 
 def encode(vals):
     """q that decodes to vals (categorical margin MARGIN, binaries +-MARGIN, reals exact)."""
     q = []
-    for x in REGISTRY:
+    for x in REGISTRY_TK if "tk" in vals else REGISTRY:
         v = vals[x.name]
         if x.kind == "vec":
             q += np.asarray(v, np.float64).ravel().tolist()
@@ -214,12 +259,12 @@ def encode(vals):
     return np.array(q)
 
 
-def raw_decode(q):
+def raw_decode(q, reg=REGISTRY):
     """q -> {gene name: value} (before fix)."""
     q = np.asarray(q, np.float64)
-    assert q.size == Q, q.size
+    assert q.size == sum(x.n for x in reg), q.size
     out, k = {}, 0
-    for x in REGISTRY:
+    for x in reg:
         z = q[k:k + x.n]
         if x.kind == "vec":
             out[x.name] = z.copy()
@@ -236,25 +281,32 @@ def raw_decode(q):
 
 def check_base(cfg):
     """The base game must be a syn-head game the gene can extend."""
-    assert cfg.syn_head and not cfg.mi and not cfg.offer and not cfg.twocomp, \
-        "--game-gene: base game must be --syn-head 1 without --mi / --offer / --twocomp"
+    if cfg.offer_tk:
+        assert not cfg.look_arm, "--game-gene: --look-arm is a control, not a game"
+    assert cfg.syn_head and not cfg.mi and (cfg.offer_tk or not cfg.offer) and not cfg.twocomp, \
+        "--game-gene: base game must be --syn-head 1 without --mi / --offer (except --offer-tk) / --twocomp"
     assert cfg.delay == 0 and not cfg.stf and not cfg.obs_ema and cfg.w_budget <= 0 \
         and not cfg.birth_order, "--game-gene: no delay / stf / obs-ema / w-budget / birth-order in the base"
 
 
 def decode(q, base):
     """q, base Cfg (one grid) -> decoded game Cfg. Non-game fields stay the base's (asserted)."""
-    vals = raw_decode(q)
+    reg = registry(base)
+    vals = raw_decode(q, reg)
     d = base.dict()
-    for x in REGISTRY:
+    for x in reg:
         x.put(d, vals[x.name], base)
     fix(d, base)
+    if base.offer_tk:
+        fix_tk(d)
     cfg = G.Cfg(**{k: x for k, x in d.items() if not k.startswith("_")})
     assert all(getattr(cfg, k) == getattr(base, k) for k in NOT_GAME), "gene changed a non-game field"
     return cfg
 
 
 def model_of(cfg):
+    if cfg.offer_tk:
+        return f"tk{cfg.offer}" + "+look" * cfg.look + "+range" * cfg.offer_range
     return "mi" if cfg.mi else "twocomp" if cfg.twocomp else f"offer{cfg.offer}" if cfg.offer else "plain"
 
 
@@ -274,8 +326,10 @@ class GeneSpace:
 
     def __init__(self, base):
         check_base(base)
-        self.base = base
-        full = dict(gate_syn=1, in_gate=1, gate=1, mi=0, twocomp=0, offer=0, sel_stab=0)
+        self.base, self.reg = base, registry(base)
+        self.Q = sum(x.n for x in self.reg)
+        plain = dict(offer_tk=0, look=0, offer_range=0) if base.offer_tk else {}
+        full = dict(gate_syn=1, in_gate=1, gate=1, mi=0, twocomp=0, offer=0, sel_stab=0, **plain)
         self.sb = G.spec_for(G.Cfg(**{**base.dict(), **full}))           # base layout, all base heads
         self.Pb = self.sb.P
         ext = {}
@@ -288,8 +342,16 @@ class GeneSpace:
         for m in ("mi", "twocomp", "offer"):
             self.off[m] = (k, k + ext[m].size)
             k += ext[m].size
+        self.tk = None
+        if base.offer_tk:                                                # tk block: dopamine row, drive row, offer / look / range
+            self.tk = G.spec_for(G.Cfg(**{**base.dict(), "look": 1, "offer_range": 1}))
+            h, sh = base.hidden, base.syn_hidden
+            n = {"dop": h, "drive": sh, "offer": self.tk.offer_init().size, "look": self.tk.n_look, "range": h + 1}
+            for m, z in n.items():
+                self.off["tk_" + m] = (k, k + z)
+                k += z
         self.Pt = k                                                      # superset theta size
-        self.P = self.Pt + Q                                             # genome size
+        self.P = self.Pt + self.Q                                        # genome size
         self.q0 = encode(base_values(base))
         dq = decode(self.q0, base)
         bad = {k: (getattr(base, k), getattr(dq, k)) for k in base.dict() if getattr(base, k) != getattr(dq, k)}
@@ -302,25 +364,67 @@ class GeneSpace:
         th = np.asarray(th, np.float64).ravel()
         if th.size == self.P:
             return th.copy()
+        if self.tk is not None:
+            return np.concatenate([self._lift_tk(th), self.q0 if q is None else np.asarray(q, np.float64)])
         if th.size != self.Pb:
             raise ValueError(f"--game-gene init theta P {th.size} != base P {self.Pb} or genome P {self.P}")
         return np.concatenate([th] + [self.ext_init[m] for m in ("mi", "twocomp", "offer")]
                               + [self.q0 if q is None else np.asarray(q, np.float64)])
+
+    def _tk_split(self, th):
+        """A try-and-keep theta of any variant (with / without look, range) -> (blocks of the plain part, offer, look, range)."""
+        s0 = G.spec_for(G.Cfg(**{**self.base.dict(), "look": 0, "offer_range": 0}))
+        nl, nr, x = self.tk.n_look, self.base.hidden + 1, th.size - s0.P
+        if x not in (0, nl, nr, nl + nr):
+            raise ValueError(f"--game-gene init theta P {th.size}: not a try-and-keep theta ({s0.P} [+{nl}] [+{nr}]) or genome P {self.P}")
+        look = th[s0.P:s0.P + nl] if x >= nl else self.tk.look_init()
+        rng = th[-nr:] if x in (nr, nl + nr) else np.zeros(nr)
+        return s0.unpack(th)[:9], th[s0.P_base:s0.P], look, rng
+
+    def _lift_tk(self, th):
+        (W1, b1, W2, b2, Vh, Vf, c1, V2, c2), off, look, rng = self._tk_split(th)
+        B = [np.zeros(s) for s in self.sb.shapes[:self.sb.mi_idx]]
+        e = self.sb.n_ops - 1                                            # position of the EDIT_SYN op logit (gate)
+        n = np.r_[np.arange(e), e + 1, e + 2]                            # the tk game's outputs: ops, amount, count
+        B[0][:], B[1][:], B[4][:], B[6][:] = W1[:-1], b1, Vh, c1
+        B[2][:, n], B[3][n], B[3][-1] = W2, b2, IDLE["type"]
+        B[5][[0, 1, 2, 5, 6]] = Vf[[0, 1, 2, 4, 5]]                      # w, corr, lag-1 corr, fan-out, is_u
+        B[7][:, :3], B[8][:3], B[8][3] = V2, c2, IDLE["flip"]
+        B[10][:] = IDLE["gate"]
+        return np.concatenate([x.ravel() for x in B] + [self.ext_init[m] for m in ("mi", "twocomp", "offer")]
+                              + [W1[-1], Vf[3], off, look, rng])
+
+    def _extract_tk(self, genome, cfg):
+        W1, b1, W2, b2, Vh, Vf, c1, V2, c2 = self.sb.unpack(np.asarray(genome[:self.Pb]))[:9]
+        t = lambda m: genome[slice(*self.off["tk_" + m])]  # noqa: E731
+        e = self.sb.n_ops - 1
+        n = np.r_[np.arange(e), e + 1, e + 2]
+        out = [W1, t("dop"), b1, W2[:, n], b2[n], Vh, Vf[:3], t("drive"), Vf[5:7], c1, V2[:, :3], c2[:3], t("offer")]
+        out += [t("look")] * cfg.look + [t("range")] * cfg.offer_range
+        return np.concatenate([np.asarray(x).ravel() for x in out])
+
+    def fresh(self, scale, seed):
+        """Untrained genome: a random theta of the base game, lifted."""
+        return self.lift(scale * (G.spec_for(self.base) if self.tk is not None else self.sb).init(seed))
 
     def sigma_vec(self, sigma, gg_sigma, gf_sigma=None):
         """sigma for the policy, gg_sigma for discrete / real genes, gf_sigma (default sigma) for the
         evolved rule-function params."""
         gf = float(sigma if gf_sigma is None else gf_sigma)
         return np.concatenate([np.full(self.Pt, float(sigma))]
-                              + [np.full(x.n, gf if x.kind == "vec" else float(gg_sigma)) for x in REGISTRY])
+                              + [np.full(x.n, gf if x.kind == "vec" else float(gg_sigma)) for x in self.reg])
 
     def p_split(self):
-        nf = sum(x.n for x in REGISTRY if x.kind == "vec")
-        return dict(policy=self.Pt, game_switches=Q - nf, game_functions=nf, total=self.P)
+        nf = sum(x.n for x in self.reg if x.kind == "vec")
+        return dict(policy=self.Pt, game_switches=self.Q - nf, game_functions=nf, total=self.P)
 
     def extract(self, genome, cfg):
         """Theta of the decoded game (index selection from the superset; no new values)."""
         sub = G.spec_for(cfg)
+        if cfg.offer_tk:
+            th = self._extract_tk(np.asarray(genome), cfg)
+            assert th.size == sub.P, (th.size, sub.P)
+            return th, sub
         parts = self.sb.unpack(np.asarray(genome[:self.Pb]))
         W1, b1, W2, b2, Vh, Vf, c1, V2, c2 = parts[:9]
         if not cfg.gate_syn:                       # op-head type logit is the last column;
@@ -361,7 +465,7 @@ def load_genome(path, gs):
 
 
 def conf(gs, a):
-    return {"genes": [(x.name, x.kind, list(x.choices)) for x in REGISTRY], "Q": Q, "P_theta_super": gs.Pt,
+    return {"genes": [(x.name, x.kind, list(x.choices)) for x in gs.reg], "Q": gs.Q, "P_theta_super": gs.Pt,
             "P_base": gs.Pb, "P_genome": gs.P, "P_split": gs.p_split(), "gg_sigma": a.gg_sigma,
             "gf_sigma": a.gf_sigma if a.gf_sigma > 0 else a.sigma, "margin": MARGIN,
             "q0_decodes_to": short(gs.base), "fix": fix.__doc__.split("\n")[0]}
@@ -396,4 +500,4 @@ def it_str(gs, es, cands, res, cfgs, fit_idx, K):
 def test_str(gs, th, cfgs, rts):
     return "game-gene TEST " + " ".join(
         f"size {c.H}: [{short(decode(gs.q(th), c))}] E/N {x['E'] / max(x['N'], 1):.2f} learn/fwd_dev "
-        f"{x['learn'] / x['fwd_dev']:.3f}" for c, x in zip(cfgs, rts)) + f" | P genome {gs.P} (game q {Q})"
+        f"{x['learn'] / x['fwd_dev']:.3f}" for c, x in zip(cfgs, rts)) + f" | P genome {gs.P} (game q {gs.Q})"

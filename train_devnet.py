@@ -351,7 +351,8 @@ def main():
             ss += (f" | tc E_c {r0['tc_E_c']} r mean {r0['tc_r_mean']:.4f} [{r0['tc_r_min']:.4f}, "
                    f"{r0['tc_r_max']:.4f}] wired_c {r0['tc_wired_c']} flips {r0['tc_flips']} rset "
                    f"{r0['tc_rset']} fwd_tc/fwd_dev {r0['fwd_tc'] / r0['fwd_dev']:.4f}")
-        if cfg.offer:
+        al, rs = rs, [r for r in rs if "offer_fl" in r]                 # --game-gene: some decoded games have no offers
+        if cfg.offer and rs:
             o = {k: sum(r[k] for r in rs) for k in ("offer_calls", "offer_cands", "offer_cand_in", "offer_tries",
                                                    "offer_acc", "offer_made", "offer_made_in",
                                                    "offer_refused", "offer_wire_noop", "offer_fl")}
@@ -359,12 +360,11 @@ def main():
                    f"tries {o['offer_tries']} acc {o['offer_acc']} made {o['offer_made']} made_in "
                    f"{o['offer_made_in']} refused {o['offer_refused']} wire_noop {o['offer_wire_noop']} "
                    f"offer_fl/fwd_dev {o['offer_fl'] / sum(r['fwd_dev'] for r in rs):.4f}")
-        if cfg.look:
-            from evo_devo_net.devnet.look import log_str
-            ss += log_str([r["look"] for r in rs])
-        if cfg.offer_range:
-            from evo_devo_net.devnet.reach import log_str
-            ss += log_str([r["reach"] for r in rs])
+        for key in ("look", "reach"):                               # by result: a decoded game may have it or not
+            if any(key in r for r in rs):
+                mod = __import__(f"evo_devo_net.devnet.{key}", fromlist=["log_str"])
+                ss += mod.log_str([r[key] for r in rs if key in r])
+        rs = al
         if cfg.sel_stab:
             ss += (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
@@ -382,8 +382,9 @@ def main():
 
     def pstr(rs):
         """--offer-tk, closed loop (log only): motors with a path from the input, top parent's nets and all candidates."""
-        if "paths" not in rs[0]:
+        if not any("paths" in r for r in rs[:K]):
             return ""
+        rs = [r if "paths" in r else {"paths": dict(reached="-", motors="-", ch_per_motor=float("nan"))} for r in rs]
         one = [f"{r['paths']['reached']}/{r['paths']['motors']}" for r in rs]
         return (f" | motors reached from input: top {' '.join(one[:K])} pop {' '.join(one[K:])} | top ch/motor "
                 f"{np.mean([r['paths']['ch_per_motor'] for r in rs[:K]]):.1f}")
@@ -438,7 +439,7 @@ def main():
             f"{a.rs_init}) all-best {sc.max():.4f} median {np.median(sc):.4f} "
             f"| {time.time() - t0:.0f}s")
     else:
-        theta = (gg.lift(a.init_scale * gg.sb.init(a.seed * 1000)) if gg
+        theta = (gg.fresh(a.init_scale, a.seed * 1000) if gg
                  else a.init_scale * spec.init(a.seed * 1000))
     if not start:
         es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed)
