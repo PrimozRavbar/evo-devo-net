@@ -1,0 +1,20 @@
+refine_gsc run runs/trykeep/ES_gsc_fitA_s6.log lrs 1e-3,3e-3 epochs 5 | operations, not time
+grown N 256 E 2231 E_in 507 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6183 acc_test 0.5884 ops 2.76e+10
+  grown lr 0.001 epoch 1 loss 1.946 acc_val 0.5247 acc_test 0.5057 ops 2.37e+11 | 98s
+  grown lr 0.001 epoch 2 loss 1.749 acc_val 0.5507 acc_test 0.5320 ops 4.47e+11 | 185s
+  grown lr 0.001 epoch 3 loss 1.677 acc_val 0.5294 acc_test 0.4983 ops 6.56e+11 | 271s
+  grown lr 0.001 epoch 4 loss 1.604 acc_val 0.5653 acc_test 0.5478 ops 8.65e+11 | 364s
+  grown lr 0.001 epoch 5 loss 1.559 acc_val 0.5964 acc_test 0.5773 ops 1.07e+12 | 469s
+FINAL grown N 256 E 2231 E_in 507 lr 0.001 best-by-val epoch 0 acc_val 0.6183 acc_test 0.5884 ops 2.76e+10 | before 0.5884
+grown N 256 E 2231 E_in 507 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.6183 acc_test 0.5884 ops 2.76e+10
+  grown lr 0.003 epoch 1 loss 2.694 acc_val 0.4539 acc_test 0.4409 ops 2.37e+11 | 126s
+  grown lr 0.003 epoch 2 loss 2.235 acc_val 0.4744 acc_test 0.4617 ops 4.47e+11 | 224s
+  grown lr 0.003 epoch 3 loss 2.068 acc_val 0.4743 acc_test 0.4470 ops 6.56e+11 | 303s
+  grown lr 0.003 epoch 4 loss 1.956 acc_val 0.5475 acc_test 0.5289 ops 8.65e+11 | 393s
+  grown lr 0.003 epoch 5 loss 1.876 acc_val 0.5390 acc_test 0.5278 ops 1.07e+12 | 483s
+FINAL grown N 256 E 2231 E_in 507 lr 0.003 best-by-val epoch 0 acc_val 0.6183 acc_test 0.5884 ops 2.76e+10 | before 0.5884
+CHOSEN grown: before 0.5884 after 0.5884 ops 2.76e+10
+CONTROL inswap N 256 E 2231 E_in 507 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6502 acc_test 0.6278 ops 2.76e+10
+  CONTROL inswap lr 0.001 epoch 1 loss 1.692 acc_val 0.5834 acc_test 0.5697 ops 2.37e+11 | 106s
+  CONTROL inswap lr 0.001 epoch 2 loss 1.542 acc_val 0.6223 acc_test 0.6072 ops 4.47e+11 | 188s
+STOPPED 2026-12-29 by hand: training broken for every arm (loss rises from the ridge start), no result

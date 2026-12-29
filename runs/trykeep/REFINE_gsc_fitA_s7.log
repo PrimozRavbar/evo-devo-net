@@ -1,0 +1,32 @@
+refine_gsc run runs/trykeep/ES_gsc_fitA_s7.log lrs 1e-3,3e-3 epochs 5 | operations, not time
+grown N 256 E 875 E_in 388 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5900 acc_test 0.5668 ops 2.18e+10
+  grown lr 0.001 epoch 1 loss 2.039 acc_val 0.5044 acc_test 0.4917 ops 1.58e+11 | 81s
+  grown lr 0.001 epoch 2 loss 1.889 acc_val 0.5108 acc_test 0.4907 ops 2.94e+11 | 149s
+  grown lr 0.001 epoch 3 loss 1.698 acc_val 0.5799 acc_test 0.5603 ops 4.3e+11 | 211s
+  grown lr 0.001 epoch 4 loss 1.539 acc_val 0.6209 acc_test 0.6056 ops 5.65e+11 | 275s
+  grown lr 0.001 epoch 5 loss 1.426 acc_val 0.6414 acc_test 0.6276 ops 7.01e+11 | 343s
+FINAL grown N 256 E 875 E_in 388 lr 0.001 best-by-val epoch 5 acc_val 0.6414 acc_test 0.6276 ops 7.01e+11 | before 0.5668
+grown N 256 E 875 E_in 388 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.5900 acc_test 0.5668 ops 2.18e+10
+  grown lr 0.003 epoch 1 loss 3.806 acc_val 0.4357 acc_test 0.4283 ops 1.58e+11 | 89s
+  grown lr 0.003 epoch 2 loss 3.009 acc_val 0.4649 acc_test 0.4609 ops 2.94e+11 | 157s
+  grown lr 0.003 epoch 3 loss 2.341 acc_val 0.5631 acc_test 0.5586 ops 4.3e+11 | 234s
+  grown lr 0.003 epoch 4 loss 1.793 acc_val 0.5904 acc_test 0.5756 ops 5.65e+11 | 312s
+  grown lr 0.003 epoch 5 loss 1.498 acc_val 0.6348 acc_test 0.6232 ops 7.01e+11 | 390s
+FINAL grown N 256 E 875 E_in 388 lr 0.003 best-by-val epoch 5 acc_val 0.6348 acc_test 0.6232 ops 7.01e+11 | before 0.5668
+CHOSEN grown: before 0.5668 after 0.6276 ops 7.01e+11
+CONTROL inswap N 256 E 875 E_in 388 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6243 acc_test 0.6025 ops 2.18e+10
+  CONTROL inswap lr 0.001 epoch 1 loss 1.848 acc_val 0.5811 acc_test 0.5778 ops 1.58e+11 | 89s
+  CONTROL inswap lr 0.001 epoch 2 loss 1.713 acc_val 0.5839 acc_test 0.5662 ops 2.94e+11 | 165s
+  CONTROL inswap lr 0.001 epoch 3 loss 1.546 acc_val 0.6106 acc_test 0.5873 ops 4.3e+11 | 246s
+  CONTROL inswap lr 0.001 epoch 4 loss 1.385 acc_val 0.6596 acc_test 0.6440 ops 5.65e+11 | 320s
+  CONTROL inswap lr 0.001 epoch 5 loss 1.281 acc_val 0.6760 acc_test 0.6563 ops 7.01e+11 | 397s
+FINAL CONTROL inswap N 256 E 875 E_in 388 lr 0.001 best-by-val epoch 5 acc_val 0.6760 acc_test 0.6563 ops 7.01e+11 | before 0.6025
+CONTROL inswap N 256 E 875 E_in 388 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.6243 acc_test 0.6025 ops 2.18e+10
+  CONTROL inswap lr 0.003 epoch 1 loss 3.215 acc_val 0.4591 acc_test 0.4474 ops 1.58e+11 | 92s
+  CONTROL inswap lr 0.003 epoch 2 loss 2.688 acc_val 0.4923 acc_test 0.4854 ops 2.94e+11 | 175s
+  CONTROL inswap lr 0.003 epoch 3 loss 2.116 acc_val 0.5677 acc_test 0.5596 ops 4.3e+11 | 248s
+  CONTROL inswap lr 0.003 epoch 4 loss 1.642 acc_val 0.6278 acc_test 0.6157 ops 5.65e+11 | 320s
+  CONTROL inswap lr 0.003 epoch 5 loss 1.345 acc_val 0.6724 acc_test 0.6585 ops 7.01e+11 | 389s
+FINAL CONTROL inswap N 256 E 875 E_in 388 lr 0.003 best-by-val epoch 5 acc_val 0.6724 acc_test 0.6585 ops 7.01e+11 | before 0.6025
+CHOSEN CONTROL inswap: before 0.6025 after 0.6563 ops 7.01e+11
+CONTROL sparse set 0 N 256 E 875 E_in 388 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5748 acc_test 0.5389 ops 2.18e+10
