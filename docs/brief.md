@@ -347,3 +347,5 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 - 2026-12-29 Fit size test interim, one net each: s6 A 0.5864 (E 2231), B 0.5814 (E 1565). Seeds 4-6: A 0.5739/0.6081/0.5864, B 0.5550/0.5625/0.5814.
 - 2026-12-29 (USER) Hard-exploration task = CRAFTAX-CLASSIC. "If PPO takes forever don't run it": NO own PPO run (~1B steps, >= 37 core hours for the game alone at 7.4k/s); reference = published PPO-RNN 15.3% at 1B steps (2407.04811). The Dec 23 "not viable" speed verdict was for PPO-scale training, not for ES. First step: random actions vs matched random nets vs untrained grown nets; rule + audit before.
 - 2026-12-29 (USER) Reports shorter.
+- 2026-12-29 (USER) "We need genome to work across tasks or versions of a task. Games should evolve jointly. Ok to turn it off temporarily for testing but we need to let games being explored!!!" => the next ES run scores every genome on several tasks/versions AND has the game gene on; no single-task, fixed-rule ES as the main line. Replaces the "GSC first, then other tasks" order.
+- 2026-12-29 ES_gsc_fitB_s7 own TEST, one net: gsc 0.5706 (E 1437). B seeds 4-7: 0.5550/0.5625/0.5814/0.5706.

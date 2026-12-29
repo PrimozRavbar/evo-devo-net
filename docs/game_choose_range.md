@@ -16,3 +16,8 @@ ES screen, its rule, the ES score (600 or 8000 clips) and look on/off: written a
 Reading: if the logged reach stays near 4, "ES did not move it", never "range does not help". Candidates found per draw are logged by reach.
 SIZE TEST (planned 2026-12-29, audit with the ES rule): finals evolved at 16x16 are also grown and scored at 32x32 (N 1024, ~3x P) and
  64x64 (N 4096, ~12x P), each against the sparse random net with its own counts. First measure memory and time of one 64x64 net.
+ES PLAN (USER 2026-12-29, replaces GSC-only): game gene ON (try-and-keep, look, range are genes, start = today's game) and every genome
+ scored on SHD plus GSC VERSIONS in every iteration: the 35 GSC words are split once, by a fixed seed, into groups; some groups are
+ used in the ES score, one group is never used by ES. Final test: the same genome and game, unchanged, on the unused group, on full
+ GSC and on SHD, against sparse random nets with its own counts and the yoked / inswap twins. Waterworld and Craftax: tested unchanged,
+ joined to the ES score when an untrained or evolved genome gets above the trivial policy. Rule, numbers and cost: before launch, audited.
