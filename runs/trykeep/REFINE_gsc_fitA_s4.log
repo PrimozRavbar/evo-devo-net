@@ -1,0 +1,2 @@
+refine_gsc run runs/trykeep/ES_gsc_fitA_s4.log lrs 1e-3,3e-3 epochs 5 | operations, not time
+grown N 256 E 1480 E_in 399 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5970 acc_test 0.5803 ops 2.42e+10
