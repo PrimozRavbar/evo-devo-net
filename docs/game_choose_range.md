@@ -21,3 +21,10 @@ ES PLAN (USER 2026-12-29, replaces GSC-only): game gene ON (try-and-keep, look, 
  used in the ES score, one group is never used by ES. Final test: the same genome and game, unchanged, on the unused group, on full
  GSC and on SHD, against sparse random nets with its own counts and the yoked / inswap twins. Waterworld and Craftax: tested unchanged,
  joined to the ES score when an untrained or evolved genome gets above the trivial policy. Rule, numbers and cost: before launch, audited.
+CODE AUDIT 2026-12-29 (b2db146): PASS, merged. Before any scoring: (a) each HN's OWN reach is isolated by yoked - yoked_reach (print it, not
+ final - yoked_reach), with the twins' repairs and the reach spread between HNs in the same call round; no spread = the test says nothing.
+ (b) Reach 16 finds fewer candidates (4.06 vs 4.69 per draw) and holds 13-19% fewer synapses: not a pure distance change.
+ ES PLAN needs: K 250 as a gene choice (else today's game cannot be the start), the three switches as genes, R fixed at 4 or the range
+ assert handled, scorers that accept game-gene runs, a fixed word split, per-task scaling by chance and reference, each task's own readout
+ stated, game genes counted in P, cost of all tasks counted, and a CONTROL run with a fixed game, same tasks and evaluations. Only the
+ unused word group shows transfer.
