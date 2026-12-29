@@ -1,0 +1,4 @@
+refine_gsc run runs/trykeep/ES_gsc_fitA_s6.log lrs 1e-3,3e-3 epochs 5 | operations, not time
+grown N 256 E 2231 E_in 507 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6183 acc_test 0.5885 ops 2.76e+10
+  grown lr 0.001 epoch 1 loss 2.072 acc_val 0.5079 acc_test 0.4921 ops 2.37e+11 | 70s
+  grown lr 0.001 epoch 2 loss 1.849 acc_val 0.6016 acc_test 0.5740 ops 4.47e+11 | 127s
