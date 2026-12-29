@@ -32,3 +32,15 @@ DATA {"key": "a_val_ES_gsc_look_s2_p0_k4", "theta": "40c5e0f212c28df4", "acc_val
 DATA {"key": "a_val_ES_gsc_look_s2_p0_k5", "theta": "40c5e0f212c28df4", "acc_val": 0.30666666666666664, "N": 256, "E": 251, "learn_fwd_dev": 0.7249417988039636, "sec": 1.37}
 DATA {"key": "a_val_ES_gsc_look_s2_p0_k6", "theta": "40c5e0f212c28df4", "acc_val": 0.27, "N": 256, "E": 233, "learn_fwd_dev": 0.7360383263255488, "sec": 1.5}
 DATA {"key": "a_val_ES_gsc_look_s2_p0_k7", "theta": "40c5e0f212c28df4", "acc_val": 0.3566666666666667, "N": 256, "E": 287, "learn_fwd_dev": 0.7054071465743422, "sec": 1.23}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k0", "theta": "be4d8c87186af8cf", "acc_val": 0.25666666666666665, "N": 232, "E": 175, "learn_fwd_dev": 0.7046364354425076, "sec": 1.04}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k1", "theta": "be4d8c87186af8cf", "acc_val": 0.31, "N": 252, "E": 178, "learn_fwd_dev": 0.7221545463914416, "sec": 1.22}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k2", "theta": "be4d8c87186af8cf", "acc_val": 0.26666666666666666, "N": 253, "E": 176, "learn_fwd_dev": 0.7373733781368262, "sec": 1.08}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k3", "theta": "be4d8c87186af8cf", "acc_val": 0.31666666666666665, "N": 255, "E": 182, "learn_fwd_dev": 0.715988660503555, "sec": 1.18}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k4", "theta": "be4d8c87186af8cf", "acc_val": 0.29333333333333333, "N": 255, "E": 202, "learn_fwd_dev": 0.6881440337049687, "sec": 1.16}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k5", "theta": "be4d8c87186af8cf", "acc_val": 0.3, "N": 251, "E": 176, "learn_fwd_dev": 0.7395193800218786, "sec": 1.12}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k6", "theta": "be4d8c87186af8cf", "acc_val": 0.23, "N": 255, "E": 176, "learn_fwd_dev": 0.7493082853413052, "sec": 1.27}
+DATA {"key": "a_val_ES_gsc_look_s2_p1_k7", "theta": "be4d8c87186af8cf", "acc_val": 0.34, "N": 256, "E": 182, "learn_fwd_dev": 0.7385104171083824, "sec": 1.16}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k0", "theta": "4d9a028169a6a3cb", "acc_val": 0.2633333333333333, "N": 256, "E": 357, "learn_fwd_dev": 0.7785255140099772, "sec": 1.23}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k1", "theta": "4d9a028169a6a3cb", "acc_val": 0.30666666666666664, "N": 256, "E": 300, "learn_fwd_dev": 0.781242834796521, "sec": 1.25}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k2", "theta": "4d9a028169a6a3cb", "acc_val": 0.25666666666666665, "N": 256, "E": 325, "learn_fwd_dev": 0.7857178935420318, "sec": 1.18}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k3", "theta": "4d9a028169a6a3cb", "acc_val": 0.3233333333333333, "N": 256, "E": 303, "learn_fwd_dev": 0.7634433472986926, "sec": 1.22}
