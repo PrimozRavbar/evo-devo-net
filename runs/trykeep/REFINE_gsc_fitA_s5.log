@@ -68,3 +68,4 @@ CONTROL sparse set 2 N 256 E 2022 E_in 471 lr 0.003 | epoch 0 (ridge, no backpro
   CONTROL sparse set 2 lr 0.003 epoch 1 loss 2.935 acc_val 0.4912 acc_test 0.4854 ops 2.24e+11 | 83s
   CONTROL sparse set 2 lr 0.003 epoch 2 loss 2.481 acc_val 0.5479 acc_test 0.5443 ops 4.21e+11 | 152s
   CONTROL sparse set 2 lr 0.003 epoch 3 loss 1.950 acc_val 0.6094 acc_test 0.6002 ops 6.18e+11 | 221s
+  CONTROL sparse set 2 lr 0.003 epoch 4 loss 1.501 acc_val 0.6601 acc_test 0.6478 ops 8.16e+11 | 279s
