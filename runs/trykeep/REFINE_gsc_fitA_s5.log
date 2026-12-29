@@ -69,3 +69,9 @@ CONTROL sparse set 2 N 256 E 2022 E_in 471 lr 0.003 | epoch 0 (ridge, no backpro
   CONTROL sparse set 2 lr 0.003 epoch 2 loss 2.481 acc_val 0.5479 acc_test 0.5443 ops 4.21e+11 | 152s
   CONTROL sparse set 2 lr 0.003 epoch 3 loss 1.950 acc_val 0.6094 acc_test 0.6002 ops 6.18e+11 | 221s
   CONTROL sparse set 2 lr 0.003 epoch 4 loss 1.501 acc_val 0.6601 acc_test 0.6478 ops 8.16e+11 | 279s
+  CONTROL sparse set 2 lr 0.003 epoch 5 loss 1.239 acc_val 0.6833 acc_test 0.6650 ops 1.01e+12 | 340s
+FINAL CONTROL sparse set 2 N 256 E 2022 E_in 471 lr 0.003 best-by-val epoch 5 acc_val 0.6833 acc_test 0.6650 ops 1.01e+12 | before 0.5767
+CHOSEN CONTROL sparse: before 0.5686 after 0.6834 ops 1.01e+12
+grown - CONTROL inswap: after -0.0338 | per epoch -0.0291 -0.0382 -0.1109 -0.0963 -0.0475 -0.0338
+grown - CONTROL sparse: after -0.0061 | per epoch +0.0440 -0.1473 -0.1141 -0.0729 -0.0469 -0.0061
+RESULT refine_gsc grown 0.6125 -> 0.6773 at 1.01e+12 ops | GRU (CONTROL, 1 seed) interpolated at these ops 0.7515 | inswap 0.7111 sparse 0.6834
