@@ -68,6 +68,17 @@ def shuffled(rec, K, rng):
     return out
 
 
+def spread(rec, K):
+    """Log only: (mean sd of the reach, in cells, between the HNs that drew within the same K steps; number of such rounds with
+    2 or more HNs). Sd near 0: all HNs look equally far, so shuffling the reaches among them changes nothing."""
+    b = {}
+    for e in rec:
+        if e.get("reach") is not None:
+            b.setdefault(e["t"] // K, []).append(e["reach"])
+    v = [float(np.std(x)) for x in b.values() if len(x) > 1]
+    return dict(reach_sd=float(np.mean(v)) if v else 0.0, reach_rounds=len(v))
+
+
 def stats(net):
     """Log only: draws, candidates found and tries by box radius; summed length; distance of the offered HN candidates and
     of the sources in the final net."""

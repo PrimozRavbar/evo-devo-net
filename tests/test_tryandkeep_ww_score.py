@@ -293,3 +293,34 @@ def test_seed_streams_are_disjoint():
                          (Q.VAL_STREAM, Q.VAL[0]), (Q.TEST_STREAM, Q.TEST[0])) for x in V.seeds(st, n)]
     s += [ep_seed(sd, it, 1000 + k) for sd in range(4) for it in range(40) for k in range(8)]
     assert len(set(s)) == len(s)
+
+
+def test_game_gene_runs_with_range(tmp_path, monkeypatch):
+    """Waterworld ES with evolved games: scored in the decoded game, reach twin and repairs printed."""
+    import train_devnet as D
+    from evo_devo_net.devnet import closed as C
+    V, Q = patch(monkeypatch)
+    monkeypatch.setattr(C, "N_TEST", 1)
+    monkeypatch.setattr(V, "CFG", dataclasses.replace(V.CFG, K=50))
+    old = V.theta(1)
+    np.save(tmp_path / "s_theta.npy", old)
+    blind = V.grow(old, 7)
+    monkeypatch.setattr(Q.CT, "load_theta", lambda p: (old, p))
+    monkeypatch.setattr(Q.CT, "grow", lambda p: (blind, 2))
+    fl = {k: v for k, v in dataclasses.replace(Q.es_cfg(), offer_range=1).dict().items() if v != getattr(G.Cfg(), k)}
+    fl.update({k: v for k, v in Q.RUN.items() if v not in ("", None)}, workers=1, init_theta=str(tmp_path / "s_theta.npy"), game_gene=1,
+              gg_sigma=0.01)
+    for s in (0, 1):
+        fl.update(seed=s, log=str(tmp_path / f"ES_s{s}.log"))
+        monkeypatch.setattr(sys, "argv", ["x"] + [z for k, v in fl.items() for z in ("--" + k.replace("_", "-"), str(v))])
+        D.main()
+    log = tmp_path / "score.log"
+    monkeypatch.setattr(sys, "argv", ["x", "--runs", f"{tmp_path}/ES_s0.log,{tmp_path}/ES_s1.log", "--start", f"{tmp_path}/s_theta.npy",
+                                      "--steps", "a,b,c", "--log", str(log)])
+    try:
+        Q.main()
+    finally:
+        V.GENE = None
+    t = open(log).read()
+    assert t.count("| yoked - yoked_reach ") == 2 and t.count("reach sd between HNs") == 2 and t.count("decoded game [tk8+range") == 2
+    assert "yoked_reach: short repairs" in t

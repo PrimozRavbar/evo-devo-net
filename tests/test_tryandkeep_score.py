@@ -233,4 +233,45 @@ def test_offer_range_is_read_from_the_logs(tmp_path, monkeypatch):
     for k in range(3):
         f, c, y = (u[z.format(k)] for z in ("b_ES_s0_final_k{}", "CONTROL_b_ES_s0_yoked_reach_k{}", "CONTROL_b_ES_s0_yoked_k{}"))
         assert (c["N"], c["E"], c["E_in"]) == (f["N"], f["E"], f["E_in"]) == (y["N"], y["E"], y["E_in"])
-    assert t.count("yoked_reach (not part of the rule)") == 2 and "(ii) final above yoked, wperm and inswap" in t
+        assert y["made"] == c["made"] >= y["short"] >= 0 and f["reach_rounds"] > 0 and f["reach_sd"] == y["reach_sd"]
+    assert t.count("| yoked - yoked_reach ") == 2 and t.count("reach sd between HNs") == 2 and "yoked: short repairs " in t and "(ii) final above yoked, wperm and inswap" in t
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_game_gene_runs_are_scored_in_their_decoded_game(tmp_path, monkeypatch, off):
+    """Two tasks in the ES, scored on GSC. off: finals whose evolved game has no try-and-keep, so no yoked twin."""
+    import dataclasses
+    import train_devnet as D
+    from evo_devo_net.devnet import gamegene as GG
+    Q, K, calls, spy = patch(monkeypatch)
+    monkeypatch.setenv("SEQCLS_ANY_PROTOCOL", "1")
+    spy.log = str(tmp_path / "score.log")
+    b = dataclasses.replace(Q.es_cfg(), look=1, tasks="shd,gsc")
+    gs, old = GG.GeneSpace(b), K.theta(1)[0]
+    g = gs.lift(old, GG.encode({**GG.base_values(b), "tk": 0, "model": "plain"})) if off else old
+    np.save(tmp_path / "s_theta.npy", g)
+    for s in (0, 1):
+        fl = {k: v for k, v in b.dict().items() if v != getattr(G.Cfg(), k)}
+        fl.update({k: v for k, v in Q.RUN.items() if v not in ("", None)}, workers=1, seed=s, init_theta=str(tmp_path / "s_theta.npy"),
+                  game_gene=1, gg_sigma=0.01, max_learn=0.9 if off else 2.0, log=str(tmp_path / f"ES_s{s}.log"))
+        monkeypatch.setattr(sys, "argv", ["x"] + [z for k, v in fl.items() for z in ("--" + k.replace("_", "-"), str(v))])
+        D.main()
+    monkeypatch.setattr(sys, "argv", ["x", "--runs", f"{tmp_path}/ES_s0.log,{tmp_path}/ES_s1.log", "--start", f"{tmp_path}/s_theta.npy",
+                                      "--steps", "a,b,c", "--log", spy.log])
+    keep = Q.GENE, dict(Q.GENE_ES)
+    try:
+        Q.main()                                                          # step a replays the last iteration: same scores as the ES log
+        th = np.array(units(spy.log)["a_final_ES_s0"]["theta"])
+        c = Q.play_cfg(th)[1]
+        assert (c.task, c.look, c.offer_tk) == (("gsc", 0, 0) if off else ("gsc", 1, 8)) and th.size == gs.P
+    finally:
+        Q.GENE = keep[0]
+        Q.GENE_ES.clear()
+        Q.GENE_ES.update(keep[1])
+    u, t = units(spy.log), open(spy.log).read()
+    assert t.count("decoded game [" + ("plain" if off else "tk8+look ")) == 2 and ("it has no yoked twin" in t) == off
+    f, y = u["b_ES_s0_final_k0"], u["CONTROL_b_ES_s0_yoked_k0"]
+    assert (f["N"], f["E"]) == (y["N"], y["E"]) and np.isnan(y["acc_test"]) == off and np.isnan(u["CONTROL_b_ES_s0_yoked_reach_k0"]["acc_test"])
+    assert np.isfinite(u["CONTROL_b_ES_s0_inswap_k0"]["acc_test"])
+    if off:
+        assert "(ii) above every control, in every run: FAIL" in t
