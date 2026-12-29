@@ -73,3 +73,14 @@ def test_episode_on_two_groups(monkeypatch):
     r = G.episode_seqcls(th, sp, c, 3)
     assert set(r["learn_by_task"]) == {"gsc_g1", "gsc_g5"} and r["learn"] == pytest.approx(sum(v[0] for v in r["learn_by_task"].values()))
     assert r["clip_fwd"] > 0 and r["score"] == pytest.approx(np.mean([(r[f"acc_val_{t}"] - 0.5) / 0.4 for t in ("gsc_g1", "gsc_g5")]))
+
+
+def test_refs_are_the_logged_control_numbers():
+    import re
+    from os.path import dirname, join
+    for g in GG.GROUPS:
+        e, u = (open(join(dirname(__file__), "..", "runs", "gsc_groups", f"{g}_{m}.log")).read() for m in ("esn256", "gru128_fm"))
+        best = re.search(r"RESULT.* acc_test ([\d.]+) acc_val [\d.]+ (\(rho \S+ in \S+ leak \S+\))", e)
+        sub = [x for x in e.splitlines() if "SUBSET" in x and best[2][1:-1] in x][0]
+        val = float(re.search(r"mean ([\d.]+)", sub)[1]), float(re.search(r"frozen-gru .* mean ([\d.]+)", u)[1])
+        assert SQ.REFS[g] == val and SQ.REFS_TEST[g] == (float(best[1]), float(re.search(r"best-by-val .* acc_test ([\d.]+)", u)[1]))

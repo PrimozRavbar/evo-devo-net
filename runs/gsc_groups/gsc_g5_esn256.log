@@ -1,0 +1,7 @@
+  SUBSET 600,300,10 esn gsc_g5 N 256 rho 0.9 in 1.0 leak 0.5 acc_val mean 0.6993 sd 0.0229 [0.7167, 0.7367, 0.66, 0.7233, 0.6833, 0.7133, 0.6767, 0.6833, 0.71, 0.69]
+  esn gsc_g5 N 256 rho 0.9 in 1.0 leak 0.5 acc_val 0.8568 acc_test 0.8545 alpha 1e-05 | 5s
+  SUBSET 600,300,10 esn gsc_g5 N 256 rho 0.95 in 1.0 leak 0.2 acc_val mean 0.7420 sd 0.0272 [0.76, 0.7933, 0.7133, 0.7267, 0.6933, 0.7267, 0.7467, 0.74, 0.7667, 0.7533]
+  esn gsc_g5 N 256 rho 0.95 in 1.0 leak 0.2 acc_val 0.8800 acc_test 0.8768 alpha 1e-05 | 10s
+  SUBSET 600,300,10 esn gsc_g5 N 256 rho 0.99 in 0.5 leak 0.1 acc_val mean 0.7800 sd 0.0194 [0.78, 0.7933, 0.76, 0.78, 0.7367, 0.77, 0.8, 0.7833, 0.79, 0.8067]
+  esn gsc_g5 N 256 rho 0.99 in 0.5 leak 0.1 acc_val 0.8972 acc_test 0.8925 alpha 1e-04 | 15s
+RESULT CONTROL gsc_g5 esn N 256 best-by-val acc_test 0.8925 acc_val 0.8972 (rho 0.99 in 0.5 leak 0.1) features [final, mean] fit 13222 fwd/step 153600 (dense input) | 15s
