@@ -33,6 +33,8 @@
 ## Direction (USER, 2026-12-24)
 - (USER 2026-12-29) Cheetah, Humanoid etc. may come back if needed; find new tasks; genomes must work across tasks or versions
   of a task; games evolve jointly with the policy (off only temporarily, for tests).
+- (USER 2026-12-29) Every rule of the game must evolve, candidate choice included; global connections; no low caps on N: huge N and N/P are
+  the point, development is the key. Final genomes must outperform backprop across tasks.
 - New tasks: ones that need complex neural dynamics and are hard for
   standard training (reservoir benchmarks, memory RL, spiking temporal, within-episode adaptation).
   Literature check in progress; first task not chosen yet.

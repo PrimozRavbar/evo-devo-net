@@ -25,6 +25,7 @@ genome's in_C gene is not used in xtask. Closed members: n_seed_out N_SEED_OUT m
 columns clamped to W - out_cols - 1 (as gamegene.fix for closed tasks), NVAL scored episodes in the ES fitness."""
 import numpy as np
 
+from . import chaos as CH
 from . import loco as LO
 from . import seqcls as SQ
 
@@ -34,7 +35,7 @@ LOCO_REFS = {
     "cheetah_fb": None, "cheetah_fb_pos": None, "cheetah_fb_body": None, "walker_fb": None,
     "cheetah_fb_newbody": None, "ant_fb": None, "hopper_fb": None,          # held out: never in an ES score
 }
-HELD_OUT = LO.HELD_OUT + SQ.HELD_OUT
+HELD_OUT = LO.HELD_OUT + SQ.HELD_OUT + CH.HELD_OUT
 REFS = {                                 # (RAND, BP) of the ES fitness (val)
     "shd": (0.4203, 0.6910),
     "gsc": (0.2993, 0.8327),
@@ -42,7 +43,7 @@ REFS = {                                 # (RAND, BP) of the ES fitness (val)
     "fourrooms": (0.0490, 0.5958),
     "breakout": (0.5450, 8.76),
     "freeway": (17.3333, 61.00),
-    **{g: SQ.REFS.get(g) for g in SQ.GROUPS}, **LOCO_REFS,
+    **{g: SQ.REFS.get(g) for g in SQ.GROUPS}, **LOCO_REFS, **{t: None for t in CH.TASKS},       # chaos: --xt-rank only
 }
 REFS_TEST = {**REFS, "shd": (0.6170, 0.8057), "gsc": (0.6009, 0.8871), **{g: SQ.REFS_TEST.get(g) for g in SQ.GROUPS}}
 RANDNET = {                              # CONTROL, TEST line only: best random net + trained head / ridge (max over N)
@@ -51,7 +52,7 @@ RANDNET = {                              # CONTROL, TEST line only: best random 
 }
 SEQCLS = ("shd", "gsc") + tuple(SQ.GROUPS)
 IN_C = {"shd": 5, "gsc": 5, "waterworld": 13, "fourrooms": 10, "breakout": 4, "freeway": 7,
-        **{g: 5 for g in SQ.GROUPS}, **{t: v["din"] for t, v in LO.TASKS.items()}}      # locomotion: every input HN gets every sensor
+        **{g: 5 for g in SQ.GROUPS}, **{t: v["din"] for t, v in LO.TASKS.items()}, **{t: 5 for t in CH.TASKS}}      # locomotion: every input HN gets every sensor
 NVAL = {"waterworld": 2, "fourrooms": 10, "breakout": 5, "freeway": 1, **{t: 4 for t in LO.TASKS}}    # locomotion: 2 forward + 2 backward
 N_SEED_OUT = 7
 SUBSET_STREAM = 61_000_017

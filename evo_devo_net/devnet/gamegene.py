@@ -173,7 +173,23 @@ REGISTRY_TK = [_TK.get(x.name, x) for x in REGISTRY] + [_switch(z) for z in (("t
 IDLE = dict(type=-4.0, flip=-4.0, gate=4.0)       # bias of heads a tk base does not have: drive type, no flip, gate open
 
 
+def _put_size(d, v, b):
+    d.update(H=int(d["H"] * v), W=int(d["W"] * v))
+
+
+_EVO = {"aspect": [g("aspect", (1, 2, 4), put=lambda d, v, b: d.update(H=b.H // v, W=b.W * v), get=lambda b: 1),
+                   g("size", (0.5, 1, 2, 4), put=_put_size, get=lambda b: 1)],
+        "T_d_mult": [g("T_d_mult", (0.5, 1.0, 2.0, 4.0), put=lambda d, v, b: d.update(T_d=int(round(b.T_d * v))), get=lambda b: 1.0)],
+        "M": [g("M", (4, 8, 16, 32), put=_put_m, get=lambda b: b.offer)],
+        "in_layout": [g("in_layout", ("full", "group", "space"))],
+        "range": [g("range", (0, 1), put=lambda d, x, b: d.__setitem__("offer_range", 2 * x), get=lambda b: int(b.offer_range > 0)),
+                  g("offer_tries", (2, 4, 8, 16)), g("tk_every", (8, 16, 32, 64))]}
+REGISTRY_EVO = [y for x in REGISTRY_TK for y in _EVO.get(x.name, [x])]   # --offer-range 2: grid size, growth time, candidate rules evolve
+
+
 def registry(base):
+    if base.offer_range == 2:
+        return REGISTRY_EVO
     return REGISTRY_TK if base.offer_tk else REGISTRY
 
 
@@ -241,7 +257,7 @@ def base_values(base):
 def encode(vals):
     """q that decodes to vals (categorical margin MARGIN, binaries +-MARGIN, reals exact)."""
     q = []
-    for x in REGISTRY_TK if "tk" in vals else REGISTRY:
+    for x in REGISTRY_EVO if "size" in vals else REGISTRY_TK if "tk" in vals else REGISTRY:
         v = vals[x.name]
         if x.kind == "vec":
             q += np.asarray(v, np.float64).ravel().tolist()
@@ -363,7 +379,7 @@ def decode_vals(vals, base):
 
 def model_of(cfg):
     if cfg.offer_tk:
-        return f"tk{cfg.offer}" + "+look" * cfg.look + "+range" * cfg.offer_range
+        return f"tk{cfg.offer}" + "+look" * cfg.look + ("+range" if cfg.offer_range == 1 else "+cands" * (cfg.offer_range > 0))
     return "mi" if cfg.mi else "twocomp" if cfg.twocomp else f"offer{cfg.offer}" if cfg.offer else "plain"
 
 
@@ -401,9 +417,9 @@ class GeneSpace:
             k += ext[m].size
         self.tk = None
         if base.offer_tk:                                                # tk block: dopamine row, drive row, offer / look / range
-            self.tk = G.spec_for(G.Cfg(**{**base.dict(), "look": 1, "offer_range": 1}))
+            self.tk = G.spec_for(G.Cfg(**{**base.dict(), "look": 1, "offer_range": max(base.offer_range, 1)}))
             h, sh = base.hidden, base.syn_hidden
-            n = {"dop": h, "drive": sh, "offer": self.tk.offer_init().size, "look": self.tk.n_look, "range": h + 1}
+            n = {"dop": h, "drive": sh, "offer": self.tk.offer_init().size, "look": self.tk.n_look, "range": (h + 1) * self.tk.n_rg}
             for m, z in n.items():
                 self.off["tk_" + m] = (k, k + z)
                 k += z
@@ -432,10 +448,16 @@ class GeneSpace:
         """A try-and-keep theta of any variant (with / without look, range) -> (blocks of the plain part, offer, look, range)."""
         s0 = G.spec_for(G.Cfg(**{**self.base.dict(), "look": 0, "offer_range": 0}))
         nl, nr, x = self.tk.n_look, self.base.hidden + 1, th.size - s0.P
-        if x not in (0, nl, nr, nl + nr):
+        if x not in (0, nl, nr, nl + nr) and not (self.tk.n_rg == 6 and x in (6 * nr, nl + 6 * nr)):
             raise ValueError(f"--game-gene init theta P {th.size}: not a try-and-keep theta ({s0.P} [+{nl}] [+{nr}]) or genome P {self.P}")
+        if self.tk.n_rg == 6 and x in (6 * nr, nl + 6 * nr):
+            return s0.unpack(th)[:9], th[s0.P_base:s0.P], th[s0.P:s0.P + nl] if x > 6 * nr else self.tk.look_init(), th[-6 * nr:]
         look = th[s0.P:s0.P + nl] if x >= nl else self.tk.look_init()
         rng = th[-nr:] if x in (nr, nl + nr) else np.zeros(nr)
+        if self.tk.n_rg == 6:                                # kind logits start at 0: equal shares
+            w, b = np.zeros((nr - 1, 6)), np.zeros(6)
+            w[:, 0], b[0] = rng[:-1], rng[-1]
+            rng = np.concatenate([w.ravel(), b])
         return s0.unpack(th)[:9], th[s0.P_base:s0.P], look, rng
 
     def _lift_tk(self, th):
@@ -457,7 +479,7 @@ class GeneSpace:
         e = self.sb.n_ops - 1
         n = np.r_[np.arange(e), e + 1, e + 2]
         out = [W1, t("dop"), b1, W2[:, n], b2[n], Vh, Vf[:3], t("drive"), Vf[5:7], c1, V2[:, :3], c2[:3], t("offer")]
-        out += [t("look")] * cfg.look + [t("range")] * cfg.offer_range
+        out += [t("look")] * cfg.look + [t("range")] * (cfg.offer_range > 0)
         return np.concatenate([np.asarray(x).ravel() for x in out])
 
     def fresh(self, scale, seed):

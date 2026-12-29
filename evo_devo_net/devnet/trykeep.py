@@ -25,7 +25,7 @@ from evo_devo_net.genome.policy import hash_uniform
 
 TK_FEAT = 6
 VAR0 = 1e-10                          # variance below this: constant signal, corr 0
-SPEECH = ("shd", "gsc", "gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4", "gsc_g5")
+SPEECH = ("shd", "gsc", "gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4", "gsc_g5", "l96_40_8", "l96_40_10", "l96_20_8", "l96_60_8", "l96_40_12")     # ridge readout tasks
 # --task shd | gsc | seqcls (its members): readout = ridge, no motor HNs, dopamine 0
 TK_STREAM = 733_000_003               # hash stream of the pair offsets
 
@@ -285,6 +285,7 @@ def yoked(cfg, ep_seed, rec, draw, check=True, shuffle=False):
     from . import reach as RG
     net = G.Net(cfg, ep_seed)
     assert net.rg or not shuffle
+    assert cfg.offer_range < 2, "yoked twin not built for --offer-range 2"
     reach = [e.get("reach") for e in rec]
     if shuffle:
         reach = RG.shuffled(rec, cfg.K, np.random.default_rng([778, int(ep_seed), int(draw)]))

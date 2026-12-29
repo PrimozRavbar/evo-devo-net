@@ -139,7 +139,7 @@ from .policy import CUT, DIE, DIVIDE, EDIT_SYN, EDIT_W, N_OPS, NOOP, SET_BIAS, S
 
 OBS_DIM = 16
 OFFER_M = 8                           # --offer: default candidates per full call
-OFFER_MS = (8, 16, 32)                # --offer M allowed (fixed set; --game-gene picks one)
+OFFER_MS = (4, 8, 16, 32)              # --offer M allowed (fixed set; --game-gene picks one)
 BANK_X = 9                            # obs bank extras: own state channels (4), dopamine, nbr mean x,
                                       # field, reciprocal in-sources / FI, 2-hop mean source fan-in / FI
 NM_ACTS = {"tanh": np.tanh, "relu": lambda z: np.clip(z, 0.0, 4.0), "sigmoid": lambda z: 1 / (1 + np.exp(-z)),
@@ -240,6 +240,8 @@ class Cfg:
     tk_every: int = 32                # offer_tk: one pair per block of this many steps (window = offer_tk * tk_every)
     look: int = 0                     # 1: LOOK AGAIN LATER (with --offer-tk): memory m + look interval per synapse
     offer_range: int = 0              # 1: CHOOSE RANGE (with --offer-tk): the HN head sets the reach of its candidate draw
+                                      # 2: CANDIDATES EVOLVE: + the shares of 5 candidate kinds, reach up to the whole grid
+    offer_tries: int = 4              # --offer-range 2: attempts per candidate
     look_arm: str = ""                # CONTROL twins of --look: mperm (m scrambled) | mzero (m shown as 0)
     twocomp: int = 0                  # 1: TWO-COMP slow trace c per HN (rate r, policy) + per-synapse x/c tag
     obs_off: int = 0                  # bit i: HN obs feature i is 0 (game rule; --game-gene)
@@ -291,6 +293,9 @@ def input_dim_for(cfg):
     if cfg.task == "seqcls":
         from evo_devo_net.tasks2.seqcls import input_dim
         return input_dim(cfg.tasks)
+    if cfg.task.startswith("l96_"):
+        from evo_devo_net.tasks2.chaos import TASKS
+        return TASKS[cfg.task]["din"]
     from evo_devo_net.tasks2 import closedloop as CLP
     if CLP.is_closed(cfg.task):
         return CLP.TASKS[cfg.task]["din"]
@@ -333,7 +338,7 @@ def spec_for(cfg):
     if cfg.offer_tk:                                        # TRY-AND-KEEP: one feature list for both heads
         return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=True, syn_hidden=cfg.syn_hidden,
                     syn_feat=TK.TK_FEAT, cheap_hash=bool(cfg.cheap_hash), offer=True, offer_feat=TK.TK_FEAT,
-                    look=bool(cfg.look), offer_range=bool(cfg.offer_range))
+                    look=bool(cfg.look), offer_range=cfg.offer_range)
     return Spec(obs_dim_for(cfg), cfg.FI + 1, cfg.hidden, syn=bool(cfg.syn_head),
                 syn_hidden=cfg.syn_hidden,
                 syn_feat=7 + int(cfg.w_budget > 0) + int(cfg.delay > 0) + 2 * int(cfg.stf > 0)
@@ -362,7 +367,7 @@ class Net:
         self.vec = bool(c.in_vec)
         if self.vec:
             assert c.syn_head and c.delay == 0 and not c.obs_ema, "--in-vec: syn head, no delay/ema"
-        assert c.in_layout in ("full", "retino", "group"), c.in_layout
+        assert c.in_layout in ("full", "retino", "group", "space"), c.in_layout
         if c.in_layout != "full":
             assert self.vec and c.in_C >= 1 and self.din % c.in_C == 0 and c.w_budget <= 0, \
                 "--in-layout retino/group: in_vec, din % in_C, no w_budget"
@@ -571,6 +576,8 @@ class Net:
         in_C consecutive channels k * in_C .. k * in_C + in_C - 1. Decides only which channels
         exist; values are the newborn's random init and later policy edits."""
         c = self.cfg
+        if c.in_layout == "space":           # the in_C channels around y * din / H (ring): nearby rows read nearby channels
+            return (int(y) * self.din // c.H + np.arange(c.in_C) - c.in_C // 2) % self.din
         nu = self.din // c.in_C
         k = (int(y) * c.in_cols + int(xx)) % nu
         if c.in_layout == "group":
@@ -1428,6 +1435,12 @@ class Net:
             return np.zeros(0, np.int64)
         return self.retino_idx(y, xx) if c.in_layout != "full" else np.arange(self.din)
 
+    def rg_alive(self, t):
+        """Ids of the living HNs at the start of the draws of step t (--offer-range 2, global candidates)."""
+        if getattr(self, "_rg_al", (None,))[0] != t:
+            self._rg_al = (t, np.flatnonzero(self.alive))
+        return self._rg_al[1]
+
     def _offer_cands(self, i, t, lam=None):
         """--offer game rule: draw up to M candidates for HN i (no decision): 4 uniform cells of the
         local box, 2 long-range cells ~ exp(-d/OFFER_LAM) (SEL-STAB ring draw), 2 input channels
@@ -1510,7 +1523,8 @@ class Net:
         rows, kinds, js, feats = [], [], [], []
         iv = spec.look_draw(theta, h) if self.lk else None
         if self.rg:
-            self.rg_now, lam = {}, RG.length(spec.range_z(theta, h))
+            self.rg_now, lam = {}, RG.length(spec.range_z(theta, h), self)
+            kp = spec.kind_p(theta, h) if c.offer_range == 2 else None
         ofl = pfl = 0.0
         for r, i in enumerate(ids):
             if self.lk:                                     # --look: only when this HN's draw is due
@@ -1518,7 +1532,7 @@ class Net:
                     continue
                 LK.set_draw(self, i, iv[r])
             if self.rg:                                     # --offer-range: the HN's own reach
-                cands, tries, fl = self._offer_cands(int(i), t, lam[r])
+                cands, tries, fl = self._offer_cands(int(i), t, lam[r]) if kp is None else RG.kinds_draw(self, int(i), t, lam[r], kp[r])
                 fl += RG.drew(self, i, lam[r], cands, tries)
             else:
                 cands, tries, fl = self._offer_cands(int(i), t)

@@ -13,10 +13,12 @@ import dataclasses
 import numpy as np
 
 from evo_devo_net.genome.es import centred_ranks
+from evo_devo_net.tasks2 import chaos as CH
 from evo_devo_net.tasks2 import closedloop as CLP
 from evo_devo_net.tasks2 import loco as LO
 from evo_devo_net.tasks2 import xtask as XT
 
+from . import chaos_game as CG
 from . import closed as CL
 from . import game as G
 from . import look as LK
@@ -30,7 +32,7 @@ def member_cfg(cfg, t):
     io = dict(task=t, in_C=XT.IN_C[t])
     if t in XT.SEQCLS:
         io.update(task="seqcls", tasks=t)
-    else:
+    elif t not in CH.TASKS:
         io.update(n_seed_out=max(XT.N_SEED_OUT, CLP.TASKS[t]["n_out"]), out_cols=1, n_val=XT.NVAL[t],
                   in_cols=max(1, min(cfg.in_cols, cfg.W - 2)))
     return dataclasses.replace(cfg, **io)
@@ -46,7 +48,7 @@ def member_episode(theta, spec, cfg, t, ep_seed, test=False):
         s0 = o.get(f"step0_acc_test_{t}")
         o["N"], o["E"] = o[f"N_{t}"], o[f"E_{t}"]
     else:
-        o = CL.episode_closed(theta, spec, c, ep_seed, test=test)
+        o = (CG.episode_chaos if t in CH.TASKS else CL.episode_closed)(theta, spec, c, ep_seed, test=test)
         raw = o["ret_val"]
         rt = o.get("ret_test")
         s0 = o.get("step0_ret_test")

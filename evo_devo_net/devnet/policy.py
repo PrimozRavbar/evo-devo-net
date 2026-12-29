@@ -169,12 +169,13 @@ class Spec:
             # per look: m into hidden 2 sh, 2 outputs 2 (2 sh + 1), tanh of m 1, interval bin 5
             self.syn_flops += 2 * sh + 2 * (2 * sh + 1) + 1 + 5
             self.flops += 2 * hidden + 1 + 5                # per HN call: 1 output, interval bin
-        self.rg = bool(offer_range)                          # --offer-range: APPENDED last: HN-head output z (hidden, 1) + (1,)
+        self.rg = int(offer_range)                           # --offer-range: APPENDED last: HN-head output z (hidden, 1) + (1,); 2: + 5 kind logits
+        self.n_rg = {0: 0, 1: 1, 2: 6}[self.rg]
         if self.rg:
             assert offer and syn, "--offer-range: syn, offer"
-            self.shapes += [(hidden, 1), (1,)]              # charged per draw (devnet/reach.py)
+            self.shapes += [(hidden, self.n_rg), (self.n_rg,)]  # charged per draw (devnet/reach.py)
         self.P = sum(int(np.prod(s)) for s in self.shapes)
-        n_rg = (hidden + 1) * self.rg
+        n_rg = (hidden + 1) * self.n_rg
         self.older = {self.P - n_rg, self.P - n_rg - self.n_look} - {self.P}      # P of the game without --offer-range / --look
         self.n_mi = self.P - self.P_base                     # appended params (--mi / --offer / --twocomp)
 
@@ -228,12 +229,19 @@ class Spec:
 
     def tail_init(self):
         """Declared init of what --look and then --offer-range append (--offer-range: all 0, so the fixed draw)."""
-        return np.concatenate([self.look_init(), np.zeros((self.hidden + 1) * self.rg)])
+        return np.concatenate([self.look_init(), np.zeros((self.hidden + 1) * self.n_rg)])
 
     def range_z(self, theta, h):
         """--offer-range: z (n,) of the HNs with hidden rows h."""
         W, b = self.unpack(theta)[-2:]
         return h @ W[:, 0] + b[0]
+
+    def kind_p(self, theta, h):
+        """--offer-range 2: shares (n, 5) of the candidate kinds near, far, global, friend, input (softmax)."""
+        W, b = self.unpack(theta)[-2:]
+        z = h @ W[:, 1:] + b[1:]
+        e = np.exp(z - z.max(1, keepdims=True))
+        return e / e.sum(1, keepdims=True)
 
     def look_draw(self, theta, h):
         """--look: interval index (n,) until the HN draws candidates again."""
@@ -247,6 +255,10 @@ class Spec:
         th = np.asarray(th, np.float64).ravel()
         if th.size == self.P:
             return th
+        if self.rg == 2 and th.size == self.P - 5 * (self.hidden + 1):      # --offer-range 1: z kept, kind logits 0 (equal shares)
+            k, w, b = th.size - self.hidden - 1, np.zeros((self.hidden, 6)), np.zeros(6)
+            w[:, 0], b[0] = th[k:-1], th[-1]
+            return np.concatenate([th[:k], w.ravel(), b])
         if th.size in self.older:
             return np.concatenate([th, self.tail_init()[th.size - self.P:]])
         if (self.mi or self.offer or self.tc) and th.size == self.P_base:
