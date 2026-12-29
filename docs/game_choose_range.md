@@ -1,0 +1,14 @@
+CHOOSE RANGE (--offer-range 1). USER approved 2026-12-29: each HN chooses how far away it looks for partners. DRAFT, design audit pending.
+Why: the fixed distance rule of the offer draw is the best-supported cause of random partners beating grown ones on GSC
+(RANGE_gsc.log: +0.032 / +0.015); on Waterworld whole-grid offers reach 63% of motors instead of 36%.
+RULE. On top of TRY-AND-KEEP (works with and without --look 1). The policy's HN head gets ONE more output z, read at every call
+ that draws candidates: s = 4^tanh(z); local box radius = round(4 s), long-range length = 4 s, both limited to the grid. So 1 to 16
+ cells, z = 0 is exactly today's draw. The HN still cannot pick a partner by place: it only sets the reach, then accepts or refuses
+ each offered candidate from its local features as before. DIVIDE and all observations keep their radius.
+ Start: weights of the new output 0, so the start is today's game; ES moves them. No bonus or fee for near or far.
+ Cost: the extra output and every extra draw attempt are charged to the learn cost. No new observation.
+ Logged: distribution of the chosen reach, mean partner distance.
+TASKS: GSC and Waterworld.
+CONTROLS for the ES screen: the same game with fixed range (runs exist), yoked, wperm, inswap, sparse random with own counts.
+NOT claimed by a gain alone: that specific partners matter. That still needs yoked AND inswap beaten in every run.
+ES screen, its rule, the ES score (600 or 8000 clips) and look on/off: written after SCORE_gsc_look and SCORE_gsc_fit, before launch.
