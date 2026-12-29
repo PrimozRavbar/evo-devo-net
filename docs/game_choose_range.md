@@ -14,3 +14,5 @@ CONTROLS for the ES screen: recorded reaches shuffled among HNs (does each HN's 
 NOT claimed by a gain alone: that specific partners matter. That still needs yoked AND inswap beaten in every run.
 ES screen, its rule, the ES score (600 or 8000 clips) and look on/off: written after SCORE_gsc_look and SCORE_gsc_fit, before launch.
 Reading: if the logged reach stays near 4, "ES did not move it", never "range does not help". Candidates found per draw are logged by reach.
+SIZE TEST (planned 2026-12-29, audit with the ES rule): finals evolved at 16x16 are also grown and scored at 32x32 (N 1024, ~3x P) and
+ 64x64 (N 4096, ~12x P), each against the sparse random net with its own counts. First measure memory and time of one 64x64 net.
