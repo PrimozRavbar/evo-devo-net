@@ -22,3 +22,7 @@ CONTROL inswap N 256 E 2022 E_in 471 lr 0.001 | epoch 0 (ridge, no backprop) acc
   CONTROL inswap lr 0.001 epoch 5 loss 1.071 acc_val 0.7214 acc_test 0.7052 ops 1.01e+12 | 396s
 FINAL CONTROL inswap N 256 E 2022 E_in 471 lr 0.001 best-by-val epoch 5 acc_val 0.7214 acc_test 0.7052 ops 1.01e+12 | before 0.6416
 CONTROL inswap N 256 E 2022 E_in 471 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.6599 acc_test 0.6416 ops 2.66e+10
+  CONTROL inswap lr 0.003 epoch 1 loss 3.104 acc_val 0.4544 acc_test 0.4387 ops 2.24e+11 | 93s
+  CONTROL inswap lr 0.003 epoch 2 loss 2.426 acc_val 0.6133 acc_test 0.6012 ops 4.21e+11 | 169s
+  CONTROL inswap lr 0.003 epoch 3 loss 1.878 acc_val 0.6518 acc_test 0.6339 ops 6.18e+11 | 247s
+  CONTROL inswap lr 0.003 epoch 4 loss 1.390 acc_val 0.6854 acc_test 0.6672 ops 8.16e+11 | 325s

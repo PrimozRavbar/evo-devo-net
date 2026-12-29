@@ -17,3 +17,9 @@ CHOSEN grown: before 0.5668 after 0.6276 ops 7.01e+11
 CONTROL inswap N 256 E 875 E_in 388 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.6243 acc_test 0.6025 ops 2.18e+10
   CONTROL inswap lr 0.001 epoch 1 loss 1.848 acc_val 0.5811 acc_test 0.5778 ops 1.58e+11 | 89s
   CONTROL inswap lr 0.001 epoch 2 loss 1.713 acc_val 0.5839 acc_test 0.5662 ops 2.94e+11 | 165s
+  CONTROL inswap lr 0.001 epoch 3 loss 1.546 acc_val 0.6106 acc_test 0.5873 ops 4.3e+11 | 246s
+  CONTROL inswap lr 0.001 epoch 4 loss 1.385 acc_val 0.6596 acc_test 0.6440 ops 5.65e+11 | 320s
+  CONTROL inswap lr 0.001 epoch 5 loss 1.281 acc_val 0.6760 acc_test 0.6563 ops 7.01e+11 | 397s
+FINAL CONTROL inswap N 256 E 875 E_in 388 lr 0.001 best-by-val epoch 5 acc_val 0.6760 acc_test 0.6563 ops 7.01e+11 | before 0.6025
+CONTROL inswap N 256 E 875 E_in 388 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.6243 acc_test 0.6025 ops 2.18e+10
+  CONTROL inswap lr 0.003 epoch 1 loss 3.215 acc_val 0.4591 acc_test 0.4474 ops 1.58e+11 | 92s
