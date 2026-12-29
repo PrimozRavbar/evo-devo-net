@@ -1,0 +1,4 @@
+fit_test_score seeds [4, 5, 6, 7] nets 10 fit 8000 n_val 3000 | validation only
+DATA {"key": "start_k0", "theta": "997a983e4550a54a", "acc": 0.551, "N": 256, "E": 856, "learn_fwd_dev": 1.4686690171735275}
+DATA {"key": "start_k1", "theta": "997a983e4550a54a", "acc": 0.5306666666666666, "N": 256, "E": 882, "learn_fwd_dev": 1.436372551270404}
+DATA {"key": "start_k2", "theta": "997a983e4550a54a", "acc": 0.5503333333333333, "N": 256, "E": 857, "learn_fwd_dev": 1.4551755807539728}
