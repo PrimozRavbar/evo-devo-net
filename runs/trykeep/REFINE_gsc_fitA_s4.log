@@ -54,3 +54,9 @@ CONTROL sparse set 1 N 256 E 1480 E_in 399 lr 0.003 | epoch 0 (ridge, no backpro
   CONTROL sparse set 1 lr 0.003 epoch 1 loss 1.972 acc_val 0.5628 acc_test 0.5614 ops 1.91e+11 | 88s
   CONTROL sparse set 1 lr 0.003 epoch 2 loss 1.750 acc_val 0.5952 acc_test 0.5746 ops 3.57e+11 | 166s
   CONTROL sparse set 1 lr 0.003 epoch 3 loss 1.500 acc_val 0.6265 acc_test 0.6103 ops 5.24e+11 | 242s
+  CONTROL sparse set 1 lr 0.003 epoch 4 loss 1.287 acc_val 0.6697 acc_test 0.6549 ops 6.91e+11 | 324s
+  CONTROL sparse set 1 lr 0.003 epoch 5 loss 1.168 acc_val 0.6791 acc_test 0.6702 ops 8.57e+11 | 401s
+FINAL CONTROL sparse set 1 N 256 E 1480 E_in 399 lr 0.003 best-by-val epoch 5 acc_val 0.6791 acc_test 0.6702 ops 8.57e+11 | before 0.5695
+CONTROL sparse set 2 N 256 E 1480 E_in 399 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5944 acc_test 0.5773 ops 2.42e+10
+  CONTROL sparse set 2 lr 0.001 epoch 1 loss 1.900 acc_val 0.5469 acc_test 0.5424 ops 1.91e+11 | 89s
+  CONTROL sparse set 2 lr 0.001 epoch 2 loss 1.718 acc_val 0.5672 acc_test 0.5624 ops 3.57e+11 | 157s

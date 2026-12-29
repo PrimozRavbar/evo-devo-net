@@ -23,3 +23,10 @@ CONTROL inswap N 256 E 875 E_in 388 lr 0.001 | epoch 0 (ridge, no backprop) acc_
 FINAL CONTROL inswap N 256 E 875 E_in 388 lr 0.001 best-by-val epoch 5 acc_val 0.6760 acc_test 0.6563 ops 7.01e+11 | before 0.6025
 CONTROL inswap N 256 E 875 E_in 388 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.6243 acc_test 0.6025 ops 2.18e+10
   CONTROL inswap lr 0.003 epoch 1 loss 3.215 acc_val 0.4591 acc_test 0.4474 ops 1.58e+11 | 92s
+  CONTROL inswap lr 0.003 epoch 2 loss 2.688 acc_val 0.4923 acc_test 0.4854 ops 2.94e+11 | 175s
+  CONTROL inswap lr 0.003 epoch 3 loss 2.116 acc_val 0.5677 acc_test 0.5596 ops 4.3e+11 | 248s
+  CONTROL inswap lr 0.003 epoch 4 loss 1.642 acc_val 0.6278 acc_test 0.6157 ops 5.65e+11 | 320s
+  CONTROL inswap lr 0.003 epoch 5 loss 1.345 acc_val 0.6724 acc_test 0.6585 ops 7.01e+11 | 389s
+FINAL CONTROL inswap N 256 E 875 E_in 388 lr 0.003 best-by-val epoch 5 acc_val 0.6724 acc_test 0.6585 ops 7.01e+11 | before 0.6025
+CHOSEN CONTROL inswap: before 0.6025 after 0.6563 ops 7.01e+11
+CONTROL sparse set 0 N 256 E 875 E_in 388 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5748 acc_test 0.5389 ops 2.18e+10
