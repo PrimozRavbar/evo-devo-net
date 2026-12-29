@@ -36,3 +36,7 @@ first member; if learn/fwd_dev there is at or over --max-learn it is ineligible 
 others are played (and stopped once one is over). Only eligible genomes are ranked, so the ranks do not depend on which members an
 ineligible genome happened to play; ineligible genomes come last, as before. No limit on N; the games, the policy and the costs counted for
 what was played do not change. The runs switch at a checkpoint, between iterations.
+Audit: PASS after one fix (a single eligible genome got NaN ranks; fixed, tested). Not exactly as before: without the ineligible genomes in
+the ranking the order of the eligible ones can change, and with fewer than 4 eligible the ineligible ones follow in list order. The logged
+cum cost, pop N and worst ratio of ineligible genomes can vary with timing. Switch: each run's log has a second config line and "resume ...
+at it <k>" where --skip-costly 1 starts. Runs behind a claim (>= 4 seeds) use one rule from iteration 0.

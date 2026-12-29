@@ -240,6 +240,16 @@ def run_skip(pool, jobs, xcfg, limit):
     return [XTG.merge([t for t in ts if t in g], [g[t][0] for t in ts if t in g], next(iter(g.values()))[1], j[2]) for j, g in zip(jobs, got)]
 
 
+def eligible_ranks(res, limit, dead=0.0):
+    """--skip-costly: rank scores among the genomes below the limit only; the others get the lowest score. One eligible genome: 0."""
+    from evo_devo_net.devnet import xtask as XTG
+    ok = [j for j, x in enumerate(res) if GGM.worst_ratio([x]) < limit]
+    sc = np.full(len(res), -0.5)
+    if ok:
+        sc[ok] = XTG.rank_scores([res[j] for j in ok], len(ok), dead) if len(ok) > 1 else 0.0
+    return sc
+
+
 def run(pool, jobs, xcfg=None, limit=0.0):
     """xcfg (--task xtask): every member of an evaluation is its own job, so one slow genome keeps all workers busy; same results.
     limit > 0 (--skip-costly 1): run_skip."""
@@ -539,11 +549,8 @@ def main():
         sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
         if cfg.xt_rank:
             from evo_devo_net.devnet import xtask as XTG
-            if a.skip_costly:                                 # ranks among the eligible genomes only; the others get the lowest score
-                ok = [j for j, x in enumerate(res) if GGM.worst_ratio([x]) < a.max_learn]
-                sc = np.full(len(cands), -0.5)
-                if ok:
-                    sc[ok] = XTG.rank_scores([res[j] for j in ok], len(ok), a.xt_dead)
+            if a.skip_costly:
+                sc = eligible_ranks(res, a.max_learn, a.xt_dead)
             else:
                 sc = XTG.rank_scores(res, len(cands), a.xt_dead)
         top = res[:K]                                         # last generation's top parent (first size)

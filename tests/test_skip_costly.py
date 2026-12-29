@@ -30,6 +30,15 @@ def test_skip(monkeypatch):
     assert [GG.worst_ratio([r]) >= 2 for r in a] == [GG.worst_ratio([r]) >= 2 for r in b] == [True, False, True, True, False]
 
 
+def test_ranks_with_few_eligible_genomes():
+    def pop(cost):
+        return [dict(learn_by_task={"l96_40_8": (c, 1.0)}, members=["l96_40_8"], raw_l96_40_8=float(j)) for j, c in enumerate(cost)]
+    for cost, best in (((9, 1, 9), 1), ((1, 9, 1), 2), ((1, 1, 1), 2)):
+        sc = GG.eligible_scores(T.eligible_ranks(pop(cost), 2.0), cost, 2.0)
+        assert np.isfinite(sc).all() and np.argsort(-sc, kind="stable")[0] == best
+    assert np.isfinite(T.eligible_ranks(pop((9, 9)), 2.0)).all()
+
+
 def test_fan_out_counts_after_deaths():
     from test_cands_evolve import grown
     net = grown()[0]
