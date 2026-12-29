@@ -35,6 +35,7 @@ from evo_devo_net.genome.es import ep_seed, noise  # noqa: E402
 from evo_devo_net.tasks2 import closedloop as CLP  # noqa: E402
 
 CFG = W.CFG
+GENE = None                                                # GeneSpace of --game-gene runs (their genome holds the game), or None
 N_POL, SIGMA = 24, 0.05
 SEL, NOISE, SIGHT = (6, 3), (6, 10), (6, 3)                # (developments, episodes per net)
 SEL_STREAM, NOISE_STREAM, SIGHT_STREAM = 990_011, 990_012, 990_013     # first argument of ep_seed; ES runs use --seed
@@ -55,9 +56,11 @@ def theta(p, seed=4848, n1=N_POL // 2):
 
 def grow(th, seed):
     """One development; decisions recorded for the yoked twin."""
-    net = G.Net(CFG, seed)
-    net.rec = []
-    C.live(net, CLP.make("waterworld", G.data_seeds(seed)[0]), CFG.T_d, None, 2, th, G.spec_for(CFG))
+    th, c, sp = GENE.resolve(th, CFG) if GENE is not None else (th, CFG, G.spec_for(CFG))
+    assert not c.lifelong, "the decoded game keeps the policy running while it is scored: these scorers play frozen nets"
+    net = G.Net(c, seed)
+    net.rec = [] if c.offer_tk else None
+    C.live(net, CLP.make("waterworld", G.data_seeds(seed)[0]), c.T_d, None, 2, th, sp)
     return net
 
 
@@ -157,9 +160,9 @@ def main():
     ap.add_argument("--every", type=int, default=5)
     a = ap.parse_args()
     if a.run:                                               # sight: the game the run played
-        from tryandkeep_score import logged_range
-        global CFG
-        CFG = dataclasses.replace(CFG, offer_range=logged_range([a.run]))
+        from tryandkeep_score import logged_gene, logged_range
+        global CFG, GENE
+        GENE, CFG = logged_gene([a.run], dataclasses.replace(CFG, offer_range=logged_range([a.run])))
     log = S.K.Log(a.log)
     cfg = json.dumps({k: v for k, v in CFG.dict().items() if v != getattr(G.Cfg(), k)})
     old = [x for x in open(a.log) if x.startswith("tryandkeep_ww ")]

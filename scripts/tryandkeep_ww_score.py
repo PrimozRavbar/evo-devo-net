@@ -40,9 +40,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import closed_twins as CT  # noqa: E402
 import tryandkeep_speech_ctl as T  # noqa: E402
 import tryandkeep_ww as V  # noqa: E402
-from tryandkeep_score import logged_range, sha, ttest  # noqa: E402
+import tryandkeep_score as TS  # noqa: E402
+from tryandkeep_score import logged_gene, logged_range, no_twin, sha, ttest  # noqa: E402
 from evo_devo_net.devnet import closed as C  # noqa: E402
 from evo_devo_net.devnet import game as G  # noqa: E402
+from evo_devo_net.devnet import reach as RG  # noqa: E402
 from evo_devo_net.devnet import trykeep as TK  # noqa: E402
 from evo_devo_net.devnet.paths import depths, edges, layerswap  # noqa: E402
 from evo_devo_net.genome.es import ep_seed  # noqa: E402
@@ -61,7 +63,7 @@ RANGE_ARM = "yoked_reach"                                  # --offer-range runs 
 
 
 def arms():
-    return ARMS + ((RANGE_ARM,) if V.CFG.offer_range else ())
+    return ARMS + ((RANGE_ARM,) if V.CFG.offer_range or V.GENE is not None else ())
 
 
 def es_cfg():
@@ -73,7 +75,8 @@ def read_run(path, start):
     lines = open(path).read().splitlines()
     c0 = max(i for i, x in enumerate(lines) if x.startswith("config "))
     conf, body = {**G.Cfg().dict(), **json.loads(lines[c0][7:])}, lines[c0:]    # a field newer than the log = its default
-    want = {**{k: v for k, v in es_cfg().dict().items() if k != "offer"}, **RUN}      # --offer is logged as its constants
+    want = {**{k: v for k, v in es_cfg().dict().items() if k != "offer"}, **RUN,
+            **({"game_gene": conf["game_gene"]} if V.GENE is not None else {})}      # --offer is logged as its constants
     bad = {k: (conf[k], v) for k, v in want.items() if (tuple(conf[k]) if isinstance(v, tuple) else conf[k]) != v}
     assert not bad and conf["offer"]["M"] == V.CFG.offer, f"{path}: flags differ from the rule: {bad}"
     assert os.path.basename(conf["init_theta"]) == os.path.basename(start), f"{path}: started from {conf['init_theta']}"
@@ -193,9 +196,13 @@ def test_unit(log, runs, th, seed, k, arm=None):
     refuse_test(log, runs)
     net, out = V.grow(th, seed), {}
     q = V.S.cost(net)["learn_fwd_dev"]                      # controls: the cost of the development they come from
+    if net.rg:
+        out.update(RG.spread(net.rec, net.cfg.K))
+    if arm and no_twin(net.cfg, arm):                       # --game-gene: the evolved game has no such twin -> never "beaten"
+        return dict(theta=sha(th), ret=float("nan"), each=[], learn_fwd_dev=q, no_twin=True, **T.stats(net), **V.paths(net), **out)
     if arm in ("yoked", RANGE_ARM):
         net = TK.yoked(net.cfg, seed, net.rec, k, shuffle=arm == RANGE_ARM)
-        out = dict(net.yk)
+        out.update(net.yk)
     elif arm == "wperm":
         A = np.flatnonzero(net.alive)
         out["wperm_cannot"] = int((((net.src[A] < net.cap).sum(1) < 2) & ((net.wu[A] != 0).sum(1) < 2)).sum())
@@ -269,9 +276,17 @@ def step_c(log, runs):
             w.append(p <= ALPHA)
             log.say(f"CONTROL {n} {a}: {show(x)} | final - {a} {g:+.2f} p {p:.4f} -> beaten: {w[-1]}")
         two.append(all(w))
-        for a in arms()[len(ARMS):]:
-            x = f"CONTROL_b_{n}_{a}"
-            log.say("CONTROL {} {} (not part of the rule): {} | final - {} {:+.2f} p {:.4f}".format(n, a, show(x), a, *ttest(f, get(x))))
+        if RANGE_ARM in arms():
+            y, z = get(f"CONTROL_b_{n}_yoked"), get(f"CONTROL_b_{n}_{RANGE_ARM}")
+            log.say("CONTROL {} {} (not part of the rule): {} | yoked - {} {:+.4f} p {:.4f} (does each HN's OWN reach matter)".format(
+                n, RANGE_ARM, show(f"CONTROL_b_{n}_{RANGE_ARM}"), RANGE_ARM, *ttest(y, z)))
+            log.say(f"INFO {n}: " + TS.reach_line(log, n, K, arms()))
+        else:
+            log.say(f"INFO {n}: {TS.repairs(log, n, K, arms())}")
+        if V.GENE is not None:
+            from evo_devo_net.devnet import gamegene as GGM
+            c = V.GENE.resolve(np.array(log.d[f"a_final_{n}"]["theta"]), V.CFG)[1]
+            log.say(f"INFO {n}: decoded game [{GGM.short(c)}]" + (" | it has no yoked twin: (ii) cannot pass" if no_twin(c, "yoked") else ""))
         same = sum(log.d[f"b_{n}_final_k{k}"]["each"] == log.d[f"CONTROL_b_{n}_zeroed_k{k}"]["each"] for k in range(K))
         x = f"CONTROL_b_{n}_layerswap"
         sh = get(x, "stuck")
@@ -307,7 +322,9 @@ def main():
     files, st = a.runs.split(","), a.steps.split(",")
     assert os.path.abspath(a.log) not in map(os.path.abspath, files + [a.blind]) and set(st) <= set("abc")
     V.CFG = dataclasses.replace(V.CFG, offer_range=logged_range(files))
-    start = G.spec_for(V.CFG).map_theta(np.load(a.start))                 # --offer-range: an older start genome is mapped as the ES did
+    V.GENE, V.CFG = logged_gene(files, V.CFG)
+    start = np.load(a.start)                                # an older start genome is mapped as the ES did
+    start = V.GENE.lift(start) if V.GENE is not None else G.spec_for(V.CFG).map_theta(start)
     runs = [read_run(p, a.start) for p in files]
     assert len({r["name"] for r in runs}) == len(runs) == len({r["seed"] for r in runs}), "ES runs must differ"
     es = {ep_seed(r["seed"], i, 1000 + k) for r in runs for i in range(RUN["iters"]) for k in range(RUN["eval_seeds"])}

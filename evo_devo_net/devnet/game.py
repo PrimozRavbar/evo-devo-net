@@ -2797,6 +2797,9 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
         agg["readout"] += ev["readout_flops"] + o["N"] * k * ev["T"]
         out.update({f"acc_val_{t}": ev["acc_val"], f"N_{t}": o["N"], f"E_{t}": o["E"],
                     f"norm_{t}": SQ.norm(t, ev["acc_val"])})
+        out.setdefault("learn_by_task", {})[t] = (o["learn"], o["fwd_dev"])
+        out.setdefault("clip_fwd", 0.0)
+        out["clip_fwd"] += fwd_step * ev["T"]               # forward passes of the scored clips (part of fwd)
         sv.append(SQ.norm(t, ev["acc_val"]))
         if test:
             out[f"acc_test_{t}"] = ev["acc_test"]

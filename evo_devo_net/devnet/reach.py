@@ -1,7 +1,8 @@
 """Game CHOOSE RANGE (docs/game_choose_range.md): --offer-range 1 on top of --offer 8 --offer-tk P, with or without --look 1.
 Off by default. The HN head has one more output z, read whenever the HN draws candidates: s = 4^tanh(z); local box radius =
 round(4 s), long-range length = 4 s, so 1 to 16 cells at every grid size (cells outside the grid are never drawn: the box is
-cut at the border, a long-range try that lands outside fails, as before). z = 0 is the fixed draw. Everything else of the
+cut at the border, a long-range try that lands outside fails, as before). z = 0 is the fixed draw of the default radius R = 4
+(--game-gene can evolve R, which then only moves DIVIDE and the density observation). Everything else of the
 draw (4 / 2 / 2 split, 4 tries per candidate, input channels, random numbers), DIVIDE and all observations are unchanged.
 Declared start: the weights and the bias of the new output are 0.
 COST (all in cnt["pol"], split in cnt["rg_fl"]), per draw: output 2 hidden + 1; tanh and power 16; scaling and rounding 4;
@@ -16,7 +17,7 @@ R_MAX = 16
 
 def init(net):
     c = net.cfg
-    assert net.tk and c.R == R0, "--offer-range needs --offer-tk and radius 4"
+    assert net.tk, "--offer-range needs --offer-tk"
     net.rg_now = {}                                         # reach of the HNs that draw at the current call (for the recording)
     k = R_MAX + 1                                           # by box radius 0..16
     net.cnt.update(rg_fl=0.0, rg_draws=np.zeros(k, np.int64), rg_cands=np.zeros(k, np.int64), rg_tries=np.zeros(k, np.int64),
@@ -65,6 +66,17 @@ def shuffled(rec, K, rng):
         for a, b in zip(v, rng.permutation(v)):
             out[a] = rec[b]["reach"]
     return out
+
+
+def spread(rec, K):
+    """Log only: (mean sd of the reach, in cells, between the HNs that drew within the same K steps; number of such rounds with
+    2 or more HNs). Sd near 0: all HNs look equally far, so shuffling the reaches among them changes nothing."""
+    b = {}
+    for e in rec:
+        if e.get("reach") is not None:
+            b.setdefault(e["t"] // K, []).append(e["reach"])
+    v = [float(np.std(x)) for x in b.values() if len(x) > 1]
+    return dict(reach_sd=float(np.mean(v)) if v else 0.0, reach_rounds=len(v))
 
 
 def stats(net):

@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tryandkeep_speech as S  # noqa: E402
 import tryandkeep_speech_ctl as T  # noqa: E402
 from evo_devo_net.devnet import game as G  # noqa: E402
+from evo_devo_net.devnet import reach as RG  # noqa: E402
 from evo_devo_net.devnet import trykeep as TK  # noqa: E402
 from evo_devo_net.genome.es import EliteGA, ep_seed  # noqa: E402
 from evo_devo_net.tasks2 import seqcls as SQ  # noqa: E402
@@ -46,11 +47,12 @@ ARMS = ("yoked", "wperm", "inswap")
 SEC = dict(a=2.0, b=10.0)                                   # per unit, measured on 1 loaded core (GSC, N ~100)
 
 
-RANGE_ARM = "yoked_reach"                                  # --offer-range runs only: yoked twin with the reaches shuffled among HNs
+GENE = None                                                # GeneSpace of --game-gene runs, or None
+RANGE_ARM = "yoked_reach"                                  # --offer-range runs: yoked twin with the reaches shuffled among HNs
 
 
 def arms():
-    return ARMS + ((RANGE_ARM,) if S.CFG.offer_range else ())
+    return ARMS + ((RANGE_ARM,) if S.CFG.offer_range or GENE is not None else ())
 
 
 def logged_range(paths):
@@ -60,9 +62,73 @@ def logged_range(paths):
     return v.pop()
 
 
+def reach_line(log, n, K, arms):
+    """--offer-range: reach spread between the HNs of one call round (final nets) and each twin's repairs."""
+    f = [log.d[f"b_{n}_final_k{k}"] for k in range(K)]
+    return (f"reach sd between HNs in the same call round, per net {' '.join('%.2f' % u['reach_sd'] for u in f if 'reach_sd' in u) or 'none'} "
+            f"cells | {repairs(log, n, K, arms)}")
+
+
+def repairs(log, n, K, arms):
+    """'short' repairs of the yoked twins: accepts without enough candidates, given to a uniform other HN / channel."""
+    out = []
+    for a in arms:
+        u = [log.d[f"CONTROL_b_{n}_{a}_k{k}"] for k in range(K)] if a.startswith("yoked") else []
+        if u and all("short" in x for x in u):
+            out.append(f"{a}: short repairs {'/'.join(str(x['short']) for x in u)} of {'/'.join(str(x['made']) for x in u)} accepts")
+    return " | ".join(out) or "short repairs: not logged"
+
+
+# ---- --game-gene runs: the genome holds the game; every net is grown and scored in the game its genome decodes to
+GENE_ES = {}                                               # tasks / clips of their ES, read from the logs
+
+
+def config(path):
+    return {**G.Cfg().dict(), **json.loads([x for x in open(path) if x.startswith("config ")][-1][7:])}
+
+
+def logged_gene(paths, base):
+    """(GeneSpace or None, base Cfg): --game-gene of the runs; with it the base game's look / range and the ES tasks are the
+    logged ones. Runs must agree."""
+    cs = [config(p) for p in paths]
+    on = {bool(c.get("game_gene")) for c in cs}
+    assert len(on) == 1, "runs with and without --game-gene"
+    if not on.pop():
+        return None, base
+    keys = [k for k in ("look", "offer_range", "tasks", "sq_fit", "sq_val") if k in cs[0]]
+    kw = {k: cs[0][k] for k in keys}
+    assert all({k: c[k] for k in keys} == kw for c in cs), "game-gene runs with different base games / tasks"
+    if base.task not in ("seqcls",) + TK.SPEECH:
+        kw = {k: v for k, v in kw.items() if k in ("look", "offer_range")}
+    base = dataclasses.replace(base, **kw)
+    from evo_devo_net.devnet import gamegene as GGM
+    gs = GGM.GeneSpace(base)
+    assert all(c["game_gene"]["P_genome"] == gs.P for c in cs), "genome size of another gene registry"
+    return gs, base
+
+
+def gene_sigma(gs, conf):
+    return conf["sigma"] if gs is None else gs.sigma_vec(conf["sigma"], conf["gg_sigma"], conf["gf_sigma"] if conf["gf_sigma"] > 0 else None)
+
+
+def no_twin(cfg, arm):
+    """The yoked twin replays accepted offers: a game without try-and-keep, or without a chosen reach, has none."""
+    return arm.startswith("yoked") and (not cfg.offer_tk or arm == RANGE_ARM and not cfg.offer_range)
+
+
 def es_cfg():
     """The Cfg the ES ran: the check's game as --task seqcls."""
-    return dataclasses.replace(S.CFG, task="seqcls", tasks=TASK, sq_fit=S.SEL_FIT, sq_val=S.SEL_VAL)
+    return dataclasses.replace(S.CFG, **{**dict(task="seqcls", tasks=TASK, sq_fit=S.SEL_FIT, sq_val=S.SEL_VAL), **GENE_ES})
+
+
+def play_cfg(th, scored=True):
+    """(theta, Cfg, spec) that genome th plays: the rule's game, or the game it decodes to. scored: on TASK alone."""
+    c = es_cfg()
+    sp = G.spec_for(c)
+    if GENE is not None:
+        th, c, sp = GENE.resolve(th, c)
+    return th, (dataclasses.replace(c, **{**S.cfg_of(TASK).dict(), **{k: v for k, v in c.dict().items() if k not in
+                                                                    ("task", "tasks", "sq_fit", "sq_val")}}) if scored else c), sp
 
 
 def val_seeds():
@@ -79,7 +145,7 @@ def read_run(path, start):
     c0 = max(i for i, x in enumerate(lines) if x.startswith("config "))
     conf, body = {**G.Cfg().dict(), **json.loads(lines[c0][7:])}, lines[c0:]    # a field newer than the log = its default
     want = {k: v for k, v in es_cfg().dict().items() if k != "offer"}        # train_devnet logs --offer as its constants
-    bad = {k: (conf[k], v) for k, v in {**want, **RUN}.items() if (tuple(conf[k]) if isinstance(v, tuple) else conf[k]) != v}
+    bad = {k: (conf[k], v) for k, v in {**want, **RUN, **({"game_gene": conf["game_gene"]} if GENE is not None else {})}.items() if (tuple(conf[k]) if isinstance(v, tuple) else conf[k]) != v}
     assert not bad and conf["offer"]["M"] == S.CFG.offer, f"{path}: flags differ from the rule: {bad}"
     assert os.path.basename(conf["init_theta"]) == os.path.basename(start), f"{path}: started from {conf['init_theta']}"
     last = RUN["iters"] - 1
@@ -88,7 +154,8 @@ def read_run(path, start):
     assert it and any(x.startswith("TEST top parent") for x in body) and os.path.exists(th), f"{path}: ES run not finished"
     z = np.load(ck)
     assert int(z["it"]) == last - 1, f"{ck}: checkpoint of it {int(z['it'])}, expected {last - 1}"
-    return dict(name=os.path.basename(path)[:-4], seed=conf["seed"], parents=z["parents"], line=it[-1], theta=np.load(th))
+    return dict(name=os.path.basename(path)[:-4], seed=conf["seed"], parents=z["parents"], line=it[-1], theta=np.load(th),
+                sigma=gene_sigma(GENE, conf), max_learn=conf.get("max_learn", 0.0))
 
 
 def sha(th):
@@ -97,15 +164,25 @@ def sha(th):
 
 def last_parents(log, run):
     """The parents after the last iteration, best first, by replaying it exactly as train_devnet does."""
-    n, it, c = run["name"], RUN["iters"] - 1, es_cfg()
-    es = EliteGA(run["parents"][0], RUN["sigma"], RUN["ga_mu"], 2 * RUN["pairs"], run["seed"])
+    n, it = run["name"], RUN["iters"] - 1
+    es = EliteGA(run["parents"][0], run["sigma"], RUN["ga_mu"], 2 * RUN["pairs"], run["seed"],
+                 GENE.active if GENE is not None else None)
     es.parents = [x.copy() for x in run["parents"]]
-    cands, seeds, sp = es.ask(it), [ep_seed(run["seed"], it, 1000 + k) for k in range(RUN["eval_seeds"])], G.spec_for(c)
-    s = [log.unit(f"a_replay_{n}_c{i}_k{k}", lambda: dict(theta=sha(th), score=float(
-        G.episode_seqcls(th, sp, c, sd)["score"]))) for i, th in enumerate(cands) for k, sd in enumerate(seeds)]
+    cands, seeds = es.ask(it), [ep_seed(run["seed"], it, 1000 + k) for k in range(RUN["eval_seeds"])]
+
+    def score(th, sd):
+        x, c, sp = play_cfg(th, False)
+        r = G.episode_seqcls(x, sp, c, sd)
+        return dict(score=float(r["score"]), **({k: r[k] for k in ("learn", "fwd_dev", "learn_by_task")} if run["max_learn"] > 0 else {}))
+    s = [log.unit(f"a_replay_{n}_c{i}_k{k}", lambda: dict(theta=sha(th), **score(th, sd))) for i, th in enumerate(cands) for k, sd in enumerate(seeds)]
     assert all(x["theta"] == sha(cands[j // len(seeds)]) for j, x in enumerate(s)), "this log scored another ES run"
     sc = np.array([x["score"] for x in s]).reshape(len(cands), 1, len(seeds)).mean(2).mean(1)
-    es.tell(sc)
+    if run["max_learn"] > 0:                                # the ES's own eligibility rule
+        from evo_devo_net.devnet import gamegene as GGM
+        m = len(seeds)
+        es.tell(GGM.eligible_scores(sc, [GGM.worst_ratio(s[j * m:(j + 1) * m]) for j in range(len(cands))], run["max_learn"]))
+    else:
+        es.tell(sc)
     got = f"it {it} top_parent acc_val {sc[0]:.4f} best {sc.max():.4f} median {np.median(sc):.4f} "
     assert run["line"].startswith(got), f"replay differs from the ES log: {got} vs {run['line'][:90]}"
     assert np.array_equal(es.parents[0], run["theta"]), "replay: best parent is not the saved _theta.npy"
@@ -114,10 +191,10 @@ def last_parents(log, run):
 
 def grow(th, seed):
     """One development with a fresh net seed and its development stream; decisions recorded for the yoked twin."""
-    c, M = S.cfg_of(TASK), SQ.module(TASK)
+    (th, c, sp), M = play_cfg(th), SQ.module(TASK)
     net = G.Net(c, seed)
-    net.rec = []
-    net.develop(th, G.spec_for(c), M.dev_stream(c.T_d, G.data_seeds(seed)[0]), starts=TK.clip_starts(net, M))
+    net.rec = [] if c.offer_tk else None
+    net.develop(th, sp, M.dev_stream(c.T_d, G.data_seeds(seed)[0]), starts=TK.clip_starts(net, M))
     return net
 
 
@@ -150,8 +227,13 @@ def test_unit(log, runs, th, seed, k, arm=None):
     assert all(f"a_final_{r['name']}" in logged for r in runs), "TEST refused: step a is not finished for every run"
     net, out = grow(th, seed), {}
     out["learn_fwd_dev"] = S.cost(net)["learn_fwd_dev"]       # controls: the cost of the development they come from
+    if net.rg:
+        out.update(RG.spread(net.rec, net.cfg.K))
+    if arm and no_twin(net.cfg, arm):                       # --game-gene: the evolved game has no such twin -> never "beaten"
+        return dict(theta=sha(th), acc_test=float("nan"), no_twin=True, N=net.N, E=net.edges(), **out)
     if arm in ("yoked", RANGE_ARM):
         net = TK.yoked(net.cfg, seed, net.rec, k, shuffle=arm == RANGE_ARM)
+        out.update(short=net.yk["short"], made=net.yk["made"])
     elif arm:
         g = copy.deepcopy((net.w, net.wu))
         A = np.flatnonzero(net.alive)
@@ -211,9 +293,16 @@ def step_c(log, runs):
             log.say(f"CONTROL {n} {a}: {fmt(c)} | final - {a} {g:+.4f} p {p:.4f} -> beaten: {w[a]} (gain >= {MIN_GAIN}, not "
                     f"part of the rule: {g >= MIN_GAIN})")
         two.append(all(w.values()))
-        for a in arms()[len(ARMS):]:
-            c = acc(f"CONTROL_b_{n}_{a}")
-            log.say("CONTROL {} {} (not part of the rule): {} | final - {} {:+.4f} p {:.4f}".format(n, a, fmt(c), a, *ttest(f, c)))
+        if RANGE_ARM in arms():
+            y, z = acc(f"CONTROL_b_{n}_yoked"), acc(f"CONTROL_b_{n}_{RANGE_ARM}")
+            log.say("CONTROL {} {} (not part of the rule): {} | yoked - {} {:+.4f} p {:.4f} (does each HN's OWN reach matter)".format(
+                n, RANGE_ARM, fmt(z), RANGE_ARM, *ttest(y, z)))
+            log.say(f"INFO {n}: " + reach_line(log, n, N_TEST_SEEDS, arms()))
+        else:
+            log.say(f"INFO {n}: {repairs(log, n, N_TEST_SEEDS, arms())}")
+        if GENE is not None:
+            log.say(f"INFO {n}: decoded game [{game_str(np.array(chosen(log, n)['theta']))}]" +
+                    (" | it has no yoked twin: (ii) cannot pass" if no_twin(play_cfg(np.array(chosen(log, n)["theta"]))[1], "yoked") else ""))
         yk.append(w["yoked"])
         log.say(f"RESULT {n} (ii) final above yoked, wperm and inswap -> {'PASS' if two[-1] else 'FAIL'}")
     grown = [log.d[x] for x in need if not x.startswith("CONTROL")]
@@ -229,6 +318,11 @@ def step_c(log, runs):
     log.say(f"REFS GSC acc_test: random net N 1024 + trained head {S.BAR[TASK]}, GRU BPTT {S.GRU[TASK]}")
 
 
+def game_str(th):
+    from evo_devo_net.devnet import gamegene as GGM
+    return GGM.short(play_cfg(th)[1])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", required=True, help="comma-separated logs of the finished ES runs (read only)")
@@ -240,8 +334,15 @@ def main():
     RUN["iters"] = a.iters
     paths, st = a.runs.split(","), a.steps.split(",")
     assert os.path.abspath(a.log) not in map(os.path.abspath, paths) and set(st) <= set("abc")
+    global GENE
     S.CFG = dataclasses.replace(S.CFG, offer_range=logged_range(paths))
-    start = G.spec_for(es_cfg()).map_theta(np.load(a.start))              # --offer-range: an older start genome is mapped as the ES did
+    GENE_ES.clear()
+    GENE, c = logged_gene(paths, es_cfg())
+    if GENE is not None:
+        S.CFG = dataclasses.replace(S.CFG, look=c.look)
+        GENE_ES.update(tasks=c.tasks, sq_fit=c.sq_fit, sq_val=c.sq_val)
+    start = np.load(a.start)                                # an older start genome is mapped as the ES did
+    start = GENE.lift(start) if GENE is not None else G.spec_for(es_cfg()).map_theta(start)
     runs = [read_run(p, a.start) for p in paths]
     assert len({r["name"] for r in runs}) == len(runs) == len({r["seed"] for r in runs}), "ES runs must differ"
     assert all(re.fullmatch(r"\w+", r["name"]) for r in runs)

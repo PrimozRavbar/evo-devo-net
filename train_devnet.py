@@ -237,6 +237,8 @@ def main():
     p.add_argument("--refine-batch", dest="refine_batch", type=int, default=32)
     p.add_argument("--refine-lr", dest="refine_lr", type=float, default=2e-3)
     p.add_argument("--game-gene", dest="game_gene", type=int, default=0, help="1: evolve the game (gamegene.py)")
+    p.add_argument("--max-learn", dest="max_learn", type=float, default=-1.0, help="a genome with learn/fwd_dev >= this on any task "
+                   "ranks below every eligible one; 0: off; default 2.0 for --game-gene on a try-and-keep base, else off")
     p.add_argument("--gg-sigma", dest="gg_sigma", type=float, default=0.3, help="ES sigma of the game gene q")
     p.add_argument("--gf-sigma", dest="gf_sigma", type=float, default=0.0, help="ES sigma of the evolved game functions (0: --sigma)")
     a = p.parse_args()
@@ -249,6 +251,8 @@ def main():
     cfg = cfgs[0]
     spec = G.spec_for(cfg)
     gg = GGM.GeneSpace(cfg) if a.game_gene else None
+    tkg = gg is not None and gg.tk is not None
+    a.max_learn = (2.0 if tkg else 0.0) if a.max_learn < 0 else a.max_learn
     assert gg is None or not a.rs_init or a.init_theta, "--game-gene: no --rs-init (use --init-theta or --rs-init 0)"
     assert not (gg and a.fit_refine), "--game-gene with --fit-refine: not supported (evolved neuron export)"
     if a.init_parents:
@@ -351,7 +355,8 @@ def main():
             ss += (f" | tc E_c {r0['tc_E_c']} r mean {r0['tc_r_mean']:.4f} [{r0['tc_r_min']:.4f}, "
                    f"{r0['tc_r_max']:.4f}] wired_c {r0['tc_wired_c']} flips {r0['tc_flips']} rset "
                    f"{r0['tc_rset']} fwd_tc/fwd_dev {r0['fwd_tc'] / r0['fwd_dev']:.4f}")
-        if cfg.offer:
+        al, rs = rs, [r for r in rs if "offer_fl" in r]                 # --game-gene: some decoded games have no offers
+        if cfg.offer and rs:
             o = {k: sum(r[k] for r in rs) for k in ("offer_calls", "offer_cands", "offer_cand_in", "offer_tries",
                                                    "offer_acc", "offer_made", "offer_made_in",
                                                    "offer_refused", "offer_wire_noop", "offer_fl")}
@@ -359,12 +364,11 @@ def main():
                    f"tries {o['offer_tries']} acc {o['offer_acc']} made {o['offer_made']} made_in "
                    f"{o['offer_made_in']} refused {o['offer_refused']} wire_noop {o['offer_wire_noop']} "
                    f"offer_fl/fwd_dev {o['offer_fl'] / sum(r['fwd_dev'] for r in rs):.4f}")
-        if cfg.look:
-            from evo_devo_net.devnet.look import log_str
-            ss += log_str([r["look"] for r in rs])
-        if cfg.offer_range:
-            from evo_devo_net.devnet.reach import log_str
-            ss += log_str([r["reach"] for r in rs])
+        for key in ("look", "reach"):                               # by result: a decoded game may have it or not
+            if any(key in r for r in rs):
+                mod = __import__(f"evo_devo_net.devnet.{key}", fromlist=["log_str"])
+                ss += mod.log_str([r[key] for r in rs if key in r])
+        rs = al
         if cfg.sel_stab:
             ss += (f" | sel-stab wire made {sum(r.get('wire_made', 0) for r in rs)} tries "
                   f"{sum(r.get('wire_try', 0) for r in rs)} far(>R) {sum(r.get('wire_far', 0) for r in rs)} "
@@ -382,8 +386,9 @@ def main():
 
     def pstr(rs):
         """--offer-tk, closed loop (log only): motors with a path from the input, top parent's nets and all candidates."""
-        if "paths" not in rs[0]:
+        if not any("paths" in r for r in rs[:K]):
             return ""
+        rs = [r if "paths" in r else {"paths": dict(reached="-", motors="-", ch_per_motor=float("nan"))} for r in rs]
         one = [f"{r['paths']['reached']}/{r['paths']['motors']}" for r in rs]
         return (f" | motors reached from input: top {' '.join(one[:K])} pop {' '.join(one[K:])} | top ch/motor "
                 f"{np.mean([r['paths']['ch_per_motor'] for r in rs[:K]]):.1f}")
@@ -403,7 +408,7 @@ def main():
     start = 0
     if a.resume and ck and os.path.exists(ck):
         z = np.load(ck)
-        es = EliteGA(z["parents"][0], sig, a.ga_mu, 2 * a.pairs, a.seed)
+        es = EliteGA(z["parents"][0], sig, a.ga_mu, 2 * a.pairs, a.seed, gg.active if tkg else None)
         es.parents = [x.copy() for x in z["parents"]]
         start = int(z["it"]) + 1
         cum.update({k: float(z["cum_" + k]) for k in cum if "cum_" + k in z})
@@ -438,10 +443,10 @@ def main():
             f"{a.rs_init}) all-best {sc.max():.4f} median {np.median(sc):.4f} "
             f"| {time.time() - t0:.0f}s")
     else:
-        theta = (gg.lift(a.init_scale * gg.sb.init(a.seed * 1000)) if gg
+        theta = (gg.fresh(a.init_scale, a.seed * 1000) if gg
                  else a.init_scale * spec.init(a.seed * 1000))
     if not start:
-        es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed)
+        es = EliteGA(theta, sig, a.ga_mu, 2 * a.pairs, a.seed, gg.active if tkg else None)
         if a.init_parents:
             es.parents = [x.copy() for x in init_ps]
     K = a.eval_seeds
@@ -457,13 +462,25 @@ def main():
         sc = per.mean(2).mean(1)                              # mean over sizes of per-size fitness
         top = res[:K]                                         # last generation's top parent (first size)
         sfs = sf_str(res, per)
-        es.tell(sc)
+        n_c = len(res) // len(cands)                          # developments per genome (sizes x seeds)
+        ratios = [GGM.worst_ratio(res[j * n_c:(j + 1) * n_c]) for j in range(len(cands))] if a.max_learn > 0 else []
+        es.tell(GGM.eligible_scores(sc, ratios, a.max_learn))
         if a.save_parents:
             d = a.log.replace(".log", "_parents")
             os.makedirs(d, exist_ok=True)
             np.save(f"{d}/it{it}.npy", np.array(es.parents))
         account(res, es.flops())
         sfs = rf_str(res, top) + sfs + (GGM.it_str(gg, es, cands, res, cfgs, fit_idx, K) if gg else "")
+
+        if a.max_learn > 0:
+            nk = len(cands) - 2 * a.pairs
+            bad = [x >= a.max_learn for x in ratios]
+            sfs += (f" | ineligible (learn/fwd_dev >= {a.max_learn:g} on a task) {sum(bad)}/{len(bad)} genomes, parents {sum(bad[:nk])}/{nk}"
+                    f" | worst-task learn/fwd_dev min {min(ratios):.3f} median {np.median(ratios):.3f} max {max(ratios):.3f}")
+        if cfg.task == "seqcls" and "," in cfg.tasks:
+            t3 = [sum(r[z] for r in res) / len(res) for z in ("fwd_dev", "learn", "clip_fwd", "readout")]
+            sfs += (f" | cost per genome and seed, all tasks: development forward {t3[0]:.3g} learn {t3[1]:.3g} clip forward {t3[2]:.3g} "
+                    f"readout {t3[3]:.3g} flops")
 
         def logit(line):
             log(line + sfs)

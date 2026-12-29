@@ -28,6 +28,8 @@ EVAL_SEED = 51337
 
 def grow(log):
     conf, keys = load_config(log), G.Cfg().dict()
+    if isinstance(conf.get("offer"), dict):                 # --offer is logged as its constants
+        conf["offer"] = conf["offer"]["M"]
     base = G.Cfg(**{k: type(keys[k])(conf[k]) for k in keys if k in conf})
     th, cfg, spec = GG.GeneSpace(base).resolve(load_theta(log)[0], base)
     net = G.Net(cfg, 0)
