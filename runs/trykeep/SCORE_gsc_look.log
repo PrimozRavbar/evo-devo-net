@@ -44,3 +44,12 @@ DATA {"key": "a_val_ES_gsc_look_s2_p2_k0", "theta": "4d9a028169a6a3cb", "acc_val
 DATA {"key": "a_val_ES_gsc_look_s2_p2_k1", "theta": "4d9a028169a6a3cb", "acc_val": 0.30666666666666664, "N": 256, "E": 300, "learn_fwd_dev": 0.781242834796521, "sec": 1.25}
 DATA {"key": "a_val_ES_gsc_look_s2_p2_k2", "theta": "4d9a028169a6a3cb", "acc_val": 0.25666666666666665, "N": 256, "E": 325, "learn_fwd_dev": 0.7857178935420318, "sec": 1.18}
 DATA {"key": "a_val_ES_gsc_look_s2_p2_k3", "theta": "4d9a028169a6a3cb", "acc_val": 0.3233333333333333, "N": 256, "E": 303, "learn_fwd_dev": 0.7634433472986926, "sec": 1.22}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k4", "theta": "4d9a028169a6a3cb", "acc_val": 0.24333333333333335, "N": 256, "E": 355, "learn_fwd_dev": 0.766831907226279, "sec": 1.28}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k5", "theta": "4d9a028169a6a3cb", "acc_val": 0.31333333333333335, "N": 253, "E": 325, "learn_fwd_dev": 0.7812406777388594, "sec": 1.22}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k6", "theta": "4d9a028169a6a3cb", "acc_val": 0.25, "N": 256, "E": 374, "learn_fwd_dev": 0.8127207220141103, "sec": 1.36}
+DATA {"key": "a_val_ES_gsc_look_s2_p2_k7", "theta": "4d9a028169a6a3cb", "acc_val": 0.3233333333333333, "N": 256, "E": 349, "learn_fwd_dev": 0.806879467658511, "sec": 1.26}
+DATA {"key": "a_val_ES_gsc_look_s2_p3_k0", "theta": "62cfdd42178239fe", "acc_val": 0.30333333333333334, "N": 255, "E": 220, "learn_fwd_dev": 0.5956343253941644, "sec": 1.06}
+DATA {"key": "a_val_ES_gsc_look_s2_p3_k1", "theta": "62cfdd42178239fe", "acc_val": 0.3433333333333333, "N": 255, "E": 264, "learn_fwd_dev": 0.610694966847904, "sec": 1.14}
+DATA {"key": "a_val_ES_gsc_look_s2_p3_k2", "theta": "62cfdd42178239fe", "acc_val": 0.27, "N": 256, "E": 237, "learn_fwd_dev": 0.6078976517347552, "sec": 1.43}
+DATA {"key": "a_val_ES_gsc_look_s2_p3_k3", "theta": "62cfdd42178239fe", "acc_val": 0.3, "N": 256, "E": 267, "learn_fwd_dev": 0.5835294500877795, "sec": 1.82}
+DATA {"key": "a_val_ES_gsc_look_s2_p3_k4", "theta": "62cfdd42178239fe", "acc_val": 0.2733333333333333, "N": 255, "E": 249, "learn_fwd_dev": 0.5908959954872667, "sec": 1.78}
