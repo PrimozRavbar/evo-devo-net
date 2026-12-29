@@ -39,3 +39,8 @@ FINAL CONTROL sparse set 0 N 256 E 2231 E_in 507 lr 0.001 best-by-val epoch 5 ac
 CONTROL sparse set 0 N 256 E 2231 E_in 507 lr 0.003 | epoch 0 (ridge, no backprop) acc_val 0.5512 acc_test 0.5190 ops 2.76e+10
   CONTROL sparse set 0 lr 0.003 epoch 1 loss 2.401 acc_val 0.4952 acc_test 0.4781 ops 2.37e+11 | 71s
   CONTROL sparse set 0 lr 0.003 epoch 2 loss 1.990 acc_val 0.5961 acc_test 0.5801 ops 4.47e+11 | 134s
+  CONTROL sparse set 0 lr 0.003 epoch 3 loss 1.603 acc_val 0.6304 acc_test 0.6064 ops 6.56e+11 | 199s
+  CONTROL sparse set 0 lr 0.003 epoch 4 loss 1.327 acc_val 0.6685 acc_test 0.6502 ops 8.65e+11 | 270s
+  CONTROL sparse set 0 lr 0.003 epoch 5 loss 1.167 acc_val 0.6882 acc_test 0.6672 ops 1.07e+12 | 337s
+FINAL CONTROL sparse set 0 N 256 E 2231 E_in 507 lr 0.003 best-by-val epoch 5 acc_val 0.6882 acc_test 0.6672 ops 1.07e+12 | before 0.5190
+CONTROL sparse set 1 N 256 E 2231 E_in 507 lr 0.001 | epoch 0 (ridge, no backprop) acc_val 0.5856 acc_test 0.5645 ops 2.76e+10
