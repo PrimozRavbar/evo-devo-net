@@ -203,6 +203,7 @@ def offer_split(M):
     return (M // 2, M // 4, M // 4)
 OFFER_LAM = 4.0                       # --offer: long-range length constant (Chebyshev cells, fixed)
 OFFER_TRIES = 4                       # --offer: rejection-sampling attempts per requested candidate
+QUERY_MAX = 125_000_000               # frozen_query: most numbers in one input-drive table (memory only)
 GAME_STREAM = 0x5EED                  # rng stream offset for game randomness (placement, picks)
 DEV_TEST_SEED = 2024                  # fixed development stream for the reported test
 
@@ -2246,7 +2247,9 @@ class Net:
 
         def query_fn(U):
             U = np.asarray(U, np.float64)
-            return np.concatenate([run(U[i:i + chunk]) for i in range(0, len(U), chunk)], 0)
+            # huge N: fewer episodes at a time, so the input drive (episodes, T, n) stays <= 1 GB; same results up to round-off
+            c = chunk if U[0].shape[0] * n * chunk <= QUERY_MAX else max(1, QUERY_MAX // (U[0].shape[0] * n))
+            return np.concatenate([run(U[i:i + c]) for i in range(0, len(U), c)], 0)
 
         fs = 2 * E + (self.cell[1] if self.cell else 8) * n + fin
         if G is not None:

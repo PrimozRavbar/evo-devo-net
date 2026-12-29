@@ -88,7 +88,8 @@ def score(make, N, t, test):
     for a in ALPHAS:
         A[np.diag_indices_from(A)] = diag + a * T
         W = sl.cho_solve(sl.cho_factor(A, lower=True, check_finite=False), C)
-        W = X.T @ W if dual else W
+        if dual:                                             # huge N: in blocks, no float64 copy of X
+            W = np.concatenate([X[:, k:k + 2000].T @ W for k in range(0, N + 1, 2000)]) if N > 12000 else X.T @ W
         s, n = roll(W, val)
         steps += n
         if best is None or s > best[0]:

@@ -43,7 +43,7 @@ import argparse
 import json
 import os
 import time
-from multiprocessing import Pool
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
@@ -218,7 +218,7 @@ def run(pool, jobs, xcfg=None):
             p = [next(r) for _ in tt]
             out.append(XTG.merge(tt, [x for x, _ in p], p[0][1], j[2]))
         return out
-    return pool.map(_work, jobs) if pool else [_work(j) for j in jobs]
+    return list(pool.map(_work, jobs)) if pool else [_work(j) for j in jobs]
 
 
 def main():
@@ -337,7 +337,8 @@ def main():
                                                    seeds="from episode seed: same for all candidates of an it")
                                 if rcfg["S"] else None,
                                 **(charlm_conf() if cfg.task == "charlm" else {})}))
-    pool = Pool(a.workers, _init, (cfgs, rcfg, a.game_gene)) if a.workers > 1 else None
+    # an executor, not multiprocessing.Pool: when the system kills a worker the run stops with an error (keep_alive.sh resumes it), no silent hang
+    pool = ProcessPoolExecutor(a.workers, initializer=_init, initargs=(cfgs, rcfg, a.game_gene)) if a.workers > 1 else None
     if pool is None:
         _init(cfgs, rcfg, a.game_gene)
     SF = len(fit_idx)
@@ -673,7 +674,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "iclreg":
         from evo_devo_net.tasks2 import icl as I
@@ -698,7 +699,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if CLP.is_closed(cfg.task):
         log(f"TEST top parent (closed loop {cfg.task}, dev env seed {CL_GAME.CLOSED_DEV_TEST_SEED}, scored env "
@@ -714,7 +715,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "xtask":
         from evo_devo_net.tasks2 import xtask as XT
@@ -731,7 +732,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "forage":
         from evo_devo_net.tasks2 import forage as FO
@@ -755,7 +756,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "suite":
         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
@@ -779,7 +780,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "charlm":
         from evo_devo_net.tasks2 import charlm as CL
@@ -798,7 +799,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "seqcls":
         from evo_devo_net.tasks2 import seqcls as SQ
@@ -816,7 +817,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task == "shd":
         from evo_devo_net.tasks2 import shd as SHM
@@ -835,7 +836,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task in ("smnist", "psmnist", "sfmnist", "multi"):
         from evo_devo_net.tasks2 import smnist as SMN
@@ -855,7 +856,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task in ("dyck", "parity"):
         from evo_devo_net.tasks2 import dyck as D
@@ -885,7 +886,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     if cfg.task.startswith("pop"):
         ph, ps = r["pol"] - r["pol_syn"], r["pol_syn"]
@@ -910,7 +911,7 @@ def main():
         if a.log:
             np.save(a.log.replace(".log", "_theta.npy"), th)
         if pool:
-            pool.close()
+            pool.shutdown()
         return
     log(f"TEST top parent (dev seed {G.DEV_TEST_SEED}, NARMA seed fixed): nrmse_test "
         f"{r['nrmse_test']:.4f} nrmse_val {r['nrmse_val']:.4f} step0_test {r['step0_test']:.4f} "
@@ -926,7 +927,7 @@ def main():
     if a.log:
         np.save(a.log.replace(".log", "_theta.npy"), th)
     if pool:
-        pool.close()
+        pool.shutdown()
 
 
 if __name__ == "__main__":
