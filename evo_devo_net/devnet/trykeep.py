@@ -172,6 +172,83 @@ def features(net, i, ids, w, is_u):
     return f, fl + 3 * len(ids)
 
 
+BATCH = True                          # speed only: False = the one-HN-at-a-time reference (tests compare the two)
+
+
+def corr_many(net, hn, ids, is_u):
+    """pair_corr for many (HN hn[r], source ids[r]) pairs in one go: (corrs (m, 3), flops), same values and same count."""
+    P, m = net.cfg.offer_tk, len(ids)
+    out, fl = np.zeros((m, 3)), 0
+    ring, S, Q, t0 = (net.tk_u, net.tk_su, net.tk_qu, net.tk_c0) if is_u else (net.tk_x, net.tk_sx, net.tk_qx, net.tk_h0)
+    ni, own = _own_n(net, hn), np.minimum(P, net.tk_n - t0[ids])
+    ns = np.minimum(ni, own)
+    for n in np.unique(ns):
+        if n < 2:
+            continue
+        n, g = int(n), np.flatnonzero(ns == n)
+        i, j = hn[g], ids[g]
+        ks = slice(None) if n == P else (net.tk_n - 1 - np.arange(n)) % P
+        X, y = ring[j][:, :2][:, :, ks], net.tk_x[i][:, 1:3][:, :, ks]        # (g, 2, n): source lag / now, own post / drive
+        mine = ni[g] == n
+        sy_, qy_ = net.tk_sx[i, 1:3], net.tk_qx[i, 1:3]
+        if not mine.all():
+            z = y[~mine]
+            sy_[~mine], qy_[~mine] = z.sum(2), (z * z).sum(2)
+            fl += len(np.unique(i[~mine])) * (2 * 3 * n + 2 * 5)
+        my, sy = _msd(sy_, qy_, n)
+        run = own[g] == n
+        s, q = S[j, :2], Q[j, :2]
+        if not run.all():
+            z = X[~run]
+            s[~run], q[~run] = z.sum(2), (z * z).sum(2)
+            fl += int((~run).sum()) * 2 * 3 * n
+        mx, sx = _msd(s, q, n)
+        for k, (a, b) in enumerate(((1, 0), (0, 0), (1, 1))):
+            out[g, k] = _corr(np.einsum("gn,gn->g", X[:, a], y[:, b]) / n, mx[:, a], sx[:, a], my[:, b], sy[:, b])
+        fl += len(g) * (2 * n + 3 * 2 * n + 3 * 5 + 10)
+    return out, fl
+
+
+def features_many(net, hn, ids, w, is_u):
+    """features() for many (HN, source) pairs."""
+    f = np.zeros((len(ids), TK_FEAT))
+    f[:, 0] = w
+    if not len(ids):
+        return f, 0
+    if not BATCH:
+        fl, cut = 0, np.r_[0, np.flatnonzero(np.diff(hn)) + 1, len(hn)]
+        for a, b in zip(cut[:-1], cut[1:]):
+            f[a:b], x = features(net, int(hn[a]), ids[a:b], np.broadcast_to(w, len(ids))[a:b], is_u)
+            fl += x
+        return f, fl
+    f[:, 1:4], fl = corr_many(net, hn, ids, is_u)
+    if is_u:
+        f[:, 5] = 1.0
+    else:
+        f[:, 4] = np.minimum(net.fo[ids] / net.cfg.FI, 2.0)
+        fl += 3 * len(ids)
+    return f, fl + 3 * len(ids)
+
+
+def offer_feats_many(net, hn, kinds, js):
+    """offer_feats for the candidates of many HNs."""
+    f, fl = np.zeros((len(js), TK_FEAT)), 0
+    if not BATCH:
+        cut = np.r_[0, np.flatnonzero(np.diff(hn)) + 1, len(hn)]
+        for a, b in zip(cut[:-1], cut[1:]):
+            f[a:b], x = offer_feats(net, int(hn[a]), [(int(k), int(j), 0) for k, j in zip(kinds[a:b], js[a:b])])
+            fl += x
+        return f, fl
+    for u in (0, 1):
+        m = kinds == u
+        if m.any():
+            f[m], a = features_many(net, hn[m], js[m], 0.0, bool(u))
+            fl += a
+    net.cnt["tk_fl"] += fl
+    net.cnt["tk_corr"] += fl
+    return f, fl
+
+
 def offer_feats(net, i, cands):
     """Features of the drawn candidates [(kind, j, d)] in order; the distance d is not shown."""
     f, fl = np.zeros((len(cands), TK_FEAT)), 0

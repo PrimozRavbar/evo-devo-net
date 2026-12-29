@@ -116,6 +116,7 @@ def observe(net, ids):
     c = net.cfg
     o, S = np.zeros((len(ids), 17)), []
     fl = sfl = 0
+    jobs = []                                               # due synapses per HN: features for all of them in one go
     for r, i in enumerate(ids):
         net.lk_c[i] += 1
         n = int(TK._own_n(net, i))
@@ -128,31 +129,41 @@ def observe(net, ids):
         sl, ch = np.flatnonzero(net.src[i] < net.cap), np.flatnonzero(net.wu[i])
         net.cnt["lk_checks"] += len(sl) + len(ch)
         _charge(net, 1 + 3 * (len(sl) + len(ch)) + 2 * int(len(sl) > 0) + 2 * int(len(ch) > 0))
-        if len(sl):
-            due = net.lk_d[i, sl] <= net.lk_c[i]
-            q = sl[due]
-            if len(q):
-                f, a = TK.features(net, i, net.src[i, q], net.w[i, q], False)
-                sfl += a + len(q)
-                net.lk_st[i, 0], net.lk_st[i, 1] = np.abs(f[:, 1]).mean(), np.abs(f[:, 1]).max()
-                fl += 3 * len(q)
-                S.append((np.full(len(q), r), q, net.src[i, q], np.c_[f, _shown(net, i, net.lk_m, sl, due, 0)]))
-            o[r, 4], o[r, 5] = net.lk_st[i, :2]
-        if len(ch):
-            due = net.lk_du[i, ch] <= net.lk_c[i]
-            q = ch[due]
-            if len(q):
-                f, a = TK.features(net, i, q, net.wu[i, q], True)
-                sfl += a + len(q)
-                net.lk_st[i, 2] = f[:, 0] @ f[:, 1] / np.abs(f[:, 0]).sum()
-                fl += 4 * len(q) + 1
-                S.append((np.full(len(q), r), c.FI + q, np.full(len(q), -1),
-                          np.c_[f, _shown(net, i, net.lk_mu, ch, due, net.cap)]))
-            o[r, 6], o[r, 7], o[r, 15] = net.lk_st[i, 2], 1.0, net.lk_s[i, 1]
+        for u, z in ((False, sl), (True, ch)):
+            if len(z):
+                due = (net.lk_du if u else net.lk_d)[i, z] <= net.lk_c[i]
+                q = z[due]
+                if len(q):
+                    jobs.append((r, i, u, q, net.wu[i, q] if u else net.w[i, q], q if u else net.src[i, q],
+                                 _shown(net, i, net.lk_mu if u else net.lk_m, z, due, net.cap if u else 0)))
         box = net._box(i)[0]
         o[r, 11] = (box >= 0).sum() / (2 * c.R + 1) ** 2
         o[r, 8], o[r, 10] = len(sl) / c.FI, net.lk_s[i, 0] / c.FI
         fl += box.size + 30
+    part = {}
+    for u in (False, True):
+        g = [k for k, z in enumerate(jobs) if z[2] == u]
+        if g:
+            ln = [len(jobs[k][3]) for k in g]
+            F, a = TK.features_many(net, np.repeat([jobs[k][1] for k in g], ln), np.concatenate([jobs[k][5] for k in g]).astype(np.int64),
+                                    np.concatenate([jobs[k][4] for k in g]), u)
+            sfl += a + len(F)
+            part.update(zip(g, np.split(F, np.cumsum(ln)[:-1])))
+    for k, (r, i, u, q, _, js, shown) in enumerate(jobs):
+        f = part[k]
+        if u:
+            net.lk_st[i, 2] = f[:, 0] @ f[:, 1] / np.abs(f[:, 0]).sum()
+            fl += 4 * len(q) + 1
+        else:
+            ab = np.abs(f[:, 1])
+            net.lk_st[i, 0], net.lk_st[i, 1] = ab.mean(), ab.max()
+            fl += 3 * len(q)
+        S.append((np.full(len(q), r), c.FI + q if u else q, np.full(len(q), -1) if u else js, np.c_[f, shown]))
+    for r, i in enumerate(ids):
+        if (net.src[i] < net.cap).any():
+            o[r, 4], o[r, 5] = net.lk_st[i, :2]
+        if net.wu[i].any():
+            o[r, 6], o[r, 7], o[r, 15] = net.lk_st[i, 2], 1.0, net.lk_s[i, 1]
     o[:, 9] = np.minimum(net.fo[ids] / c.FI, 2.0)
     o[:, 12], o[:, 13], o[:, 14] = net.a[ids], (net.t - net.birth[ids]) / c.T_d, net.b[ids]
     o[:, 16] = net.da

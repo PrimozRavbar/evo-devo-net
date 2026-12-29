@@ -104,9 +104,9 @@ def episode_xtask(theta, spec, cfg, ep_seed, test=False, only=None):
     for j, t in enumerate(ts):
         raw, s, o, rt, s0 = member_episode(theta, spec, cfg, t, ep_seed, test)
         out.update({f"raw_{t}": raw, f"s_{t}": s, f"N_{t}": o["N"], f"E_{t}": o["E"],
-                    f"ld_{t}": o["learn"] / o["fwd_dev"]})
+                    f"ld_{t}": o["learn"] / o.get("fwd_plain", o["fwd_dev"])})
         sv.append(s)
-        by[t] = (o["learn"], o["fwd_dev"])
+        by[t] = (o["learn"], o.get("fwd_plain", o["fwd_dev"]))
         clip += o["clip_fwd"] if "clip_fwd" in o else o["fwd_score"]
         if test:
             out.update({f"test_{t}": rt, f"s_test_{t}": XT.norm(t, rt, test=True), f"step0_{t}": s0,

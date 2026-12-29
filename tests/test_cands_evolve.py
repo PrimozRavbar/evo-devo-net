@@ -175,5 +175,30 @@ def test_any_mutated_game_can_be_built():
         c = dataclasses.replace(XE.member_cfg(c, "l96_20_8"), H=16, W=16, in_cols=min(c.in_cols, 16), n_seed_in=4, n_seed_hid=4)
         net = G.Net(c, 1)
         net.step(np.zeros(20))
+        net.frozen_batch()[0](2)(np.zeros((2, 20)))         # the path the L96 score uses
+        assert not (c.cell_k and c.nm_k)
         seen.add((c.offer_tk > 0, c.cell_k))
     assert (True, 4) in seen and (True, 1) in seen and any(not t for t, _ in seen)
+
+
+def test_cost_limit_ignores_the_price_of_the_hn_model():
+    nets = [_pair(G.nm_init(), k) for k in (1, 4)]
+    out = [{} for _ in nets]
+    for n, o in zip(nets, out):
+        G._common_out(n, n.cfg, o)
+    assert out[0]["fwd_plain"] == out[1]["fwd_plain"] and out[0]["fwd_dev"] < out[1]["fwd_dev"] and out[0]["learn"] == out[1]["learn"]
+
+
+def test_batched_features_equal_the_reference(monkeypatch):
+    from evo_devo_net.devnet import trykeep as TK
+    from evo_devo_net.tasks2 import chaos as H
+    for kw in ({}, dict(offer_tk=8, tk_every=16), dict(offer_range=1), dict(look=0, offer_range=0)):
+        c = XE.member_cfg(dataclasses.replace(BASE, **kw), "l96_20_8")
+        sp, nets = G.spec_for(c), []
+        for batch in (True, False):
+            monkeypatch.setattr(TK, "BATCH", batch)
+            nets.append(G.Net(c, 3))
+            nets[-1].develop(sp.init(1), sp, H.dev_stream(c.task, c.T_d, 5), starts=np.arange(c.T_d) % 100 == 0)
+        a, b = nets
+        assert np.array_equal(a.src, b.src) and np.allclose(a.w, b.w, atol=1e-6) and np.allclose(a.wu, b.wu, atol=1e-6)
+        assert all(np.allclose(a.cnt[k], b.cnt[k], atol=1e-3) for k in a.cnt)

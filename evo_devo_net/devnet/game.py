@@ -166,12 +166,23 @@ def cell_maker(cfg):
     P, act = nm_unpack(cfg.cell_par if len(cfg.cell_par) else nm_init(), k), NM_ACTS[cfg.cell_act]
     ain, u2, rec, u1, cb, gv = P["Ain"][0], P["U2"][0], P["Arec"], P["U1"], P["cb"], P["gv"]
 
+    lam, a1, r1, b1 = P["lam"], float(ain[0]), float(rec[0, 0]), float(u1[0, 0] * u2[0])
+
+    def update1(X, drive, a):                               # k = 1, same formula in numbers instead of 1 x 1 matrices
+        x = X[..., 0]
+        z = drive * a1 + (x * r1 + cb[0] if r1 or cb[0] else 0.0)
+        if b1:
+            z = z + x * b1 * drive
+        ac = np.clip(lam[0] * a, 0.0, 1.0)
+        x = (1 - ac) * x + ac * act(z)
+        return x[..., None], x * gv[0]
+
     def update(X, drive, a):
         dr = drive[..., None]
         ac = np.clip(P["lam"] * a[:, None], 0.0, 1.0)
         X = (1 - ac) * X + ac * act(dr * ain + X @ rec + (X @ u1) * (dr * u2) + cb)
         return X, X @ gv
-    return update, 1 + 4 * k * k + 20 * k                   # bias; two matrix products; k x (2 + 3 + 1 + act 8 + leak 4 + output 2)
+    return update1 if k == 1 else update, 1 + 4 * k * k + 20 * k                   # bias; two matrix products; k x (2 + 3 + 1 + act 8 + leak 4 + output 2)
 
 
 def nm_unpack(par, k):
@@ -413,7 +424,7 @@ class Net:
         self.ch = np.zeros(n, np.int64)                     # input channel (I/O layout: row % din)
         self.depth = np.zeros(n, np.int64)                  # lineage depth (birth order)
         self.parent = np.full(n, -1, np.int64)              # parent id (-1: seed HN)
-        self.cnt = dict(fwd=0.0, obs=0.0, pol=0.0, calls=0,
+        self.cnt = dict(fwd=0.0, fwd_hn=0.0, obs=0.0, pol=0.0, calls=0,
                         ops=np.zeros(N_OPS + int(c.gate > 0), np.int64),
                         fail=0, obs_syn=0.0, pol_syn=0.0, n_syn=0,
                         syn_ops=np.zeros(3, np.int64))
@@ -704,6 +715,7 @@ class Net:
         if self.cell:
             self.cx[A], self.x[A] = self.cell[0](self.cx[A], s + self.b[A] + du, self.a[A])
             self.cnt["fwd"] += (self.cell[1] - 8) * len(A)
+            self.cnt["fwd_hn"] += (self.cell[1] - 8) * len(A)
         else:
             self.x[A] = (1 - self.a[A]) * self.x[A] + self.a[A] * np.tanh(s + self.b[A] + du)
         if self.tc:                                         # slow trace: c += r (x - c)
@@ -752,6 +764,7 @@ class Net:
         if self.cell:
             self.cx[A], self.x[A] = self.cell[0](self.cx[A], s + b + du, a)
             fl += (self.cell[1] - 8) * len(A)
+            self.cnt["fwd_hn"] += (self.cell[1] - 8) * len(A)
         else:
             self.x[A] = a1 * self.x[A] + a * np.tanh(s + b + du)
         self.cnt["fwd"] += fl
@@ -1579,13 +1592,10 @@ class Net:
             if not cands:
                 continue
             if self.tk:                                     # TRY-AND-KEEP features, same candidates
-                F, fl = TK.offer_feats(self, i, cands)
-                ofl += fl
                 rows += [r] * len(cands)
                 kinds += [k for k, _, _ in cands]
                 js += [j for _, j, _ in cands]
-                feats += list(F)
-                continue
+                continue                                    # features below, all callers at once
             hi = self.hist[i, order]
             hc = hi - hi.mean()
             ofl += 2 * W + 1                                # own trace mean + centre
@@ -1609,6 +1619,9 @@ class Net:
         if rows:
             rows = np.array(rows)
             kinds, js = np.array(kinds), np.array(js)
+            if self.tk:
+                feats, fl = TK.offer_feats_many(self, ids[rows], kinds, js)
+                ofl += fl
             hp = spec.syn_hproj(theta, h)
             ur = np.unique(rows)
             pfl += spec.syn_hn_flops * len(ur)
@@ -2910,7 +2923,7 @@ def episode_seqcls(theta, spec, cfg, ep_seed, test=False):
         agg["readout"] += ev["readout_flops"] + o["N"] * k * ev["T"]
         out.update({f"acc_val_{t}": ev["acc_val"], f"N_{t}": o["N"], f"E_{t}": o["E"],
                     f"norm_{t}": SQ.norm(t, ev["acc_val"])})
-        out.setdefault("learn_by_task", {})[t] = (o["learn"], o["fwd_dev"])
+        out.setdefault("learn_by_task", {})[t] = (o["learn"], o["fwd_plain"])
         out.setdefault("clip_fwd", 0.0)
         out["clip_fwd"] += fwd_step * ev["T"]               # forward passes of the scored clips (part of fwd)
         sv.append(SQ.norm(t, ev["acc_val"]))
@@ -2952,7 +2965,8 @@ def _common_out(net, cfg, out):
     if net.ig:
         out["E_in_gate"] = int(((net.gtu[net.alive] == 1) & (net.wu[net.alive] != 0)).sum())
         out["in_flips"] = net.cnt_in_flip
-    out.update(N=net.N, E=net.edges(), fwd_dev=net.cnt["fwd"], obs=net.cnt["obs"],
+    # fwd_plain: development forward with the plain 8-flop HN, the denominator of --max-learn (a dearer HN model must not relax the limit)
+    out.update(N=net.N, E=net.edges(), fwd_dev=net.cnt["fwd"], fwd_plain=net.cnt["fwd"] - net.cnt["fwd_hn"], obs=net.cnt["obs"],
                pol=net.cnt["pol"], learn=net.cnt["obs"] + net.cnt["pol"], calls=net.cnt["calls"],
                ops=net.cnt["ops"].tolist(), fail=net.cnt["fail"], obs_syn=net.cnt["obs_syn"],
                pol_syn=net.cnt["pol_syn"], n_syn=net.cnt["n_syn"],

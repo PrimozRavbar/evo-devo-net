@@ -130,7 +130,8 @@ def _pearson(a, b):
     return float(np.mean((a - a.mean()) * (b - b.mean())) / (a.std() * b.std()))
 
 
-def test_features_match_brute_force_and_are_local():
+def test_features_match_brute_force_and_are_local(monkeypatch):
+    monkeypatch.setattr(TK, "BATCH", False)                 # the exact reference path; batched = reference: test_cands_evolve
     c = cfg_()
     ts, checked = [], dict(rec=0, inp=0, young=0, cand=0)
     orig_after, orig_feat, orig_offer = TK.after_step, TK.features, TK.offer_feats

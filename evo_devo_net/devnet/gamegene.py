@@ -379,7 +379,9 @@ def decode_vals(vals, base):
     fix(d, base)
     if base.offer_tk:
         fix_tk(d)
-    if d["cell_k"] and (d["nm_k"] or d["gate_syn"] or d["mi"] or d["twocomp"]):        # these games have their own neuron
+    if d["cell_k"]:                                         # the evolved HN model replaces the older one (no batched frozen path)
+        d.update(nm_k=0, nm_par=(), nm_act="tanh", twocomp=0 if d["nm_k"] else d["twocomp"])
+    if d["cell_k"] and (d["gate_syn"] or d["mi"] or d["twocomp"]):        # these games have their own neuron
         d.update(cell_k=0, cell_act="tanh", cell_par=())
     cfg = G.Cfg(**{k: x for k, x in d.items() if not k.startswith("_")})
     assert all(getattr(cfg, k) == getattr(base, k) for k in NOT_GAME), "gene changed a non-game field"

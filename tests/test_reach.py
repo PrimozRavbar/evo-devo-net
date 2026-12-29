@@ -31,8 +31,9 @@ def rtheta(c, seed=1, scale=3.0, bias=0.0, old=None):
 @pytest.mark.parametrize("kw,want", [
     ({}, ("c2894c95a028d7cc", "f858be88b9dbfb54", 348, 187110.0, 324493.0, 183796.0, 17, 5)),
     (dict(T_d=1500, K=30), ("8520e41260f979ef", "05fa0541990b17e0", 348, 377802.0, 849756.0, 258888.0, 15, 4))])
-def test_flag_off_with_look_bit_identical_to_20de9ef(kw, want):
+def test_flag_off_with_look_bit_identical_to_20de9ef(kw, want, monkeypatch):
     """Without --look: tests/test_look.py test_flag_off_bit_identical_to_306da69."""
+    monkeypatch.setattr(TK, "BATCH", False)                 # the exact reference path; batched = reference: test_cands_evolve
     assert G.Cfg().offer_range == 0
     c = lcfg(**kw)
     th, sp = look_theta(c)

@@ -60,8 +60,9 @@ def digest(n):
     ({}, ("f14d09bb24425161", "61e0e2267ba2433e", 325, 236578.0, 653427.0, 191128.0, 16, 13)),
     (dict(hidden=4, offer_tk=16, K=40),
      ("819898a75c551cb3", "a9e0f6f25603ece9", 205, 3239361.0, 3904714.0, 896430.0, 144, 253))])
-def test_flag_off_bit_identical_to_306da69(kw, want):
+def test_flag_off_bit_identical_to_306da69(kw, want, monkeypatch):
     """Net, recorded decisions, yoked twin, P and every cost counter as on commit 306da69 (before --look existed)."""
+    monkeypatch.setattr(TK, "BATCH", False)                 # the exact reference path; batched = reference: test_cands_evolve
     c = cfg_(**kw)
     assert G.Cfg().look == 0 and G.Cfg().look_arm == ""
     sp = G.spec_for(c)

@@ -19,7 +19,9 @@ EPISODE = 100                                               # development: "clip
 
 
 def traj(D, F, n, seed):
-    f = lambda x: (np.roll(x, -1) - np.roll(x, 2)) * np.roll(x, 1) - x + F  # noqa: E731
+    k = np.arange(D)
+    p1, m1, m2 = (k + 1) % D, (k - 1) % D, (k - 2) % D
+    f = lambda x: (x[p1] - x[m2]) * x[m1] - x + F  # noqa: E731
     x, out, h = F + np.random.default_rng(seed).normal(size=D), np.empty((n, D)), DT / 2
     for i in range(-1000, 2 * n):
         a = f(x)
@@ -42,6 +44,7 @@ def data(t):
     return y[:n0 + 1], w[:N_VAL], w[N_VAL:]
 
 
+@functools.lru_cache(8)                                     # the genomes of an iteration share it; read only
 def dev_stream(t, T_d, seed):
     y = traj(TASKS[t]["din"], TASKS[t]["F"], T_d, [99, int(seed) & ((1 << 62) - 1)])
     return (y - y.mean()) / y.std() * U_SCALE
@@ -52,7 +55,7 @@ def score(make, N, t, test):
     y, val, tst = data(t)
     T, hor, D = (FIT_TEST, HOR, y.shape[1]) if test else (FIT_ES, HOR_ES, y.shape[1])
     dual = N + 1 > T                                         # same solution, T x T system: memory does not grow with N^2
-    st, X, steps = make(1), np.ones((T, N + 1), np.float32 if N > 12000 else np.float64), WASH + T
+    st, X, steps = make(1), np.ones((T, N + 1), np.float32 if dual and N > 12000 else np.float64), WASH + T
     for k in range(WASH + T):
         x = st(y[k][None] * U_SCALE)
         if k >= WASH:

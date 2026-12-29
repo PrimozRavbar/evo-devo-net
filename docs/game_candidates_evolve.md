@@ -24,3 +24,8 @@ EVOLVED HN MODEL (USER: everything must evolve), --cell-k 1, game.cell_maker: ev
  the update. Start k 1 = the plain leaky tanh exactly. Recurrent input, observations, try-and-keep and readout all use x only (N features, not N k). Flops counted.
 LAUNCH C: the LAUNCH command above + --cell-k 1, logs runs/evo/ES_C_s<s>.log, seeds 0 and 1, same RULE. It replaces ES_E_s0, which is stopped when C starts
  (at iteration ~2 of 40, before any result was looked at beyond iteration 0; its log stays) so that both seeds play the same game.
+Audit of C (2026-12-29): FAIL as first committed, fixed: the old evolved neuron (nm_k) is off when --cell-k is on (its nets had no batched path: crash); --max-learn
+ now divides by the forward of the PLAIN 8-flop HN (fwd_plain), so a dearer HN model cannot relax the limit; TEST fits with N + 1 <= T use float64.
+Speed (same nets, round-off only, same counts): one evaluation 48 -> 22 s (l96_40_8), 38 -> 22 s (gsc_g1). ES_E_s0 took 2938 s for iteration 0 and was stopped before
+ iteration 1 ended: no result. Run time of C: unknown until its first iterations; if it is over 24 h per seed, that is reported, the 40 iterations stay.
+Re-audit after the fixes: PASS, launched 2026-12-29. Note: in ES_C logs quote the per-member learn/fwd_dev (plain-HN forward), not the ep / cum fields.
