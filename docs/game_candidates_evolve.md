@@ -51,5 +51,10 @@ CONTROLS s0, speech (2 developments / nets, TEST): gsc_g1 grown 0.928, norec 0.8
  0.915 / 0.915 / 0.932. Recurrence helps speech, WHERE the policy puts it does not; tuned random nets are again as good or better (they had their own search, not
  counted against ES). FOUND: on every readout task the global dopamine is 0 during development: the HNs never get any signal about the task's goal, they only see
  the input stream. Task-specific placement can then not be learned within a life. Next batch: games with a reward signal in development.
+RESULT ES_C_s1 (2026-12-30, final vs start, TEST, 10 developments): l96_40_8 1.324 vs 0.147, l96_40_10 0.990 vs 0.129, l96_20_8 2.121 vs 0.508, gsc_g1 0.929 vs 0.896,
+ gsc_g2 0.918 vs 0.876. Passes the screen, so both seeds do. N 4,060 (start 3,020), P 348, N/P 11.7 (9.0 with game genes), learn/fwd_dev 0.80, max 0.82.
+CONTROLS s1 (grown / norec / near / shuffle / random tuned): FAILED vs tuned random on 5/5. l96_40_8 1.297/1.443/1.281/1.105/2.338; l96_40_10 0.997/1.128/0.981/0.832/1.658;
+ l96_20_8 2.176/2.359/2.141/2.045/3.357; gsc_g1 0.928/0.809/0.933/0.937/0.940; gsc_g2 0.919/0.749/0.927/0.922/0.935. Unlike seed 0, shuffling hurts on the three
+ Lorenz-96 members (-0.19, -0.17, -0.13); on speech it does not.
 PARTIAL VIEW (scripts/l96_partial_check.py, random nets, N 1000, TEST time units): seeing every 2nd site, best with memory 0.20, without 0.083; every 4th 0.20 vs 0.087:
  memory is needed there, unlike full view.

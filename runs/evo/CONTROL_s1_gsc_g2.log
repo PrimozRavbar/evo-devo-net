@@ -1,0 +1,8 @@
+gsc_g2 one net: N 3817 recurrent 19841 HNs with input 3817 input synapses 19085 leak q10/50/90 [0.19 0.56 0.94] bias [0.   0.99 1.  ] | 1628s
+gsc_g2 A grown TEST mean 0.919 each [0.915 0.923] | 3346s
+gsc_g2 A norec TEST mean 0.749 each [0.745 0.753] | 3346s
+gsc_g2 A near TEST mean 0.927 each [0.923 0.93 ] | 3346s
+gsc_g2 A shuffle TEST mean 0.922 each [0.923 0.92 ] | 3346s
+gsc_g2 B search: best 6 on validation [0.663 0.64  0.627 0.62  0.617 0.613] median 0.545 | 3495s
+gsc_g2 B random local, tuned, N 3816: TEST mean 0.935 each [0.934 0.935] {'act': 'tanh', 'k_in': 2, 's_in': 0.4841902520837158, 'rho': 0.6, 'bias': 0.23995850584361597, 'leak': 0.1} | 3909s
+gsc_g2 DONE | 3909s
