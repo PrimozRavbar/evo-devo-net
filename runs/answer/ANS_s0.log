@@ -1,0 +1,2 @@
+config {"tasks": "gsc_g1,gsc_g2", "clips": 5000, "max_ops": 10000000000.0, "pairs": 12, "iters": 30, "sigma": 0.1, "lr": 0.05, "n_starts": 48, "n_val": 600, "n_test_dev": 10, "workers": 3, "seed": 0, "out": "runs/answer/ANS_s0"} P 373 genes 8
+start: 48 random policies, mean val best 5 [0.215 0.177 0.176 0.175 0.169] median 0.139 | 82s
