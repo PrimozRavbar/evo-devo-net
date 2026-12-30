@@ -104,3 +104,5 @@ LEARNS 2/2, PASS 0/2 (below bar (a) on words). Learn/fwd 1.3-2.0, N/P 0.17. gsc_
 
 ## WORD4_s1 result (version 4 rules, TEST, 80 lives; one seed, supports no claim)
 patc_4_8 / word_2 / word_3: start 0.741 / 0.774 / 0.573, final 0.873 / 0.799 / 0.621 (N 64, learn/fwd 0.83-2.0), wrong dopamine word_2 0.493, bar (a) N 64 0.977 / 0.837 / 0.717 (learn/fwd 0.12-0.26). LEARNS, does not pass.
+GROW_s1 was STOPPED at iteration 3 (launch mistake): +4 on DIVIDE gave this genome no division (N 64-67), so growth could not be selected. N of six perturbed start genomes: +5 65-69, +6 69-76, +7 79-127, +8 168-80,945.
+Relaunched as GROW_s1b with --div-up 7.5, all else as declared. GROW_s1's log is kept.
