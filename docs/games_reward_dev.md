@@ -84,3 +84,7 @@ different success test and needs the user's decision.
 Sources: Bao 2001 (nature.com/articles/35083586); reward-gated rewiring, Kappel 2018 (arXiv 1704.04238); perturbation learning slows with noise
 dimension (NeurIPS 2003, f8b932c7); global error broadcast (arXiv 2106.04089); evolved nets beat random ones at smaller size (arXiv 2403.15869).
 Read as search summaries, not in full. Probe scripts (temporary): /tmp/claude-0/s/096983702403/scratchpad/{pre3,shape,niche}.py
+
+## Result: NICHE pre-check FAILED (2026-12-30, scripts/niche_check.py, runs/niche/PRE_*.log; validation, 12000 fit clips, N 2800, real removal and redraw)
+random / niche / turnover: g1 0.9297/0.9277/0.9305, 0.9301/0.9252/0.9347; g2 0.9287/0.9233/0.9278, 0.9319/0.9278/0.9269. Below random in 4/4 although the HNs did
+become less alike (mean corr^2 0.56 -> 0.42). The scripted stand-in says nothing about a policy using the signal better. Game not built.

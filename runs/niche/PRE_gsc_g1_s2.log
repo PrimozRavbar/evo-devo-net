@@ -1,0 +1,3 @@
+gsc_g1 seed 2 niche: mean corr^2 0.588 -> 0.433
+gsc_g1 seed 2 turnover: mean corr^2 0.588 -> 0.584
+RESULT gsc_g1 seed 2 N 2800 random 0.9301 niche 0.9252 turnover 0.9347 | 190s
