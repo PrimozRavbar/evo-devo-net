@@ -1,12 +1,13 @@
 """CONTROL, bar (a) of docs/game_answer_hns.md on the word and pattern tasks: tuned random local net (no policy, N HNs) + the hand-written online reward rule (sources z-scored online,
 one voter per word), on exactly the 80 TEST lives of run seed <run> of es.py (same draws, same clip order with repeats).
-argv: <task> <N> <tuning lives> <run> [clips]. Settings chosen by validation on other lives, TEST on the 80 lives. Ops counted as in the game (2 per synapse, 5 per HN per step)."""
+argv: <task> <N> <tuning lives> <run> [clips] [lives]. Settings chosen by validation on other lives, TEST on the 80 lives. Ops counted as in the game (2 per synapse, 5 per HN per step)."""
 import sys, time
 sys.path[:0] = ['.']
 import numpy as np
 from evo_devo_net.answer import es as S
 t, N, L, RUN, T0 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), time.time()
 K = int(sys.argv[5]) if len(sys.argv) > 5 else 1500      # clips per life
+LT = int(sys.argv[6]) if len(sys.argv) > 6 else 8         # lives per development, as es.py --lives
 make = S.pattern_task if t.startswith("pat") else S.words_task
 S.need(t)
 
@@ -55,7 +56,7 @@ z = max(res, key=res.get)
 x = []
 for s in range(10):
     y = []
-    for q in range(8):
+    for q in range(LT):
         sd = 10_000_000 + 1000 * RUN + s + 7919 * q
         d, f, o = make(t, sd, K, 200, True), net(sd, *z[:3]), np.random.default_rng([sd, 1]).integers(0, K, K)
         F = f(d["X"])[o]

@@ -79,7 +79,7 @@ P 384 + 11 genes. Forward ops 2E + 7N + 2D per step (was 2E + 5N); the new obser
 Hand-set policy (CONTROL, `scripts/answer_v4_hand.py`, 3 x 8 validation lives), old / both changes: word_2 0.611 / 0.690, word_3 0.423 / 0.481, patc_4_8 0.800 / 0.934. With `scale` on too: 0.663 / 0.444 / 0.837.
 Runs WORD4_s0 (from WORD2_s0's final genome) and WORD4_s1 (from WORD2_s1's), but with adapt and scale set to 0.5, so the start is not the WORD2 genome unchanged; the seeds have different ancestors and are reported separately. Bar (a) is rerun on their own TEST lives. gsc_g5 words are scored only after all finals are fixed. Same tasks, budget, iterations and pass rule as WORD2.
 
-## GROW runs: tasks where size pays (v4 rules, same code)
+## GROW runs: tasks where size pays (version 5 rules, P + genes 413)
 Bar (a), 10,000 clips, N 64 / 300 / 1000 (CONTROL): word_7 0.542 / 0.566 / 0.565; pat_2_100 0.803 / 0.880 / 0.901; pat_2_300 0.634 / 0.692 / 0.713. Size pays on many random patterns, hardly on short speech.
 Transfer (validation, 8 lives, 4,000 clips, never evolved on these): WORD2_s0 it ~80 (genes 0.5) pat_2_30 0.811, pat_2_100 0.664; WORD4_s1 it ~29 0.960 / 0.752. N 64 in all, E ~6,000: nearly every HN is linked to every source.
 Audit of the first version: FAIL (growth out of reach: DIVIDE +3 gave no division; size did not pay for that genome). Changes, version 5 (`docs/answer_v5.patch`):
@@ -89,6 +89,7 @@ Audit of the first version: FAIL (growth out of reach: DIVIDE +3 gave no divisio
 2. The start genome's DIVIDE offset is raised by 4 (an ordinary weight, free to evolve back). N of six perturbed start genomes at +0: 64-66; +4: 124-290; +5: 343-3,660; +6: 16,432-39,472.
 Run GROW_s0 (GROW_s1 later, from WORD4_s1's final genome, same flags, --seed 51; reported separately; WORD4_s0 is NOT run):
 `python -m evo_devo_net.answer.es --tasks pat_2_30,pat_2_100,word_3 --clips 3000 --max-ops 3e9 --lives 4 --div-up 4 --pairs 16 --iters 60 --workers 2 --seed 50 --init runs/answer/WORD2_s0_final.npz --out runs/answer/GROW_s0`
-Declared before launch, on TEST lives: LEARNS = final above start by 0.03 on every task, and within 0.05 of chance with the wrong dopamine on every task.
-GROWS = mean final N above P + genes on at least one task AND on that task the final genome beats itself with DIVIDE switched off (same lives, same op budget).
-PASS = LEARNS, GROWS and above bar (a) (same lives, 3,000 clips) at N 64 and at the net's own N, in both seeds. One seed alone supports no claim.
+Declared before launch, on TEST lives: LEARNS = final above both the start genome and its unchanged parent (WORD2_s0 final, padded) by 0.03 on every task, and within 0.05 of chance with the wrong dopamine on every task.
+GROWS = mean final N above P + genes on at least one task AND on that task the final genome beats itself with DIVIDE switched off (its offset at -60; same lives, same op budget).
+PASS = LEARNS, GROWS and above bar (a) (same lives, 3,000 clips) at N 64 and at the net's own N, in both seeds. One seed alone supports no claim. All checks use 4 lives per development, as the run.
+Audit: PASS. Before evolution DIVIDE on / off scores (4 validation lives): pat_2_30 0.881 / 0.849, pat_2_100 0.656 / 0.656, word_3 0.647 / 0.633; learn/fwd 2.0 (at the bound) on the pattern tasks.
