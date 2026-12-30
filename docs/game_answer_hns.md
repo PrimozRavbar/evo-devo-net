@@ -67,12 +67,14 @@ WORD2_s0 (seed 30) and WORD2_s1 (seed 31): patc_4_8, word_2, word_3, 1,500 clips
  PAT_s2 2.3e12 / 3.8e12 / 1.2e12, PAT_s3 4.1e11 / 8.1e11 / 9.2e10, ANS_s0 6.5e12 / 7.1e11 / 1.4e12, ANS_s1 1.6e12 / 2.9e11 / 1.6e11.
 
 ## Version 4 (code: `docs/answer_v4.patch`, merged once WORD2_s0 has ended)
-Why: bar (a) on the runs' own lives is 0.84 / 0.72 (word_2 / word_3, N 64, learn/fwd 0.07-0.08). Taking parts out of that hand-written rule (CONTROL,
+Why: bar (a) on the runs' own lives is 0.84 / 0.72 (word_2 / word_3, N 64; N 300: 0.85 / 0.73; learn/fwd ~0.12 once the clip means are counted; the log says 0.07-0.08 without them). Taking parts out of that hand-written rule (CONTROL,
 `scripts/answer_rule_parts.py`, 24 validation lives, word_2 / word_3 / word_7): full 0.840 / 0.735 / 0.465; sources not centred 0.809 / 0.679 / 0.362;
 shared dopamine instead of own error 0.812 / 0.704 / 0.366; neither centred nor scaled, shared dopamine 0.773 / 0.573 / 0.236.
 Changes, all evolvable, both local:
 1. A source sends (state - adapt x its own running mean) x (its running variance)^(-scale/2). `adapt` and `scale` are two new genes (0 to 1, start 0.5). No weight or bias changes.
+   This is slow neuron state, declared as such: it changes a source's effective gain without a policy decision and stays (fixed) in the frozen net. Input channels adapt too.
+   Mean = running average of clip means; variance = running variance of clip-END states. The idea was taken from the hand-written rule. Finals are also scored with both genes off.
 2. New observation for synapses and gate: dopamine minus the HN's own vote (0 for HNs that do not vote).
 P 384 + 11 genes. Forward ops 2E + 7N + 2D per step (was 2E + 5N); the new observation and adaptation are counted in the learning cost.
 Hand-set policy (CONTROL, `scripts/answer_v4_hand.py`, 3 x 8 validation lives), old / both changes: word_2 0.611 / 0.690, word_3 0.423 / 0.481, patc_4_8 0.800 / 0.934. With `scale` on too: 0.663 / 0.444 / 0.837.
-Runs WORD4_s0 (from WORD2_s0's final genome) and WORD4_s1 (from WORD2_s1's): same tasks, budget, iterations and pass rule as WORD2.
+Runs WORD4_s0 (from WORD2_s0's final genome) and WORD4_s1 (from WORD2_s1's), but with adapt and scale set to 0.5, so the start is not the WORD2 genome unchanged; the seeds have different ancestors and are reported separately. Bar (a) is rerun on their own TEST lives. gsc_g5 words are scored only after all finals are fixed. Same tasks, budget, iterations and pass rule as WORD2.

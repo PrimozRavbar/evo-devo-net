@@ -61,5 +61,5 @@ for s in range(10):
         y.append((life(F, d["y"][o], f(d["Xt"]), d["C"], z[3], np.random.default_rng([sd, 2])) == d["yt"]).mean())
     x.append(np.mean(y))
 fwd = d["X"].shape[1] * N * (2 * 8 + 5)
-learn = 2 * N * (10 + 2 * d["C"] + 4)                        # per clip: z-scoring, votes, one row of weights
+learn = 2 * N * (10 + 2 * d["C"] + 4) + d["X"].shape[1] * N    # per clip: z-scoring, votes, one row of weights, clip means
 print(f"{t} run {RUN} N {N} random net + hand-written reward rule: val {res[z]:.3f} TEST {np.mean(x):.3f} sd {np.std(x):.3f} each {np.round(x, 3).tolist()} learn/fwd {learn / fwd:.2f} ops {1500 * fwd:.2e} setting s_in, rho, leak, lr {z} | {time.time() - T0:.0f}s")
