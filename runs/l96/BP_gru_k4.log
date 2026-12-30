@@ -1,1 +1,2 @@
 l96_40_8 every 4 gru hidden 128 lr 0.003 noise 0.0: val vpt 0.198 time units at step 42500 of 47548, loss 3.49e-07, ops 2.21e+13
+l96_40_8 every 4 gru hidden 256 lr 0.001 noise 0.0: val vpt 0.198 time units at step 17750 of 20164, loss 2.80e-06, ops 3.52e+13

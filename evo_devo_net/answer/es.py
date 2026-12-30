@@ -1,6 +1,7 @@
 """ES on the shared policy + game genes of game ANSWER HNs. Antithetic +/- pairs, centred ranks per task, mean over tasks, Adam.
 Score of a genome on a task = validation accuracy of the frozen net after one life. TEST only at the end, for the final and the start genome."""
 import argparse, json, multiprocessing as mp, os, time
+from concurrent.futures import ProcessPoolExecutor
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 from . import game as A
@@ -41,6 +42,7 @@ def job(j):
                skipped=int(c[2]), calls_s=c[3], live=float(h[-1, 0] / max(h[-1, 1], 1)), secs=time.time() - t0)
     i = r.permutation(len(d["yv"]))[:n_val]
     out["val"] = float((A.frozen(d["Xv"], i, st, d["C"], 1) == d["yv"][i]).mean())
+    out["ops_val"] = n_val * d["X"].shape[1] * (2.0 * out["E"] + 5.0 * out["N"])
     if test:
         out["test"] = float((A.frozen(d["Xt"], np.arange(len(d["yt"])), st, d["C"], 1) == d["yt"]).mean())
     return out
@@ -55,18 +57,24 @@ def main():
     a = p.parse_args()
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
-    assert "gsc_g5" not in T, "held out"
+    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") for t in T), "gsc_g5 is held out; plain gsc contains its words"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:
         load(t)
     ck, rng = a.out + "_ck.npz", np.random.default_rng([a.seed, 77])
-    sd = lambda it, k: int(np.random.default_rng([a.seed, it, k]).integers(1 << 31))  # noqa: E731
-    with mp.get_context("fork").Pool(a.workers, maxtasksperchild=50) as pool:
-        run = lambda js: pool.map(job, js, chunksize=1)  # noqa: E731
+    sd = lambda it, k: int(np.random.default_rng([a.seed, it + 1, k]).integers(1 << 31))  # noqa: E731
+    tot = np.zeros(3)                                        # forward ops of lives, learning ops, validation ops: everything the ES has spent
+
+    def run(js):
+        R = list(pool.map(job, js))
+        tot[:] += np.sum([[r["ops"], r["learn"] * r["ops"], r["ops_val"]] for r in R], 0)
+        return R
+    with ProcessPoolExecutor(a.workers, mp_context=mp.get_context("fork")) as pool:   # a killed worker raises; the run resumes from its checkpoint
         if os.path.exists(ck):
             z = np.load(ck)
             th, th0, m, v, it0 = z["th"], z["th0"], z["m"], z["v"], int(z["it"]) + 1
+            tot[:] = z["tot"]
             say(f"resumed at iteration {it0}")
         else:
             say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
@@ -84,16 +92,16 @@ def main():
             m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
             th = th + a.lr * (m / (1 - 0.9 ** (it + 1))) / (np.sqrt(v / (1 - 0.99 ** (it + 1))) + 1e-8)
             tmp = ck[:-4] + "_tmp.npz"
-            np.savez(tmp, th=th, th0=th0, m=m, v=v, it=it)
+            np.savez(tmp, th=th, th0=th0, m=m, v=v, it=it, tot=tot)
             os.replace(tmp, ck)
             say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(T, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
                 + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
-                + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} clips min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | {time.time() - t0:.0f}s")
+                + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} over bound {sum(r['learn'] > 2 for q in R for r in q)} clips centre {"/".join(str(q[0]['clips']) for q in R)} min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} val {tot[2]:.2e} | {time.time() - t0:.0f}s")
         for who, x in (("start", th0), ("final", th)):
             for t in T:
                 q = run([(x, t, 10_000_000 + 1000 * a.seed + s, a.clips, 100000, True, KW) for s in range(a.n_test_dev)])
                 mu = lambda k: np.mean([r[k] for r in q])  # noqa: E731
-                say(f"{who} {t} TEST {mu('test'):.3f} sd {np.std([r['test'] for r in q]):.3f} val {mu('val'):.3f} N {mu('N'):.0f} E {mu('E'):.0f} voters {mu('voters'):.0f} groups {mu('groups'):.1f} N/P {mu('N') / A.DIM:.2f} learn/fwd_dev {mu('learn'):.2f} ops {mu('ops'):.2e} each {[round(r['test'], 3) for r in q]}")
+                say(f"{who} {t} TEST {mu('test'):.3f} sd {np.std([r['test'] for r in q]):.3f} val {mu('val'):.3f} N {mu('N'):.0f} E {mu('E'):.0f} voters {mu('voters'):.0f} groups {mu('groups'):.1f} N/P {mu('N') / A.DIM:.2f} learn/fwd_dev {mu('learn'):.2f} ops {mu('ops'):.2e} clips {mu('clips'):.0f} each {[round(r['test'], 3) for r in q]}")
         say("DONE")
 
 

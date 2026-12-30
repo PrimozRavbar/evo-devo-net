@@ -20,7 +20,9 @@ Gate: per clip each HN decides by the policy (one linear unit) whether its synap
  near = born within 8 places (shares: genes). Repeated offers of one source are allowed. No space, no fan-in limit.
 Evolves: policy weights (P 373) + 8 genes (HN call rate, wire_n, 3 offer shares, noise, slow-trace speed, leak of new HNs).
 Start: 64 silent HNs, no synapses. Start genome: best of 48 random policies by validation, output offsets make DIE, DIVIDE and CUT rare at first (evolvable away).
-Life: 5,000 clips or 1e10 forward ops, whichever comes first (one compute budget for every genome; there is NO cap on N or synapses). About 1-15 s per life.
+Life: 5,000 clips or 1e10 forward ops, whichever comes first (one compute budget for every genome; no cap on N or
+ synapses, but the budget is shared: 5,000 full clips allow about 2 E + 5 N = 20,400; bigger nets live shorter). About 1-15 s per life.
+Fixed rules besides these: the last HN cannot die; weight steps start small and the gate mostly closed (offsets, evolvable away).
 Cost: forward 2 E + 5 N per step; learning counts traces, clip means, votes, reward mean, gate, called synapses (all obs, random numbers and policy ops), offers, HN calls.
  When learning passes 2.0 x forward the policy is not called for that clip (skipped clips logged). Development only; ES cost = all lives, logged as ops per life.
 ES: 12 +/- pairs, sigma 0.1, 30 iterations, validation accuracy (600 clips) of the frozen net, centred ranks per task, mean over tasks, same streams within an iteration.
@@ -28,8 +30,9 @@ SMOKE is speech only (gsc_g1, gsc_g2); it says nothing about "many tasks". Befor
  held-out version and its bars get fixed here. gsc_g5 stays out of ES (it has old control logs in runs/gsc_groups; TEST of g1 / g2 was read often for other games).
 WHY (CONTROLs, runs/outhn/; one random net and one learning seed each, 40,000 clips = 2 passes, TEST g1 / g2): hand-written reward rule N 300 0.612 / 0.580, told the
  answer 0.657 / 0.581; states whitened OFFLINE over all fit clips 0.840 / 0.783 (not shown to be reachable by HNs); trained ridge head on all HNs, N 1000: 0.93 / 0.92.
- At the length of a smoke life (3,000 clips) the reward rule gets only 0.475 / 0.438. A hand-set policy in this game (game.hand(), CONTROL, never a start genome) reaches ~0.27
- validation in 5,000 clips: the game can express learning.
+ At 3,000 clips (a smoke life has 5,000) the reward rule gets only 0.475 / 0.438. A hand-set policy in this game (game.hand(), CONTROL, never a start genome) reaches ~0.27
+ validation in 5,000 clips: the game can express learning,
+ but far below the plain reward rule, so passing bar (a) in the smoke is unlikely.
 BARS (TEST, 10 developments): (a) random nets, >= 3, with the best online reward rule (per-source scaling, tuned on validation), same clips, same N; (b) GRU by backprop, tuned, same
  clips and same ops (it sees the labels; ES cost shown beside it); (c) grown net, links redrawn, then the synapse calls run again for the same clips (HN actions off), against the
  intact net given the same extra clips; (d) dopamine taken from the clip before; (e) outcome bit off; (f) ridge head on the same net, for the gap.

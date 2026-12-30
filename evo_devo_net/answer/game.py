@@ -77,7 +77,7 @@ def grow(x, n):
 
 
 @njit(cache=True)
-def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st):
+def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st, k0):
     """One life over the clips `order` from the net st. Returns the net, counters, history (reward sum, clips, N, E in 20 parts of the life).
     CONTROL switches: shuffle_d (dopamine of the clip before), won_on 0 (no outcome bit), plastic 0 (HN actions off)."""
     np.random.seed(seed)
@@ -131,7 +131,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
         for i in range(N):
             won = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
             g = GA[0] - 2.0 + GA[1] * z[D + i] + GA[2] * m[D + i] + GA[3] * d + GA[4] * abs(d) + GA[5] * (vote[i] >= 0) + GA[6] * won \
-                + GA[7] * np.log1p(nin[i]) + GA[8] * np.log(va[D + i] + 1e-6) + GA[9] * rbar + GA[10] * np.log1p(k - born[i]) * 0.2 + GA[11] * b[i]           # GA[12] unused
+                + GA[7] * np.log1p(nin[i]) + GA[8] * np.log(va[D + i] + 1e-6) + GA[9] * rbar + GA[10] * np.log1p(k0 + k - born[i]) * 0.2 + GA[11] * b[i]           # GA[12] unused
             gate[i] = np.random.random() < 1 / (1 + np.exp(-g))
         learn += 24.0 * N
         # synapse calls
@@ -145,7 +145,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
             o[0] = 1.0; o[1] = w[e]; o[2] = (z[j] - mu[j]) / sd; o[3] = (m[j] - mm[j]) / sd; o[4] = np.log(sd); o[5] = z[p]; o[6] = m[p]
             o[7] = (z[p] - mu[p]) / np.sqrt(va[p] + 1e-6); o[8] = d; o[9] = 1.0 if vote[i] >= 0 else 0.0
             o[10] = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
-            o[11] = np.log1p(nin[i]); o[12] = 0.2 * np.log1p(k - age[e])
+            o[11] = np.log1p(nin[i]); o[12] = 0.2 * np.log1p(k0 + k - age[e])
             o[13] = np.random.normal()
             y0 = y1 = y2 = 0.0
             for q in range(NO):
@@ -173,7 +173,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
             oh[0] = 1.0; oh[1] = mu[p]; oh[2] = np.log(va[p] + 1e-6) * 0.3; oh[3] = b[i]; oh[4] = la[i] * 0.3; oh[5] = np.log1p(nin[i])
             oh[6] = np.log1p(nout[p]); oh[7] = 1.0 if vote[i] >= 0 else 0.0
             oh[8] = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
-            oh[9] = d; oh[10] = rbar; oh[11] = 0.2 * np.log1p(k - born[i])
+            oh[9] = d; oh[10] = rbar; oh[11] = 0.2 * np.log1p(k0 + k - born[i])
             oh[12] = np.random.normal()
             for u in range(HH):
                 v = 0.0
@@ -208,7 +208,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
                     capN *= 2
                     vote, b, la, born, a, drive, nin = grow(vote, capN), grow(b, capN), grow(la, capN), grow(born, capN), grow(a, capN), grow(drive, capN), grow(nin, capN)
                     z, m, mu, va, mm, nout = grow(z, D + capN), grow(m, D + capN), grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), grow(nout, D + capN)
-                vote[N] = -1; b[N] = 0; la[N] = leak0; born[N] = k; nin[N] = 0
+                vote[N] = -1; b[N] = 0; la[N] = leak0; born[N] = k0 + k; nin[N] = 0
                 z[D + N] = 0; m[D + N] = 0; mu[D + N] = 0; va[D + N] = 0.1; mm[D + N] = 0; nout[D + N] = 0
                 N += 1
             elif act == A_WIRE:
@@ -224,11 +224,13 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
                     if E == capE:
                         capE *= 2
                         src, tgt, w, age = grow(src, capE), grow(tgt, capE), grow(w, capE), grow(age, capE)
-                    src[E] = j; tgt[E] = i; w[E] = 0.0; age[E] = k
+                    src[E] = j; tgt[E] = i; w[E] = 0.0; age[E] = k0 + k
                     nin[i] += 1; nout[j] += 1
                     E += 1
         calls_h += n_h
         learn += c_hn * n_h + 6.0 * offers + N
+        if ncut or dead:
+            learn += 8.0 * (E + N)
         if ncut or dead:                                     # drop cut synapses and those of dead HNs, close the gaps
             new = np.full(D + N, -1)
             q = 0
@@ -271,9 +273,10 @@ def seed_net(n0, leak0):
     return i, i.copy(), np.zeros(0), i.copy(), np.full(n0, -1), np.zeros(n0), np.full(n0, float(leak0)), np.zeros(n0, np.int64)
 
 
-def develop(th, X, y, order, C, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffle_d=False, won_on=True, plastic=True, st=None):
+def develop(th, X, y, order, C, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffle_d=False, won_on=True, plastic=True, st=None, k0=0):
+    """k0: clips the net st has already lived (ages go on)."""
     W, g = unpack(th)
-    return live(X, y, order, C, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st or seed_net(n0, g[7]))
+    return live(X, y, order, C, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st or seed_net(n0, g[7]), k0)
 
 
 def hand():
