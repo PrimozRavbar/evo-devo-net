@@ -93,3 +93,11 @@ Declared before launch, on TEST lives: LEARNS = final above both the start genom
 GROWS = mean final N above P + genes on at least one task AND on that task the final genome beats itself with DIVIDE switched off (its offset at -60; same lives, same op budget).
 PASS = LEARNS, GROWS and above bar (a) (same lives, 3,000 clips) at N 64 and at the net's own N, in both seeds. One seed alone supports no claim. All checks use 4 lives per development, as the run.
 Audit: PASS. Before evolution DIVIDE on / off scores (4 validation lives): pat_2_30 0.881 / 0.849, pat_2_100 0.656 / 0.656, word_3 0.647 / 0.633; learn/fwd 2.0 (at the bound) on the pattern tasks.
+
+## WORD2 results (old rules, TEST, 80 lives each)
+| | start patc_4_8 / word_2 / word_3 | final | wrong dopamine word_2 | bar (a) N 64 |
+|---|---|---|---|---|
+| s0 | 0.801 / 0.701 / 0.551 | 0.982 / 0.767 / 0.610 (N 65-66) | 0.497 | 0.986 / 0.841 / 0.719 |
+| s1 | 0.367 / 0.669 / 0.450 | 0.699 / 0.768 / 0.581 (N 64) | 0.505 | 0.983 / 0.838 / 0.722 |
+
+LEARNS 2/2, PASS 0/2 (below bar (a) on words). Learn/fwd 1.3-2.0, N/P 0.17. gsc_g5 words not scored.
