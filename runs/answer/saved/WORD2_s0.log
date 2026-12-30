@@ -1,0 +1,3 @@
+config {"tasks": "patc_4_8,word_2,word_3", "clips": 1500, "max_ops": 300000000.0, "pairs": 16, "iters": 100, "sigma": 0.1, "lr": 0.05, "n_starts": 48, "n_val": 600, "n_test_dev": 10, "workers": 2, "seed": 30, "init": "runs/answer/WORD_s0_it30.npz", "print_every": 1, "out": "runs/answer/WORD2_s0"} P 373 genes 9
+start: 1 given genome, mean val best 5 [0.696] median 0.696 | 11s
+it 0 centre patc_4_8 0.775 word_2 0.647 word_3 0.552 pop mean 0.630/0.897 0.636/0.698 0.501/0.552 | centre N 71.25/73.875/76.25 E 4061.625/5523.5/5603.25 voters 51.75(4.0)/54.375(2.0)/56.625(3.0) learn/fwd 1.81 max 2.01 over bound 44 clips centre 1500.0/1500.0/1500.0 min 1485.375 N max 83.25 | ES ops fwd 6.61e+12 learn 1.10e+13 val 2.68e+12 | 144s
