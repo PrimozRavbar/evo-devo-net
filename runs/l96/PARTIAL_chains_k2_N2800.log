@@ -1,1 +1,2 @@
 every 2 N 2800 chains: val best 0.172 median 0.120 TEST [0.205 0.205] time units {'L': 3, 'g': 0.1, 'k': 3, 's_in': 0.11038066135172533, 'bias': 0.4807305458792222} | 80s
+every 2 N 2800 memory: val best 0.182 median 0.091 TEST [0.207 0.213] time units {'k_in': 3, 's_in': 0.06754864872227487, 'rho': 0.8, 'leak': 1.0, 'bias': 1.887001139673962} | 162s
