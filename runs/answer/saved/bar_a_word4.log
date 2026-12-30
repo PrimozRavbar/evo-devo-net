@@ -1,0 +1,3 @@
+patc_4_8 clips 1500 run 41 N 64 random net + hand-written reward rule: val 1.000 TEST 0.977 sd 0.012  learn/fwd 0.26 ops 2.02e+07 setting s_in, rho, leak, lr (0.25, 0.0, 0.1, 0.03) | 13s
+word_2 clips 1500 run 41 N 64 random net + hand-written reward rule: val 0.865 TEST 0.837 sd 0.019  learn/fwd 0.12 ops 4.84e+07 setting s_in, rho, leak, lr (0.5, 0.0, 0.1, 0.3) | 18s
+word_3 clips 1500 run 41 N 64 random net + hand-written reward rule: val 0.757 TEST 0.717 sd 0.028  learn/fwd 0.13 ops 4.84e+07 setting s_in, rho, leak, lr (0.25, 0.6, 0.3, 0.3) | 18s
