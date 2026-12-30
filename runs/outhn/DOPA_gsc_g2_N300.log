@@ -29,3 +29,9 @@ gsc_g2 N 300 net 11 fit clips 18849 val 2217 test 2443 | 8s
   white dopamine 10000 clips: lr 0.3 val 0.743 TEST 0.722 | 30s
   white dopamine 20000 clips: lr 0.3 val 0.767 TEST 0.754 | 30s
   white dopamine 40000 clips: lr 0.3 val 0.790 TEST 0.783 | 30s
+  white told 300 clips: lr 0.3 val 0.534 TEST 0.528 | 34s
+  white told 1000 clips: lr 0.1 val 0.658 TEST 0.653 | 34s
+  white told 3000 clips: lr 0.1 val 0.741 TEST 0.718 | 34s
+  white told 10000 clips: lr 0.1 val 0.775 TEST 0.770 | 34s
+  white told 20000 clips: lr 0.1 val 0.802 TEST 0.788 | 34s
+  white told 40000 clips: lr 0.1 val 0.811 TEST 0.816 | 34s

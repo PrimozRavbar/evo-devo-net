@@ -1,13 +1,37 @@
-gsc_g2 N 1000 net 11 fit clips 18849 val 2217 test 2443 | 20s
-  dopamine 300 clips: lr 0.3 val 0.302 TEST 0.299 | 26s
-  dopamine 1000 clips: lr 0.3 val 0.345 TEST 0.339 | 26s
-  dopamine 3000 clips: lr 0.3 val 0.456 TEST 0.456 | 26s
-  dopamine 10000 clips: lr 0.3 val 0.516 TEST 0.509 | 26s
-  dopamine 20000 clips: lr 0.3 val 0.541 TEST 0.527 | 26s
-  dopamine 40000 clips: lr 0.1 val 0.581 TEST 0.577 | 26s
-  told 300 clips: lr 0.1 val 0.361 TEST 0.363 | 34s
-  told 1000 clips: lr 0.1 val 0.432 TEST 0.432 | 34s
-  told 3000 clips: lr 0.1 val 0.494 TEST 0.472 | 34s
-  told 10000 clips: lr 0.1 val 0.564 TEST 0.565 | 34s
-  told 20000 clips: lr 0.1 val 0.561 TEST 0.551 | 34s
-  told 40000 clips: lr 0.1 val 0.598 TEST 0.587 | 34s
+gsc_g2 N 1000 net 11 fit clips 18849 val 2217 test 2443 | 19s
+  raw dopamine 300 clips: lr 0.3 val 0.302 TEST 0.299 | 27s
+  raw dopamine 1000 clips: lr 0.3 val 0.345 TEST 0.339 | 27s
+  raw dopamine 3000 clips: lr 0.3 val 0.456 TEST 0.456 | 27s
+  raw dopamine 10000 clips: lr 0.3 val 0.516 TEST 0.509 | 27s
+  raw dopamine 20000 clips: lr 0.3 val 0.541 TEST 0.527 | 27s
+  raw dopamine 40000 clips: lr 0.1 val 0.581 TEST 0.577 | 27s
+  raw told 300 clips: lr 0.1 val 0.361 TEST 0.363 | 39s
+  raw told 1000 clips: lr 0.1 val 0.432 TEST 0.432 | 39s
+  raw told 3000 clips: lr 0.1 val 0.494 TEST 0.472 | 39s
+  raw told 10000 clips: lr 0.1 val 0.564 TEST 0.565 | 39s
+  raw told 20000 clips: lr 0.1 val 0.561 TEST 0.551 | 39s
+  raw told 40000 clips: lr 0.1 val 0.598 TEST 0.587 | 39s
+  sd dopamine 300 clips: lr 0.3 val 0.359 TEST 0.352 | 48s
+  sd dopamine 1000 clips: lr 0.3 val 0.425 TEST 0.434 | 48s
+  sd dopamine 3000 clips: lr 0.1 val 0.501 TEST 0.499 | 48s
+  sd dopamine 10000 clips: lr 0.1 val 0.582 TEST 0.558 | 48s
+  sd dopamine 20000 clips: lr 0.3 val 0.604 TEST 0.596 | 48s
+  sd dopamine 40000 clips: lr 0.3 val 0.622 TEST 0.616 | 48s
+  sd told 300 clips: lr 0.1 val 0.434 TEST 0.431 | 60s
+  sd told 1000 clips: lr 0.1 val 0.534 TEST 0.526 | 60s
+  sd told 3000 clips: lr 0.03 val 0.557 TEST 0.533 | 60s
+  sd told 10000 clips: lr 0.3 val 0.608 TEST 0.596 | 60s
+  sd told 20000 clips: lr 0.1 val 0.618 TEST 0.605 | 60s
+  sd told 40000 clips: lr 0.1 val 0.648 TEST 0.636 | 60s
+  white dopamine 300 clips: lr 0.3 val 0.377 TEST 0.397 | 69s
+  white dopamine 1000 clips: lr 0.3 val 0.585 TEST 0.598 | 69s
+  white dopamine 3000 clips: lr 0.3 val 0.713 TEST 0.744 | 69s
+  white dopamine 10000 clips: lr 0.3 val 0.813 TEST 0.810 | 69s
+  white dopamine 20000 clips: lr 0.3 val 0.837 TEST 0.825 | 69s
+  white dopamine 40000 clips: lr 0.3 val 0.862 TEST 0.847 | 69s
+  white told 300 clips: lr 1.0 val 0.547 TEST 0.515 | 78s
+  white told 1000 clips: lr 0.3 val 0.708 TEST 0.703 | 78s
+  white told 3000 clips: lr 0.3 val 0.810 TEST 0.793 | 78s
+  white told 10000 clips: lr 0.3 val 0.853 TEST 0.838 | 78s
+  white told 20000 clips: lr 0.1 val 0.860 TEST 0.867 | 78s
+  white told 40000 clips: lr 0.1 val 0.884 TEST 0.874 | 78s
