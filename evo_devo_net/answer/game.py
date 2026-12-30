@@ -235,10 +235,11 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
                 new_k.add(np.int64(tgt[e]) * 100000000 + src[e])
             for e in range(E0):
                 if tgt[e] >= 0 and wir[tgt[e]]:
+                    learn += 4.0
                     key = np.int64(tgt[e]) * 100000000 + src[e]
                     if key in new_k:
                         new_k.remove(key)
-            learn += E0 + 2.0 * (E - E0)
+            learn += E0 + 10.0 * (E - E0)
             q1 = E0
             for e in range(E0, E):
                 key = np.int64(tgt[e]) * 100000000 + src[e]

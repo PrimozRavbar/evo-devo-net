@@ -49,10 +49,19 @@ word_<C> (added 2026-12-30 before the run): real speech, each life C random word
  validation: word_2 0.606, word_3 0.425 (hand-set policy 0.611 / 0.415); on gsc_g1 (7 words, 98 steps) still chance 0.152. Run WORD_s0: patc_4_8, word_2, word_3, 1,500 clips,
  3e8 ops per life. LEARNS = TEST above chance + 0.10 on both word tasks and chance with the dopamine of the clip before; compare with start genome and with the best online
  reward rule on tuned random nets on the same lives. TEST clips come from the test files; lives use fit clips only. PAUSED (SIGSTOP, not dropped) for cores: PAT_s0 (it 75ish), PAT_s2, PATC_s0.
-RESULT PAT_s1 (TEST, 80 lives): pat_2_4 1.000, pat_4_8 0.899 (start 0.496 / 0.266), dopamine of the clip before 0.224, held-out pat_7_14 0.309 (chance 0.143). PAT_s3 FAILED (0.507 / 0.250).
-BAR (a) on words (runs/answer/BAR_words.log, TEST, 8 lives, 1,500 clips): random net + hand-written reward rule N 64 0.806 / 0.691, N 300 0.821 / 0.689 (word_2 / word_3). WORD_s0 at it 25
- is far below on validation (0.67 / 0.53); longer lives and more ops do not help it.
-v3 (2026-12-30): (1) new gene vote_mean: a vote is (1 - q) end state + q clip mean of the voter (words end in silence); (2) one synapse per ordered pair: an offer of a source the HN
- already has fails (charged). Same genomes, same lives before -> after (2): word_2 0.674 -> 0.667, E 19,154 -> 5,294. Runs WORD2_s0 (from the WORD_s0 genome) and WORD2_s1 (from
- PAT_s1), tasks patc_4_8, word_2, word_3, 1,500 clips, 3e8 ops, 100 iterations. WORD_s0, PAT_s0, PAT_s2, PATC_s0 belong to v2 (code of commit 26-12-30 before this line) and are
- PAUSED at their checkpoints, unfinished, no result.
+RESULTS v1-v2 (2026-12-30).
+ Speech from random starts FAILED 2/2, TEST g1 / g2: ANS_s0 0.150 / 0.144, ANS_s1 0.131 / 0.155 (s1 ended with N = 1).
+ PAT_s1, TEST, 80 lives: pat_2_4 1.000, pat_4_8 0.899 (start 0.496 / 0.266). VALIDATION, 3 x 8 lives: pat_4_8 with the dopamine of the clip before 0.224, held-out pat_7_14 0.309
+ (chance 0.143). Limits: N stayed 64 (N/P 0.17), learn/fwd_dev 1.66 / 2.00. PAT_s3 FAILED (TEST 0.507 / 0.250, chance). LEARNS needs seeds 0 and 1, seed 0 is unfinished: NOT met yet.
+ STOPPED UNFINISHED on v2 code (commit b2cc984; checkpoints in runs/answer/saved, to be finished there), last centre validation: PAT_s0 it 70 1.000 / 0.994 (N 577 / 322), PAT_s2
+ it 75 1.000 / 0.719 (N 1,042 / 1,156), PATC_s0 it 10 0.985 / 0.987 / 0.734 (pat_4_8, patc_2_4, patc_4_8), WORD_s0 it 30 0.838 / 0.729 / 0.497 (patc_4_8, word_2, word_3).
+BAR (a) on words (runs/answer/BAR_words.log): random net + hand-written reward rule, TEST, 8 lives: N 64 0.806 / 0.691, N 300 0.821 / 0.689. Not yet on the same lives as the runs
+ (1,500 different clips instead of drawn with replacement; 8 of 80 lives): to be redone with the runs' own seeds and orders, ops printed, before any comparison is claimed.
+v3 (2026-12-30): (1) gene vote_mean: a vote is (1 - q) end state + q clip mean of the voter (words end in silence); (2) one synapse per ordered pair: an offer of a source the HN
+ already has fails (charged). (2) is the plain meaning of a link; it was added after seeing ~190 synapses per HN with ~110 possible sources.
+WORD2_s0 (seed 30) and WORD2_s1 (seed 31): patc_4_8, word_2, word_3, 1,500 clips, 3e8 ops, 100 iterations. NOT equal replicates: s0 starts from WORD_s0 it 30 (chain PAT_s0 it 62 ->
+ PATC_s0 it 11 -> WORD_s0), s1 from PAT_s1 final. --init sets vote_mean to 0.5, so "start" is the parent + that change.
+ LEARNS = TEST above chance + 0.10 on word_2 and word_3 in both, and word_2 within 0.05 of chance with the dopamine of the clip before. TEST words are the ES's 28 words, new clips;
+ new words = gsc_g5, scored once at the end. PASS = LEARNS and both above bar (a) on the same lives.
+ ES cost, forward / learning / validation ops: a run's log includes its direct parent; add for s0 PATC_s0 1.5e12 / 2.9e12 / 6.7e11 and PAT_s0 3.7e12 / 5.7e12 / 1.9e12; failed or stopped:
+ PAT_s2 2.3e12 / 3.8e12 / 1.2e12, PAT_s3 4.1e11 / 8.1e11 / 9.2e10, ANS_s0 6.5e12 / 7.1e11 / 1.4e12, ANS_s1 1.6e12 / 2.9e11 / 1.6e11.

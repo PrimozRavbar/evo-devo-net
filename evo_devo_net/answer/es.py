@@ -138,7 +138,10 @@ def main():
             say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
             c = [np.where(np.arange(A.DIM) < A.P + 8, A.pad(np.load(a.init)["th"]), 0.0)] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
             s = np.mean([[r["val"] for r in run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c])] for k, t in enumerate(T)], 0)
-            say(f"start: {a.n_starts} random policies, mean val best 5 {np.round(np.sort(s)[::-1][:5], 3)} median {np.median(s):.3f} | {time.time() - t0:.0f}s")
+            if a.init:
+                q = np.load(a.init)
+                tot[:] += q["tot"] if "tot" in q else 0        # cost of the parent run (its own parents: see the page)
+            say(f"start: {len(c)} {'given genome' if a.init else 'random policies'}, mean val best 5 {np.round(np.sort(s)[::-1][:5], 3)} median {np.median(s):.3f} | {time.time() - t0:.0f}s")
             th = th0 = c[int(np.argmax(s))]
             m, v, it0 = np.zeros(A.DIM), np.zeros(A.DIM), 0
         for it in range(it0, a.iters):
