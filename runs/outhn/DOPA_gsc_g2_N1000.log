@@ -1,0 +1,13 @@
+gsc_g2 N 1000 net 11 fit clips 18849 val 2217 test 2443 | 20s
+  dopamine 300 clips: lr 0.3 val 0.302 TEST 0.299 | 26s
+  dopamine 1000 clips: lr 0.3 val 0.345 TEST 0.339 | 26s
+  dopamine 3000 clips: lr 0.3 val 0.456 TEST 0.456 | 26s
+  dopamine 10000 clips: lr 0.3 val 0.516 TEST 0.509 | 26s
+  dopamine 20000 clips: lr 0.3 val 0.541 TEST 0.527 | 26s
+  dopamine 40000 clips: lr 0.1 val 0.581 TEST 0.577 | 26s
+  told 300 clips: lr 0.1 val 0.361 TEST 0.363 | 34s
+  told 1000 clips: lr 0.1 val 0.432 TEST 0.432 | 34s
+  told 3000 clips: lr 0.1 val 0.494 TEST 0.472 | 34s
+  told 10000 clips: lr 0.1 val 0.564 TEST 0.565 | 34s
+  told 20000 clips: lr 0.1 val 0.561 TEST 0.551 | 34s
+  told 40000 clips: lr 0.1 val 0.598 TEST 0.587 | 34s

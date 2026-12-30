@@ -1,0 +1,5 @@
+l96_40_8 every 2 conv hidden 32 lr 0.003 noise 0.0: val vpt 0.310 time units at step 20250 of 31321, loss 3.48e-06, ops 1.95e+13
+l96_40_8 every 2 conv hidden 64 lr 0.003 noise 0.0: val vpt 0.290 time units at step 8000 of 9243, loss 9.30e-06, ops 2.49e+13
+l96_40_8 every 2 conv hidden 64 lr 0.003 noise 0.01: val vpt 0.338 time units at step 7250 of 9623, loss 2.23e-04, ops 2.25e+13
+l96_40_8 every 2 conv hidden 128 lr 0.002 noise 0.003: val vpt 0.270 time units at step 3250 of 3691, loss 5.61e-05, ops 3.55e+13
+DONE conv l96_40_8 every 2: hidden 64 val 0.338 TEST 0.355 time units (x 1.68 = Lyapunov times at F 8) ops 2.25e+13

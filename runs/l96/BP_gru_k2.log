@@ -1,0 +1,5 @@
+l96_40_8 every 2 gru hidden 128 lr 0.003 noise 0.0: val vpt 0.184 time units at step 39250 of 41842, loss 1.06e-06, ops 2.24e+13
+l96_40_8 every 2 gru hidden 256 lr 0.001 noise 0.0: val vpt 0.160 time units at step 10500 of 16591, loss 8.24e-06, ops 2.19e+13
+l96_40_8 every 2 gru hidden 256 lr 0.003 noise 0.01: val vpt 0.162 time units at step 2000 of 17051, loss 1.66e-04, ops 4.17e+12
+l96_40_8 every 2 gru hidden 512 lr 0.001 noise 0.01: val vpt 0.150 time units at step 1750 of 5827, loss 2.09e-04, ops 1.39e+13
+DONE GRU l96_40_8 every 2: hidden 128 val 0.184 TEST 0.175 time units (x 1.68 = Lyapunov times at F 8) ops 2.24e+13
