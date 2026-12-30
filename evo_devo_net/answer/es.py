@@ -53,11 +53,32 @@ def pattern_task(t, seed, clips, n_val, test):
     return dict(X=X, y=y, Xv=Xv, yv=yv, Xt=Xt, yt=yt, C=C)
 
 
+def words_task(t, seed, clips, n_val, test):
+    """word_<C>: real speech, every life has its own C random words out of the 28 of groups g1-g4 (never g5), frames averaged by 4 (24 steps)."""
+    C, r = int(t.split("_")[1]), np.random.default_rng([seed, 5 + test])
+    pick = r.permutation(28)[:C]
+
+    def draw(k, n):
+        x, y = [], r.integers(0, C, n)
+        for c in range(C):
+            d = DATA[f"gsc_g{pick[c] // 7 + 1}"]
+            i = np.flatnonzero(d["y" + k] == pick[c] % 7)
+            q = np.flatnonzero(y == c)
+            x.append((q, d["X" + k][i[r.integers(0, len(i), len(q))]]))
+        X = np.zeros((n, 24, 40), np.float32)
+        for q, z in x:
+            X[q] = z[:, :96].reshape(len(z), 24, 4, 40).mean(2)
+        return X, y
+    (X, y), (Xv, yv), (Xt, yt) = draw("", clips), draw("v", n_val), draw("t", 1000 if test else 1)
+    return dict(X=X, y=y, Xv=Xv, yv=yv, Xt=Xt, yt=yt, C=C)
+
+
 def job(j):
     """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
     th, t, seed, clips, n_val, test, kw = j
-    if t.startswith("pat"):
-        return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, pattern_task(t, seed + 7919 * q, clips, min(n_val, 200), test)) for q in range(LIVES)])
+    if t.startswith(("pat", "word")):
+        make = pattern_task if t.startswith("pat") else words_task
+        return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, make(t, seed + 7919 * q, clips, min(n_val, 200), test)) for q in range(LIVES)])
     return life(th, t, seed, clips, n_val, test, kw, DATA[t])
 
 
@@ -78,6 +99,11 @@ def life(th, t, seed, clips, n_val, test, kw, d):
     return out
 
 
+def need(t):
+    for g in [t] if t.startswith("gsc") else [f"gsc_g{k}" for k in (1, 2, 3, 4)] if t.startswith("word") else []:
+        load(g)
+
+
 def ranks(v):
     v = np.asarray(v)
     return np.array([(v < x).mean() + (v == x).mean() / 2 for x in v]) - 0.5       # ties share a rank
@@ -87,12 +113,11 @@ def main():
     a = p.parse_args()
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
-    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith("pat") for t in T), "gsc_g5 is held out; plain gsc contains its words"
+    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:
-        if t.startswith("gsc"):
-            load(t)
+        need(t)
     ck, rng = a.out + "_ck.npz", np.random.default_rng([a.seed, 77])
     sd = lambda it, k: int(np.random.default_rng([a.seed, it + 1, k]).integers(1 << 31))  # noqa: E731
     tot = np.zeros(3)                                        # forward ops of lives, learning ops, validation ops: everything the ES has spent

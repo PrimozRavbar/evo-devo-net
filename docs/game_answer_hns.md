@@ -45,3 +45,7 @@ PATTERN TASKS (added 2026-12-30, before the run; same game, same code path): pat
  on speech (transfer), then ES on patterns + speech from it.
 patc_<C>_<K> (added 2026-12-30 before the run): the same with one signal common to all channels carrying ~80% of the input variance (speech: 82%). Run PATC_s0: from the seed 0 genome
  at iteration 60ish (exact in the checkpoint file) on pat_4_8, patc_2_4, patc_4_8; held out patc_7_14, pat_7_14. PAT seed 3 FAILED (chance after 150 iterations).
+word_<C> (added 2026-12-30 before the run): real speech, each life C random words of the 28 in g1-g4 (g5 never), frames averaged by 4 (24 steps). Genome PATC_s0 it 11 unchanged,
+ validation: word_2 0.606, word_3 0.425 (hand-set policy 0.611 / 0.415); on gsc_g1 (7 words, 98 steps) still chance 0.152. Run WORD_s0: patc_4_8, word_2, word_3, 1,500 clips,
+ 3e8 ops per life. LEARNS = TEST above chance + 0.10 on both word tasks and chance with the dopamine of the clip before; compare with start genome and with the best online
+ reward rule on tuned random nets on the same lives. TEST clips come from the test files; lives use fit clips only. PAUSED (SIGSTOP, not dropped) for cores: PAT_s0 (it 75ish), PAT_s2, PATC_s0.
