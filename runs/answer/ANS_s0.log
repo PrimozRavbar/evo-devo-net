@@ -33,3 +33,5 @@ it 29 centre gsc_g1 0.162 gsc_g2 0.122 pop mean 0.139/0.168 0.138/0.187 | centre
 start gsc_g1 TEST 0.140 sd 0.036 val 0.142 N 20 E 1375 voters 6 groups 3.7 N/P 0.05 learn/fwd_dev 0.10 ops 1.56e+09 clips 5000 each [0.156, 0.184, 0.166, 0.159, 0.159, 0.076, 0.128, 0.069, 0.154, 0.15]
 start gsc_g2 TEST 0.150 sd 0.031 val 0.150 N 21 E 1616 voters 9 groups 5.0 N/P 0.06 learn/fwd_dev 0.10 ops 1.70e+09 clips 5000 each [0.084, 0.172, 0.15, 0.171, 0.163, 0.169, 0.098, 0.151, 0.164, 0.176]
 final gsc_g1 TEST 0.150 sd 0.011 val 0.154 N 182 E 15578 voters 115 groups 7.0 N/P 0.48 learn/fwd_dev 0.10 ops 9.27e+09 clips 4906 each [0.165, 0.156, 0.146, 0.151, 0.139, 0.154, 0.165, 0.153, 0.126, 0.147]
+final gsc_g2 TEST 0.144 sd 0.021 val 0.147 N 180 E 15020 voters 112 groups 7.0 N/P 0.47 learn/fwd_dev 0.10 ops 8.78e+09 clips 4983 each [0.123, 0.152, 0.138, 0.13, 0.164, 0.158, 0.112, 0.171, 0.121, 0.173]
+DONE
