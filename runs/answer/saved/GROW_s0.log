@@ -1,1 +1,2 @@
 config {"tasks": "pat_2_30,pat_2_100,word_3", "clips": 3000, "max_ops": 3000000000.0, "pairs": 16, "iters": 60, "sigma": 0.1, "lr": 0.05, "n_starts": 48, "n_val": 600, "n_test_dev": 10, "workers": 2, "seed": 50, "init": "/home/user/evo-devo-net/runs/answer/WORD2_s0_final.npz", "div_up": 4.0, "lives": 4, "print_every": 1, "out": "/home/user/evo-devo-net/runs/answer/GROW_s0"} P 402 genes 11
+start: 1 given genome, mean val best 5 [0.705] median 0.705 | 29s
