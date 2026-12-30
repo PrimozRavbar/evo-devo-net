@@ -88,3 +88,4 @@ Read as search summaries, not in full. Probe scripts (temporary): /tmp/claude-0/
 ## Result: NICHE pre-check FAILED (2026-12-30, scripts/niche_check.py, runs/niche/PRE_*.log; validation, 12000 fit clips, N 2800, real removal and redraw)
 random / niche / turnover: g1 0.9297/0.9277/0.9305, 0.9301/0.9252/0.9347; g2 0.9287/0.9233/0.9278, 0.9319/0.9278/0.9269. Below random in 4/4 although the HNs did
 become less alike (mean corr^2 0.56 -> 0.42). The scripted stand-in says nothing about a policy using the signal better. Game not built.
+PARTIAL VIEW, hand-built delay chains vs tuned random (CONTROL, TEST time units): every 2nd site N 1000 0.184/0.193 vs 0.203/0.197; every 4th 0.199/0.194 vs 0.197/0.200: this hand-built structure does not beat random nets either. N 2800: runs/l96/PARTIAL_chains_k2_N2800.log.

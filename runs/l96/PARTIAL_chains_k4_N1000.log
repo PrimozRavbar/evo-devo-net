@@ -1,0 +1,1 @@
+every 4 N 1000 chains: val best 0.182 median 0.126 TEST [0.199 0.194] time units {'L': 3, 'g': 0.1, 'k': 3, 's_in': 0.11038066135172533, 'bias': 0.4807305458792222} | 17s
