@@ -47,3 +47,9 @@ CONTROLS (scripts/evo_controls.py, 4 developments or nets): FAILED on Lorenz-96.
  placed shuffled over HNs 1.335 / 1.031 / 2.119. So the placement of links, leaks, biases and inputs adds nothing here; the gain over the start is the HN model and the
  statistics. The best random nets have NO recurrence and leak 1: with all sites visible the next state depends on the present one only, so this task needs no
  memory and cannot test grown dynamics. The GRU bar (0.417 / 1.386) is weak, not to be used as "beats backprop".
+CONTROLS s0, speech (2 developments / nets, TEST): gsc_g1 grown 0.928, norec 0.842, near 0.925, shuffle 0.932, random local tuned (40 draws) 0.939; gsc_g2 0.920 / 0.774 /
+ 0.915 / 0.915 / 0.932. Recurrence helps speech, WHERE the policy puts it does not; tuned random nets are again as good or better (they had their own search, not
+ counted against ES). FOUND: on every readout task the global dopamine is 0 during development: the HNs never get any signal about the task's goal, they only see
+ the input stream. Task-specific placement can then not be learned within a life. Next batch: games with a reward signal in development.
+PARTIAL VIEW (scripts/l96_partial_check.py, random nets, N 1000, TEST time units): seeing every 2nd site, best with memory 0.20, without 0.083; every 4th 0.20 vs 0.087:
+ memory is needed there, unlike full view.

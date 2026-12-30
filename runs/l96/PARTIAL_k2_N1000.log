@@ -1,0 +1,2 @@
+every 2 N 1000 memory: val best 0.176 median 0.082 TEST [0.203 0.197] time units {'k_in': 3, 's_in': 0.062354377830437964, 'rho': 0.5, 'leak': 0.7, 'bias': 0.6045493549517045} | 20s
+every 2 N 1000 none: val best 0.086 median 0.082 TEST [0.082 0.083] time units {'k_in': 2, 's_in': 0.07751599495719266, 'rho': 0.0, 'leak': 1.0, 'bias': 1.1176423688257628} | 36s
