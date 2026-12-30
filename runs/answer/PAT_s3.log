@@ -1,0 +1,1 @@
+config {"tasks": "pat_2_4,pat_4_8", "clips": 1000, "max_ops": 1000000000.0, "pairs": 16, "iters": 150, "sigma": 0.1, "lr": 0.05, "n_starts": 48, "n_val": 600, "n_test_dev": 10, "workers": 1, "seed": 3, "init": "", "print_every": 5, "out": "runs/answer/PAT_s3"} P 373 genes 8
