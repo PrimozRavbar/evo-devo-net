@@ -92,7 +92,13 @@ ev() {  # ev <seed>: everything evolves, 2 worker processes (docs/game_candidate
   local L=runs/evo/ES_C_s$1 old=$(pgrep -fc "^python train_devnet.*runs/multi/ES_") new=$(pgrep -f "^python train_devnet.*runs/evo/ES_C" -a | grep -oE "ES_C_s[0-9]+.log" | sort -u | grep -vc "ES_C_s$1.log")
   if ! pgrep -f "^python .*ES_C_s$1.log" >/dev/null && ! grep -q "^TEST top parent" $L.log 2>/dev/null && [ $((old + 2 * new)) -gt 2 ]; then echo "QUEUED    $L.log"; return; fi
   MAXP=9 job $L.log "^TEST top parent" "ES_C_s$1.log" $L.out python train_devnet.py --task xtask --xtasks l96_40_8,l96_40_10,l96_20_8,gsc_g1,gsc_g2 --xt-rank 1 --sq-fit 600 --sq-val 300 --H 64 --W 64 --T-d 8000 --K 250 --hidden 8 --syn-head 1 --in-vec 1 --in-layout space --in-C 5 --in-cols 32 --protect-io 1 --offer 8 --offer-tk 32 --tk-every 32 --look 1 --offer-range 2 --cell-k 1 --game-gene 1 --gg-sigma 0.2 --max-learn 2.0 --skip-costly 1 --sigma 0.05 --pairs 4 --ga-mu 4 --eval-seeds 1 --rs-init 0 --init-theta runs/l96/F_s0_mid_theta.npy --workers 2 --save-parents 1 --iters 40 --seed $1 --log $L.log; }
+evs() {  # evs <seed>: score a finished ES_C run by the RULE (docs/game_candidates_evolve.md)
+  local L=runs/evo/ES_C_s$1
+  grep -q "^TEST top parent" $L.log 2>/dev/null || return
+  MAXP=9 job ${L}_score.log "^RESULT" "scripts/evo_score.py $L" ${L}_score.log python scripts/evo_score.py $L 2
+  [ -e ${L}_score.jsonl ] && RUNF+=(${L}_score.jsonl); }
 mkdir -p runs/evo; [ -e runs/evo/.launch_C ] && { ev 0; ev 1; }   # ES_E_s0 (fixed HN model) stopped at iteration 1, replaced by C
+evs 0; evs 1
 for s in 4 5 6 7; do
   grep -q "^TEST top parent" runs/trykeep/ES_gsc_fitA_s$s.log 2>/dev/null && [ -e runs/trykeep/.refine_audit_pass ] && \
   job runs/trykeep/REFINE_gsc_fitA_s$s.log "^RESULT" "REFINE_gsc_fitA_s$s.log" runs/trykeep/REFINE_gsc_fitA_s$s.out python scripts/refine_gsc.py --run runs/trykeep/ES_gsc_fitA_s$s.log --log runs/trykeep/REFINE_gsc_fitA_s$s.log
