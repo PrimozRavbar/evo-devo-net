@@ -1,0 +1,4 @@
+word_2 N 64 random net + hand-written reward rule: val 0.861 TEST 0.806 sd 0.095 setting s_in, rho, leak, lr (0.5, 0.0, 0.1, 0.3) | 8s
+word_3 N 64 random net + hand-written reward rule: val 0.762 TEST 0.691 sd 0.081 setting s_in, rho, leak, lr (0.25, 0.6, 0.1, 0.3) | 8s
+word_2 N 300 random net + hand-written reward rule: val 0.866 TEST 0.821 sd 0.090 setting s_in, rho, leak, lr (1.0, 0.6, 0.1, 0.3) | 25s
+word_3 N 300 random net + hand-written reward rule: val 0.786 TEST 0.689 sd 0.093 setting s_in, rho, leak, lr (1.0, 0.6, 0.1, 0.3) | 30s
