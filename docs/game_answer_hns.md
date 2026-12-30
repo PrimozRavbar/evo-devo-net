@@ -43,3 +43,5 @@ PATTERN TASKS (added 2026-12-30, before the run; same game, same code path): pat
  1,000 clips: pat_2_4 0.999, pat_4_8 0.988, pat_7_14 0.549; best of 40 random policies 0.679 / 0.312 / 0.184. ES on pat_2_4 + pat_4_8 (seeds 0, 1); held out pat_7_14.
  LEARNS = TEST mean (10 x 8 fresh lives) above chance + 0.20 on both, both seeds, and falls to chance with the dopamine of the clip before. Then the same genome, unchanged,
  on speech (transfer), then ES on patterns + speech from it.
+patc_<C>_<K> (added 2026-12-30 before the run): the same with one signal common to all channels carrying ~80% of the input variance (speech: 82%). Run PATC_s0: from the seed 0 genome
+ at iteration 60ish (exact in the checkpoint file) on pat_4_8, patc_2_4, patc_4_8; held out patc_7_14, pat_7_14. PAT seed 3 FAILED (chance after 150 iterations).

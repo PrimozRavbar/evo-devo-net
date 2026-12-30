@@ -41,10 +41,14 @@ def pattern_task(t, seed, clips, n_val, test):
     C, K = map(int, t.split("_")[1:])
     r = np.random.default_rng([seed, 3 + test])
     proto, lab = r.normal(size=(K, 40)), r.permutation(np.arange(K) % C)
+    common = np.random.default_rng([seed, 9]).uniform(0.5, 1.5, 40)
 
     def draw(n):
         k = r.integers(0, K, n)
-        return (proto[k][:, None] + 0.5 * r.normal(size=(n, 10, 40))).astype(np.float32), lab[k].astype(np.int64)
+        x = proto[k][:, None] + 0.5 * r.normal(size=(n, 10, 40))
+        if t.startswith("patc_"):                            # as in speech: one signal common to all channels carries ~80% of the variance
+            x = (x + 2.2 * r.normal(size=(n, 1, 1)) * common) / 2.5
+        return x.astype(np.float32), lab[k].astype(np.int64)
     (X, y), (Xv, yv), (Xt, yt) = draw(clips), draw(n_val), draw(1000 if test else 1)
     return dict(X=X, y=y, Xv=Xv, yv=yv, Xt=Xt, yt=yt, C=C)
 
@@ -52,7 +56,7 @@ def pattern_task(t, seed, clips, n_val, test):
 def job(j):
     """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
     th, t, seed, clips, n_val, test, kw = j
-    if t.startswith("pat_"):
+    if t.startswith("pat"):
         return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, pattern_task(t, seed + 7919 * q, clips, min(n_val, 200), test)) for q in range(LIVES)])
     return life(th, t, seed, clips, n_val, test, kw, DATA[t])
 
@@ -83,7 +87,7 @@ def main():
     a = p.parse_args()
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
-    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith("pat_") for t in T), "gsc_g5 is held out; plain gsc contains its words"
+    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith("pat") for t in T), "gsc_g5 is held out; plain gsc contains its words"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:
