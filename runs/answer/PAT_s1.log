@@ -1,2 +1,3 @@
 config {"tasks": "pat_2_4,pat_4_8", "clips": 1000, "max_ops": 1000000000.0, "pairs": 16, "iters": 150, "sigma": 0.1, "lr": 0.05, "n_starts": 48, "n_val": 600, "n_test_dev": 10, "workers": 1, "seed": 1, "init": "", "print_every": 5, "out": "runs/answer/PAT_s1"} P 373 genes 8
 start: 48 random policies, mean val best 5 [0.458 0.431 0.427 0.421 0.419] median 0.366 | 39s
+it 0 centre pat_2_4 0.511 pat_4_8 0.210 pop mean 0.490/0.545 0.259/0.336 | centre N 66.875/63.75 E 271.5/265.25 voters 36.125(2.0)/33.25(4.0) learn/fwd 2.01 max 2.01 over bound 66 clips centre 1000.0/1000.0 min 1000.0 N max 73.25 | ES ops fwd 1.35e+10 learn 2.16e+10 val 3.98e+09 | 59s
