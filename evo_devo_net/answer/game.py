@@ -1,0 +1,299 @@
+"""Game ANSWER HNs (docs/game_answer_hns.md). One shared policy; the net itself answers; one global reward per clip. No trained readout.
+Every weight, link, bias, leak, vote, birth and death is an output of the shared policy; nothing else changes the net."""
+import numpy as np
+from numba import njit
+
+NO, NH, HS, HH, NACT = 14, 13, 4, 8, 8                      # synapse obs, HN obs, hidden units, actions
+A_NOOP, A_DIV, A_DIE, A_WIRE, A_JOIN, A_LEAVE, A_BIAS, A_LEAK = range(NACT)
+GENES = ("call_hn", "wire_n", "offer_in", "offer_any", "offer_near", "noise", "slow", "leak0")
+SHAPES = (("SA", (HS, NO)), ("SB", (HS, NO)), ("SC", (3, HS)), ("SD", (3, NO)), ("GA", (NH,)), ("HA", (HH, NH)), ("HB", (NACT + 2, HH + 1)))
+P = sum(int(np.prod(s)) for _, s in SHAPES)
+DIM = P + len(GENES)
+G0 = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0])   # start genes: call 0.05, 4 synapses per WIRE, equal offers, noise 0.14, slow 0.01, leak 0.12
+
+
+def start(seed):
+    """Random policy, start genes; the only prior: rare CUT / DIE / DIVIDE, small weight changes (output offsets)."""
+    th = np.random.default_rng(seed).normal(size=DIM) * 0.3
+    th[P:] = G0
+    return th
+
+
+def unpack(th):
+    out, k = [], 0
+    for _, s in SHAPES:
+        n = int(np.prod(s))
+        out.append(np.ascontiguousarray(th[k:k + n].reshape(s)).astype(np.float64))
+        k += n
+    g = th[P:]
+    e = np.exp(g[2:5] - g[2:5].max())
+    sig = lambda v: 1 / (1 + np.exp(-v))  # noqa: E731
+    genes = np.array([sig(g[0]), np.clip(np.round(np.exp(g[1])), 1, 64), *(e / e.sum()), np.exp(min(g[5], 3)), sig(g[6]), g[7]])
+    return out, genes
+
+
+@njit(cache=True, fastmath=True)
+def forward(u, src, tgt, w, E, b, a, N, D, z, m, drive):
+    """Clip u (T, D) from x = 0. z = [input, x]: end state; m: clip mean."""
+    T = u.shape[0]
+    z[:D + N] = 0
+    m[:D + N] = 0
+    for t in range(T):
+        for i in range(D):
+            z[i] = u[t, i]
+        for i in range(N):
+            drive[i] = b[i]
+        for e in range(E):
+            drive[tgt[e]] += w[e] * z[src[e]]
+        for i in range(N):
+            z[D + i] += a[i] * (np.tanh(drive[i]) - z[D + i])
+        for i in range(D + N):
+            m[i] += z[i]
+    for i in range(D + N):
+        m[i] /= T
+
+
+@njit(cache=True)
+def answer(z, vote, N, D, C, noise):
+    s, n = np.zeros(C), np.zeros(C)
+    for i in range(N):
+        if vote[i] >= 0:
+            s[vote[i]] += z[D + i]
+            n[vote[i]] += 1
+    best, k = -1e18, -1
+    for c in np.random.permutation(C):                        # ties: random
+        if n[c] > 0:
+            v = s[c] / n[c] + (noise * np.random.normal() if noise > 0 else 0.0)
+            if v > best:
+                best, k = v, c
+    return k if k >= 0 else np.random.randint(C)               # no voter at all: a random answer
+
+
+@njit(cache=True)
+def grow(x, n):
+    y = np.zeros(n, x.dtype)
+    y[:len(x)] = x
+    return y
+
+
+@njit(cache=True)
+def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st):
+    """One life over the clips `order` from the net st. Returns the net, counters, history (reward sum, clips, N, E in 20 parts of the life).
+    CONTROL switches: shuffle_d (dopamine of the clip before), won_on 0 (no outcome bit), plastic 0 (HN actions off)."""
+    np.random.seed(seed)
+    D, T = X.shape[2], X.shape[1]
+    call, wire_n, p_in, p_any, noise, slow, leak0 = genes[0], int(genes[1]), genes[2], genes[3], genes[5], genes[6], genes[7]
+    src, tgt, w, age, vote, b, la, born = st
+    N, E = len(b), len(w)
+    capN, capE = max(2 * N, 256), max(2 * E, 4096)
+    src, tgt, w, age = grow(src, capE), grow(tgt, capE), grow(w, capE), grow(age, capE)
+    vote, b, la, born = grow(vote, capN), grow(b, capN), grow(la, capN), grow(born, capN)
+    z, m, drive = np.zeros(D + capN), np.zeros(D + capN), np.zeros(capN)
+    mu, va, mm = np.zeros(D + capN), np.ones(D + capN) * 0.1, np.zeros(D + capN)
+    nin, nout = np.zeros(capN), np.zeros(D + capN)
+    for e in range(E):
+        nin[tgt[e]] += 1
+        nout[src[e]] += 1
+    a = np.zeros(capN)
+    rbar, fwd, learn, skipped, d_old, calls_s, calls_h, k = 1.0 / C, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0
+    o, oh, hs, hh = np.zeros(NO), np.zeros(NH), np.zeros(HS), np.zeros(HH)
+    hist = np.zeros((20, 4))
+    c_syn = 10.0 + 4 * HS * NO + HS + 2 * 3 * HS + 2 * 3 * NO + 6
+    c_hn = 6.0 + 2 * HH * NH + 5 * HH + 2 * (NACT + 2) * (HH + 1) + 3 * NACT + 4
+    for k in range(len(order)):
+        i0 = order[k]
+        for i in range(N):
+            a[i] = 1 / (1 + np.exp(-la[i]))
+        forward(X[i0], src, tgt, w, E, b, a, N, D, z, m, drive)
+        ans = answer(z, vote, N, D, C, noise)
+        r = 1.0 if ans == y[i0] else 0.0
+        d = r - rbar
+        rbar += 0.01 * d
+        h = min(19, k * 20 // len(order))
+        hist[h, 0] += r; hist[h, 1] += 1; hist[h, 2] = N; hist[h, 3] = E
+        if shuffle_d:                                        # CONTROL: the reward of the clip before, no relation to this answer
+            d, d_old = d_old, d
+        fwd += T * (2.0 * E + 5.0 * N)
+        learn += 9.0 * (D + N) + T * (D + N) + N + 3 * C + 4     # slow traces, clip means, votes, reward mean
+        s = max(slow, 1.0 / (k + 1))
+        for i in range(D + N):
+            q = z[i] - mu[i]
+            mu[i] += s * q
+            va[i] += s * (q * q - va[i])
+            mm[i] += s * (m[i] - mm[i])
+        if fwd > max_ops:
+            break
+        if learn > max_learn * fwd:
+            skipped += 1
+            continue
+        # which HNs let their synapses change now (policy)
+        gate = np.zeros(N, np.bool_)
+        for i in range(N):
+            won = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
+            g = GA[0] - 2.0 + GA[1] * z[D + i] + GA[2] * m[D + i] + GA[3] * d + GA[4] * abs(d) + GA[5] * (vote[i] >= 0) + GA[6] * won \
+                + GA[7] * np.log1p(nin[i]) + GA[8] * np.log(va[D + i] + 1e-6) + GA[9] * rbar + GA[10] * np.log1p(k - born[i]) * 0.2 + GA[11] * b[i]           # GA[12] unused
+            gate[i] = np.random.random() < 1 / (1 + np.exp(-g))
+        learn += 24.0 * N
+        # synapse calls
+        ncut, c0 = 0, calls_s
+        for e in range(E):
+            i = tgt[e]
+            if not gate[i]:
+                continue
+            j, p = src[e], D + i
+            sd = np.sqrt(va[j] + 1e-6)
+            o[0] = 1.0; o[1] = w[e]; o[2] = (z[j] - mu[j]) / sd; o[3] = (m[j] - mm[j]) / sd; o[4] = np.log(sd); o[5] = z[p]; o[6] = m[p]
+            o[7] = (z[p] - mu[p]) / np.sqrt(va[p] + 1e-6); o[8] = d; o[9] = 1.0 if vote[i] >= 0 else 0.0
+            o[10] = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
+            o[11] = np.log1p(nin[i]); o[12] = 0.2 * np.log1p(k - age[e])
+            o[13] = np.random.normal()
+            y0 = y1 = y2 = 0.0
+            for q in range(NO):
+                y0 += SD[0, q] * o[q]; y1 += SD[1, q] * o[q]; y2 += SD[2, q] * o[q]
+            for u in range(HS):
+                s1 = s2 = 0.0
+                for q in range(NO):
+                    s1 += SA[u, q] * o[q]; s2 += SB[u, q] * o[q]
+                v = s1 * s2
+                y0 += SC[0, u] * v; y1 += SC[1, u] * v; y2 += SC[2, u] * v
+            calls_s += 1
+            w[e] += min(max(y0, -10.0), 10.0) * np.exp(min(max(y1 - 4.0, -20.0), 0.0))
+            w[e] = min(max(w[e], -20.0), 20.0)
+            if np.random.random() < 1 / (1 + np.exp(6.0 - min(max(y2, -20.0), 20.0))):
+                tgt[e] = -1 - i                               # CUT
+                ncut += 1
+        learn += c_syn * (calls_s - c0) + E                   # + E: the pass that finds the called synapses
+        # HN calls
+        N1, dead, n_h, offers = N, 0, 0, 0
+        for i in range(N1):
+            if np.random.random() >= call:
+                continue
+            n_h += 1
+            p = D + i
+            oh[0] = 1.0; oh[1] = mu[p]; oh[2] = np.log(va[p] + 1e-6) * 0.3; oh[3] = b[i]; oh[4] = la[i] * 0.3; oh[5] = np.log1p(nin[i])
+            oh[6] = np.log1p(nout[p]); oh[7] = 1.0 if vote[i] >= 0 else 0.0
+            oh[8] = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
+            oh[9] = d; oh[10] = rbar; oh[11] = 0.2 * np.log1p(k - born[i])
+            oh[12] = np.random.normal()
+            for u in range(HH):
+                v = 0.0
+                for q in range(NH):
+                    v += HA[u, q] * oh[q]
+                hh[u] = np.tanh(v)
+            best, act, db, dl = -1e18, 0, HB[NACT, HH], HB[NACT + 1, HH]
+            for c in range(NACT):
+                v = HB[c, HH]
+                for u in range(HH):
+                    v += HB[c, u] * hh[u]
+                v += -np.log(-np.log(np.random.random() + 1e-300) + 1e-300) - (3.0 if c == A_DIE or c == A_DIV else 0.0)
+                if v > best:
+                    best, act = v, c
+            for u in range(HH):
+                db += HB[NACT, u] * hh[u]; dl += HB[NACT + 1, u] * hh[u]
+            if act == A_BIAS and plastic:
+                b[i] = min(max(b[i] + db, -5.0), 5.0)
+            elif act == A_LEAK and plastic:
+                la[i] = min(max(la[i] + dl, -6.0), 6.0)
+            elif not plastic:
+                continue
+            elif act == A_JOIN:
+                vote[i] = np.random.randint(C)
+            elif act == A_LEAVE:
+                vote[i] = -1
+            elif act == A_DIE and N1 - dead > 1:
+                born[i] = -1
+                dead += 1
+            elif act == A_DIV:
+                if N == capN:
+                    capN *= 2
+                    vote, b, la, born, a, drive, nin = grow(vote, capN), grow(b, capN), grow(la, capN), grow(born, capN), grow(a, capN), grow(drive, capN), grow(nin, capN)
+                    z, m, mu, va, mm, nout = grow(z, D + capN), grow(m, D + capN), grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), grow(nout, D + capN)
+                vote[N] = -1; b[N] = 0; la[N] = leak0; born[N] = k; nin[N] = 0
+                z[D + N] = 0; m[D + N] = 0; mu[D + N] = 0; va[D + N] = 0.1; mm[D + N] = 0; nout[D + N] = 0
+                N += 1
+            elif act == A_WIRE:
+                for _ in range(wire_n):
+                    offers += 1
+                    q = np.random.random()
+                    if q < p_in:
+                        j = np.random.randint(D)
+                    elif q < p_in + p_any:
+                        j = D + np.random.randint(N1)
+                    else:                                     # near: an HN born around the same time (within 8 places in birth order)
+                        j = D + (i + np.random.randint(1, 9) * (1 if np.random.random() < 0.5 else -1)) % N1
+                    if E == capE:
+                        capE *= 2
+                        src, tgt, w, age = grow(src, capE), grow(tgt, capE), grow(w, capE), grow(age, capE)
+                    src[E] = j; tgt[E] = i; w[E] = 0.0; age[E] = k
+                    nin[i] += 1; nout[j] += 1
+                    E += 1
+        calls_h += n_h
+        learn += c_hn * n_h + 6.0 * offers + N
+        if ncut or dead:                                     # drop cut synapses and those of dead HNs, close the gaps
+            new = np.full(D + N, -1)
+            q = 0
+            for j in range(D):
+                new[j] = j
+            for i in range(N):
+                if born[i] != -1:
+                    new[D + i] = D + q
+                    vote[q] = vote[i]; b[q] = b[i]; la[q] = la[i]; born[q] = born[i]
+                    mu[D + q] = mu[D + i]; va[D + q] = va[D + i]; mm[D + q] = mm[D + i]
+                    q += 1
+            N, q = q, 0
+            nin[:] = 0; nout[:] = 0
+            for e in range(E):
+                if tgt[e] >= 0 and new[D + tgt[e]] >= 0 and new[src[e]] >= 0:
+                    src[q] = new[src[e]]; tgt[q] = new[D + tgt[e]] - D; w[q] = w[e]; age[q] = age[e]
+                    nin[tgt[q]] += 1; nout[src[q]] += 1
+                    q += 1
+            E = q
+    return (src[:E].copy(), tgt[:E].copy(), w[:E].copy(), age[:E].copy(), vote[:N].copy(), b[:N].copy(), la[:N].copy(), born[:N].copy()), \
+        np.array([fwd, learn, skipped, calls_s, calls_h, k + 1.0]), hist
+
+
+@njit(cache=True)
+def frozen(X, idx, st, C, seed):
+    """Answers of the frozen net, no noise, no policy."""
+    np.random.seed(seed)
+    src, tgt, w, _, vote, b, la, _ = st
+    N, D = len(b), X.shape[2]
+    z, m, drive, a, out = np.zeros(D + N), np.zeros(D + N), np.zeros(N), 1 / (1 + np.exp(-la)), np.zeros(len(idx), np.int64)
+    for q in range(len(idx)):
+        forward(X[idx[q]], src, tgt, w, len(w), b, a, N, D, z, m, drive)
+        out[q] = answer(z, vote, N, D, C, 0.0)
+    return out
+
+
+def seed_net(n0, leak0):
+    """n0 silent HNs without any synapse."""
+    i = np.zeros(0, np.int64)
+    return i, i.copy(), np.zeros(0), i.copy(), np.full(n0, -1), np.zeros(n0), np.full(n0, float(leak0)), np.zeros(n0, np.int64)
+
+
+def develop(th, X, y, order, C, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffle_d=False, won_on=True, plastic=True, st=None):
+    W, g = unpack(th)
+    return live(X, y, order, C, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st or seed_net(n0, g[7]))
+
+
+def hand():
+    """CONTROL only, never a start genome: a hand-set policy that random-wires silent HNs and teaches voters with the reward. Shows what the game can express."""
+    SA, SB, SC, SD = np.zeros((HS, NO)), np.zeros((HS, NO)), np.zeros((3, HS)), np.zeros((3, NO))
+    SA[0, 8] = 1; SB[0, 2] = 1; SC[0, 0] = 1                     # noqa: E702  d x source
+    SA[1, 0] = 1; SA[1, 9] = -1; SB[1, 12] = 1; SC[1, 1] = -14   # noqa: E702  silent HNs: weights settle with age
+    SA[2, 0] = 1; SA[2, 9] = -1; SB[2, 13] = 1; SC[0, 2] = .7    # noqa: E702  silent HNs: random weights
+    SA[3, 9] = 1; SB[3, 11] = 1; SC[1, 3] = -1                   # noqa: E702  voters: step / number of synapses
+    SD[1, [0, 4, 9, 10]] = 4, -1, -3, 3
+    SD[2, 0] = -9
+    GA, HA, HB = np.zeros(NH), np.zeros((HH, NH)), np.zeros((NACT + 2, HH + 1))
+    GA[[0, 5, 6, 10]] = 5, 3.5, 4, -4
+    HA[0, 7] = 5
+    HA[1, [0, 5]] = -9, 3
+    HA[2, 12] = 1
+    HB[:NACT, HH] = 0, -2.5, -30, 2, -3.5, -30, -1, -30
+    HB[A_JOIN, 0] = -6
+    HB[A_WIRE, 1] = -8
+    HB[NACT, 2] = .3
+    th = np.concatenate([v.ravel() for v in (SA, SB, SC, SD, GA, HA, HB)] + [G0])
+    th[P] = -2
+    return th

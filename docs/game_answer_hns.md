@@ -1,4 +1,5 @@
-# Game ANSWER HNs (design v1, 2026-12-30; audit pending; USER yes to output HNs 2026-12-30: "evolution must decide this", "must work across many tasks")
+# Game ANSWER HNs (v2, 2026-12-30, code evo_devo_net/answer/; USER allowed output HNs, asked why evolution does not decide which
+HNs they are, and wants something that works across many tasks)
 No trained readout anywhere. The net itself gives the answer; one global reward (dopamine) comes back. Classes and actions are the same thing
 here, so the same game fits speech, bandits, memory tasks and control with discrete actions.
 FRAMEWORK: one shared policy (genome), run locally by every HN, ES-trained on the global score only; every change of the net is its decision.
@@ -6,22 +7,31 @@ Life: a stream of labelled clips (fit pool only). Forward through the clip from 
  0 wrong) - its running mean. The right answer itself is never shown. Then the policy may act. No backward credit, no per-HN payment.
 HN: x += leak (tanh(sum w x_src + sum w_u u + b) - x); w, b, leak and links are set only by the policy.
 Answer HNs: every HN is either silent or votes for one answer. JOIN (offered answer drawn at random) and LEAVE are policy actions, so evolution
- decides which HNs answer, for what, and how many. Answer = the option with the largest mean end state of its voters + exploration noise (size: gene).
+ decides which HNs answer, for what, and how many. Answer = the option with the largest mean end state of its voters + exploration noise (size: gene;
+ 0 when scored). Ties and a net without voters: a random answer. An option without voters is never chosen.
  No price: there is no trained head, so more voters give nothing for free.
-Synapse call (a random share f_s of synapses per clip, f_s: gene): sees only w, end state / clip mean / slow mean of source and target, dopamine,
- whether the target voted and whether its option was the answer, synapse age. Two layers with multiplicative units. Output: change of w, CUT.
-HN call (share f_h per clip, gene): sees own mean activity, variance, bias, leak, numbers of synapses, voter or not, dopamine, reward level, age, noise.
- Actions: NOOP, DIVIDE, DIE, WIRE, JOIN, LEAVE, SET_BIAS, SET_LEAK. DIVIDE: a new HN beside it with no synapses (no inherited wiring).
- WIRE: one new synapse at w = 0 from an offered source: input channel, near HN or any HN of the net (shares: genes); the synapse calls then grow or
- cut it. No other rule ever changes a weight, bias, leak, link or HN.
-Start: 64 HNs without synapses. N has no design cap (memory guard 20,000, reported if hit).
-Evolves: policy weights and the game genes f_s, f_h, offer shares, noise, trace speeds, weight scale.
-Cost: forward 2 x synapses x steps; learning = every observation op + policy op, counted against development forward; bound 2.0 (hard minimum).
-Score: frozen net, no noise, accuracy on fresh clips (ES: validation pool; TEST: test file, 10 other developments).
-Tasks in every ES iteration: gsc_g1, gsc_g2 and one task of another family with the same interface (chosen after the speech smoke run). Held out: gsc_g5.
-WHY (CONTROLs, runs/outhn/): one global reward teaches answer HNs on random nets 0.61 / 0.58 (hand-written rule, 40000 clips), 0.84 / 0.78 if HN states are
- decorrelated. Chance ~0.14. So growth has a job: make HN states different. The policy gets no hint of this.
-BARS (same clips, same N, TEST): (a) tuned random net + the hand-written reward rule; (b) GRU by backprop on the same number of clips and on the same
- ops; (c) the grown net with links redrawn / synapse changes shuffled over synapses; (d) dopamine shuffled over clips (must fall to ~chance).
-SMOKE RULE: 2 ES seeds, 30 iterations. PARTIAL = both above start genome by > 0.10 and (d) falls. PASS = both also above (a).
-Known risk: ES must find a reward rule from a random policy; if both seeds sit at chance after 30 iterations: FAILED, report.
+Signals: dopamine (global) and the outcome bit: a voter sees +1 / -1 (its option was the answer or not), a silent HN sees 0. The right answer is never
+ sent. Ablation: outcome bit off.
+Gate: per clip each HN decides by the policy (one linear unit) whether its synapses are called now. Synapse call sees w, z-scored end state and clip mean of the
+ source, its sd, target end / mean / z-score, dopamine, voter, outcome bit, number of synapses of the target, age, a random number. 4 product units ->
+ change of w (|w| <= 20), CUT. HN call (share per clip: gene) sees own slow mean and variance, bias, leak, synapse counts, voter, outcome, dopamine,
+ reward level, age, a random number -> NOOP, DIVIDE, DIE, WIRE, JOIN, LEAVE, SET_BIAS, SET_LEAK.
+ DIVIDE: a new silent HN without synapses at the end of the birth order. WIRE: wire_n (gene) synapses at w = 0 from offered sources: input channel, any HN, or
+ near = born within 8 places (shares: genes). Repeated offers of one source are allowed. No space, no fan-in limit.
+Evolves: policy weights (P 373) + 8 genes (HN call rate, wire_n, 3 offer shares, noise, slow-trace speed, leak of new HNs).
+Start: 64 silent HNs, no synapses. Start genome: best of 48 random policies by validation, output offsets make DIE, DIVIDE and CUT rare at first (evolvable away).
+Life: 5,000 clips or 1e10 forward ops, whichever comes first (one compute budget for every genome; there is NO cap on N or synapses). About 1-15 s per life.
+Cost: forward 2 E + 5 N per step; learning counts traces, clip means, votes, reward mean, gate, called synapses (all obs, random numbers and policy ops), offers, HN calls.
+ When learning passes 2.0 x forward the policy is not called for that clip (skipped clips logged). Development only; ES cost = all lives, logged as ops per life.
+ES: 12 +/- pairs, sigma 0.1, 30 iterations, validation accuracy (600 clips) of the frozen net, centred ranks per task, mean over tasks, same streams within an iteration.
+SMOKE is speech only (gsc_g1, gsc_g2); it says nothing about "many tasks". Before a full run a second family (delayed-reward / memory tasks with discrete actions), its
+ held-out version and its bars get fixed here. gsc_g5 stays out of ES (it has old control logs in runs/gsc_groups; TEST of g1 / g2 was read often for other games).
+WHY (CONTROLs, runs/outhn/; one random net and one learning seed each, 40,000 clips = 2 passes, TEST g1 / g2): hand-written reward rule N 300 0.612 / 0.580, told the
+ answer 0.657 / 0.581; states whitened OFFLINE over all fit clips 0.840 / 0.783 (not shown to be reachable by HNs); trained ridge head on all HNs, N 1000: 0.93 / 0.92.
+ At the length of a smoke life (3,000 clips) the reward rule gets only 0.475 / 0.438. A hand-set policy in this game (game.hand(), CONTROL, never a start genome) reaches ~0.27
+ validation in 5,000 clips: the game can express learning.
+BARS (TEST, 10 developments): (a) random nets, >= 3, with the best online reward rule (per-source scaling, tuned on validation), same clips, same N; (b) GRU by backprop, tuned, same
+ clips and same ops (it sees the labels; ES cost shown beside it); (c) grown net, links redrawn, then the synapse calls run again for the same clips (HN actions off), against the
+ intact net given the same extra clips; (d) dopamine taken from the clip before; (e) outcome bit off; (f) ridge head on the same net, for the gap.
+SMOKE RULE: 2 ES seeds, 30 iterations each, TEST mean over both tasks. LEARNS (= partial) = both seeds final > start + 0.10 and (d) < 0.20 (majority class 0.159 / 0.169).
+ PASS = LEARNS and both above (a). Both within 0.03 of chance: FAILED. The start genome sits at chance, so LEARNS is no more than "evolution found a learning rule".

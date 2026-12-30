@@ -1,0 +1,101 @@
+"""ES on the shared policy + game genes of game ANSWER HNs. Antithetic +/- pairs, centred ranks per task, mean over tasks, Adam.
+Score of a genome on a task = validation accuracy of the frozen net after one life. TEST only at the end, for the final and the start genome."""
+import argparse, json, multiprocessing as mp, os, time
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+import numpy as np
+from . import game as A
+from ..tasks2 import seqcls as SQ
+
+p = argparse.ArgumentParser()
+p.add_argument("--tasks", default="gsc_g1,gsc_g2")
+p.add_argument("--clips", type=int, default=5000)
+p.add_argument("--max-ops", type=float, default=1e10, help="forward ops one life may use; the life ends there")
+p.add_argument("--pairs", type=int, default=12)
+p.add_argument("--iters", type=int, default=30)
+p.add_argument("--sigma", type=float, default=0.1)
+p.add_argument("--lr", type=float, default=0.05)
+p.add_argument("--n-starts", type=int, default=48)
+p.add_argument("--n-val", type=int, default=600)
+p.add_argument("--n-test-dev", type=int, default=10)
+p.add_argument("--workers", type=int, default=3)
+p.add_argument("--seed", type=int, default=0)
+p.add_argument("--out", required=True, help="run path without extension")
+DATA = {}
+
+
+def load(t):
+    M = SQ.module(t)
+    Xtr, ytr, _, Xte, yte = M.data5()
+    fp, vp = M.pools()
+    get = lambda X, i: np.concatenate([np.asarray(M.seqs(X[i[k:k + 500]]), np.float32) for k in range(0, len(i), 500)])  # noqa: E731
+    DATA[t] = dict(X=get(Xtr, fp), y=ytr[fp].astype(np.int64), Xv=get(Xtr, vp), yv=ytr[vp].astype(np.int64),
+                   Xt=get(Xte, np.arange(len(yte))), yt=yte.astype(np.int64), C=M.NCLS)
+
+
+def job(j):
+    """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
+    th, t, seed, clips, n_val, test, kw = j
+    d, t0, r = DATA[t], time.time(), np.random.default_rng([seed, 1])
+    st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), clips), d["C"], seed & 0x7fffffff, **kw)
+    out = dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]),
+               skipped=int(c[2]), calls_s=c[3], live=float(h[-1, 0] / max(h[-1, 1], 1)), secs=time.time() - t0)
+    i = r.permutation(len(d["yv"]))[:n_val]
+    out["val"] = float((A.frozen(d["Xv"], i, st, d["C"], 1) == d["yv"][i]).mean())
+    if test:
+        out["test"] = float((A.frozen(d["Xt"], np.arange(len(d["yt"])), st, d["C"], 1) == d["yt"]).mean())
+    return out
+
+
+def ranks(v):
+    v = np.asarray(v)
+    return np.array([(v < x).mean() + (v == x).mean() / 2 for x in v]) - 0.5       # ties share a rank
+
+
+def main():
+    a = p.parse_args()
+    KW = dict(max_ops=a.max_ops)
+    T, t0 = a.tasks.split(","), time.time()
+    assert "gsc_g5" not in T, "held out"
+    fh = open(a.out + ".log", "a")
+    say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
+    for t in T:
+        load(t)
+    ck, rng = a.out + "_ck.npz", np.random.default_rng([a.seed, 77])
+    sd = lambda it, k: int(np.random.default_rng([a.seed, it, k]).integers(1 << 31))  # noqa: E731
+    with mp.get_context("fork").Pool(a.workers, maxtasksperchild=50) as pool:
+        run = lambda js: pool.map(job, js, chunksize=1)  # noqa: E731
+        if os.path.exists(ck):
+            z = np.load(ck)
+            th, th0, m, v, it0 = z["th"], z["th0"], z["m"], z["v"], int(z["it"]) + 1
+            say(f"resumed at iteration {it0}")
+        else:
+            say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
+            c = [A.start([a.seed, q]) for q in range(a.n_starts)]
+            s = np.mean([[r["val"] for r in run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c])] for k, t in enumerate(T)], 0)
+            say(f"start: {a.n_starts} random policies, mean val best 5 {np.round(np.sort(s)[::-1][:5], 3)} median {np.median(s):.3f} | {time.time() - t0:.0f}s")
+            th = th0 = c[int(np.argmax(s))]
+            m, v, it0 = np.zeros(A.DIM), np.zeros(A.DIM), 0
+        for it in range(it0, a.iters):
+            e = np.random.default_rng([a.seed, it, 5]).normal(size=(a.pairs, A.DIM))
+            pop = [th] + [th + s * a.sigma * x for x in e for s in (1, -1)]
+            R = [run([(x, t, sd(it, k), a.clips, a.n_val, False, KW) for x in pop]) for k, t in enumerate(T)]
+            f = np.mean([ranks([r["val"] for r in q[1:]]) for q in R], 0)
+            g = ((f[::2] - f[1::2])[:, None] * e).mean(0) / a.sigma
+            m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
+            th = th + a.lr * (m / (1 - 0.9 ** (it + 1))) / (np.sqrt(v / (1 - 0.99 ** (it + 1))) + 1e-8)
+            tmp = ck[:-4] + "_tmp.npz"
+            np.savez(tmp, th=th, th0=th0, m=m, v=v, it=it)
+            os.replace(tmp, ck)
+            say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(T, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
+                + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
+                + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} clips min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | {time.time() - t0:.0f}s")
+        for who, x in (("start", th0), ("final", th)):
+            for t in T:
+                q = run([(x, t, 10_000_000 + 1000 * a.seed + s, a.clips, 100000, True, KW) for s in range(a.n_test_dev)])
+                mu = lambda k: np.mean([r[k] for r in q])  # noqa: E731
+                say(f"{who} {t} TEST {mu('test'):.3f} sd {np.std([r['test'] for r in q]):.3f} val {mu('val'):.3f} N {mu('N'):.0f} E {mu('E'):.0f} voters {mu('voters'):.0f} groups {mu('groups'):.1f} N/P {mu('N') / A.DIM:.2f} learn/fwd_dev {mu('learn'):.2f} ops {mu('ops'):.2e} each {[round(r['test'], 3) for r in q]}")
+        say("DONE")
+
+
+if __name__ == "__main__":
+    main()
