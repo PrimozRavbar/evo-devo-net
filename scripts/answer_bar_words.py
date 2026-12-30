@@ -1,10 +1,12 @@
-"""CONTROL, bar (a) of docs/game_answer_hns.md on the word tasks: tuned random local net (no policy, N HNs) + the hand-written online reward rule (sources z-scored online,
-one voter per word), same lives (words, clips, streams) as es.py. argv: <task> <N> <lives>. Settings chosen on lives 0..L-1 by validation, TEST on 8 other lives."""
+"""CONTROL, bar (a) of docs/game_answer_hns.md on the word and pattern tasks: tuned random local net (no policy, N HNs) + the hand-written online reward rule (sources z-scored online,
+one voter per word), on exactly the 80 TEST lives of run seed <run> of es.py (same draws, same clip order with repeats).
+argv: <task> <N> <tuning lives> <run>. Settings chosen by validation on other lives, TEST on the 80 lives. Ops counted as in the game (2 per synapse, 5 per HN per step)."""
 import sys, time
 sys.path[:0] = ['.']
 import numpy as np
 from evo_devo_net.answer import es as S
-t, N, L, T0 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), time.time()
+t, N, L, RUN, T0 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), time.time()
+make = S.pattern_task if t.startswith("pat") else S.words_task
 S.need(t)
 
 
@@ -41,7 +43,7 @@ def life(F, y, V, C, lr, r, eps=0.1):
 
 
 sd, sets = 777, [(a, b, c) for a in (.25, .5, 1.) for b in (0., .6) for c in (.1, .3, 1.)]
-D = [S.words_task(t, sd + 7919 * q, 1500, 200, False) for q in range(L)]
+D = [make(t, sd + 7919 * q, 1500, 200, False) for q in range(L)]
 res = {}
 for z in sets:
     f = net(1, *z)
@@ -50,7 +52,14 @@ for z in sets:
         res[z + (lr,)] = np.mean([(life(F, d["y"], V, d["C"], lr, np.random.default_rng(q)) == d["yv"]).mean() for q, ((F, V), d) in enumerate(zip(H, D))])
 z = max(res, key=res.get)
 x = []
-for q in range(8):
-    d, f = S.words_task(t, 10_000_000 + 7919 * q, 1500, 200, True), net(11 + q, *z[:3])
-    x.append((life(f(d["X"]), d["y"], f(d["Xt"]), d["C"], z[3], np.random.default_rng(q)) == d["yt"]).mean())
-print(f"{t} N {N} random net + hand-written reward rule: val {res[z]:.3f} TEST {np.mean(x):.3f} sd {np.std(x):.3f} setting s_in, rho, leak, lr {z} | {time.time() - T0:.0f}s")
+for s in range(10):
+    y = []
+    for q in range(8):
+        sd = 10_000_000 + 1000 * RUN + s + 7919 * q
+        d, f, o = make(t, sd, 1500, 200, True), net(sd, *z[:3]), np.random.default_rng([sd, 1]).integers(0, 1500, 1500)
+        F = f(d["X"])[o]
+        y.append((life(F, d["y"][o], f(d["Xt"]), d["C"], z[3], np.random.default_rng([sd, 2])) == d["yt"]).mean())
+    x.append(np.mean(y))
+fwd = d["X"].shape[1] * N * (2 * 8 + 5)
+learn = 2 * N * (10 + 2 * d["C"] + 4)                        # per clip: z-scoring, votes, one row of weights
+print(f"{t} run {RUN} N {N} random net + hand-written reward rule: val {res[z]:.3f} TEST {np.mean(x):.3f} sd {np.std(x):.3f} each {np.round(x, 3).tolist()} learn/fwd {learn / fwd:.2f} ops {1500 * fwd:.2e} setting s_in, rho, leak, lr {z} | {time.time() - T0:.0f}s")
