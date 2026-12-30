@@ -78,3 +78,11 @@ Changes, all evolvable, both local:
 P 384 + 11 genes. Forward ops 2E + 7N + 2D per step (was 2E + 5N); the new observation and adaptation are counted in the learning cost.
 Hand-set policy (CONTROL, `scripts/answer_v4_hand.py`, 3 x 8 validation lives), old / both changes: word_2 0.611 / 0.690, word_3 0.423 / 0.481, patc_4_8 0.800 / 0.934. With `scale` on too: 0.663 / 0.444 / 0.837.
 Runs WORD4_s0 (from WORD2_s0's final genome) and WORD4_s1 (from WORD2_s1's), but with adapt and scale set to 0.5, so the start is not the WORD2 genome unchanged; the seeds have different ancestors and are reported separately. Bar (a) is rerun on their own TEST lives. gsc_g5 words are scored only after all finals are fixed. Same tasks, budget, iterations and pass rule as WORD2.
+
+## GROW runs: tasks where size pays (v4 rules, same code)
+Bar (a), 10,000 clips, N 64 / 300 / 1000 (CONTROL): word_7 0.542 / 0.566 / 0.565; pat_2_100 0.803 / 0.880 / 0.901; pat_2_300 0.634 / 0.692 / 0.713. Size pays on many random patterns, hardly on short speech.
+Transfer (validation, 8 lives, 4,000 clips, never evolved on these): WORD2_s0 it ~80 (genes 0.5) pat_2_30 0.811, pat_2_100 0.664; WORD4_s1 it ~29 0.960 / 0.752. N 64 in all, E ~6,000: nearly every HN is linked to every source.
+Runs: GROW_s0 from WORD2_s0's final genome (replaces WORD4_s0, which is NOT run), GROW_s1 from WORD4_s1's final genome; reported separately.
+`python -m evo_devo_net.answer.es --tasks pat_2_100,pat_2_300,word_3 --clips 4000 --max-ops 1e10 --pairs 16 --iters 60 --workers 2 --seed 50 (51) --init <genome> --out .../GROW_s0 (_s1)`
+Declared before launch: LEARNS = TEST above chance + 0.10 on pat_2_100 and word_3 and + 0.05 on pat_2_300, and pat_2_100 within 0.05 of chance with the wrong dopamine.
+GROWS = mean final N above P + genes (395) on at least one task. PASS = LEARNS, GROWS and TEST above bar (a) at the net's own N and at N 64, on the same lives with 4,000 clips.
