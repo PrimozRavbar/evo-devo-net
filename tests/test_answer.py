@@ -12,6 +12,7 @@ def test_repeatable_and_consistent():
     a, b = life()[2], life()[2]
     assert all(np.array_equal(p, q) for p, q in zip(a[0], b[0]))
     src, tgt, w, _, vote, bb, _, _ = a[0]
+    assert len(set(zip(src.tolist(), tgt.tolist()))) == len(w)
     assert len(w) and src.max() < 6 + len(bb) and tgt.max() < len(bb) and tgt.min() >= 0 and vote.max() < 3
 
 
@@ -30,11 +31,13 @@ def test_frozen_matches_forward():
     X, y, (st, c, h) = life()
     src, tgt, w, _, vote, b, la, _ = st
     a, D, N = 1 / (1 + np.exp(-la)), 6, len(b)
-    out = A.frozen(X, np.arange(10), st, 3, 1)
+    out = A.frozen(X, np.arange(10), st, 3, 1, 0.3)
     W = np.zeros((N, D + N)); np.add.at(W, (tgt, src), w)          # noqa: E702
     for q in range(10):
-        x = np.zeros(N)
+        x, m = np.zeros(N), 0
         for u in X[q]:
             x = x + a * (np.tanh(W @ np.r_[u, x] + b) - x)
+            m = m + x / len(X[q])
+        x = 0.7 * x + 0.3 * m
         v = [x[vote == k].mean() if (vote == k).any() else -9 for k in range(3)]
         assert out[q] == int(np.argmax(v))

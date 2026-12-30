@@ -49,3 +49,10 @@ word_<C> (added 2026-12-30 before the run): real speech, each life C random word
  validation: word_2 0.606, word_3 0.425 (hand-set policy 0.611 / 0.415); on gsc_g1 (7 words, 98 steps) still chance 0.152. Run WORD_s0: patc_4_8, word_2, word_3, 1,500 clips,
  3e8 ops per life. LEARNS = TEST above chance + 0.10 on both word tasks and chance with the dopamine of the clip before; compare with start genome and with the best online
  reward rule on tuned random nets on the same lives. TEST clips come from the test files; lives use fit clips only. PAUSED (SIGSTOP, not dropped) for cores: PAT_s0 (it 75ish), PAT_s2, PATC_s0.
+RESULT PAT_s1 (TEST, 80 lives): pat_2_4 1.000, pat_4_8 0.899 (start 0.496 / 0.266), dopamine of the clip before 0.224, held-out pat_7_14 0.309 (chance 0.143). PAT_s3 FAILED (0.507 / 0.250).
+BAR (a) on words (runs/answer/BAR_words.log, TEST, 8 lives, 1,500 clips): random net + hand-written reward rule N 64 0.806 / 0.691, N 300 0.821 / 0.689 (word_2 / word_3). WORD_s0 at it 25
+ is far below on validation (0.67 / 0.53); longer lives and more ops do not help it.
+v3 (2026-12-30): (1) new gene vote_mean: a vote is (1 - q) end state + q clip mean of the voter (words end in silence); (2) one synapse per ordered pair: an offer of a source the HN
+ already has fails (charged). Same genomes, same lives before -> after (2): word_2 0.674 -> 0.667, E 19,154 -> 5,294. Runs WORD2_s0 (from the WORD_s0 genome) and WORD2_s1 (from
+ PAT_s1), tasks patc_4_8, word_2, word_3, 1,500 clips, 3e8 ops, 100 iterations. WORD_s0, PAT_s0, PAT_s2, PATC_s0 belong to v2 (code of commit 26-12-30 before this line) and are
+ PAUSED at their checkpoints, unfinished, no result.

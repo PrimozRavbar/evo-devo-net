@@ -87,15 +87,17 @@ def np_mean(R):
 
 
 def life(th, t, seed, clips, n_val, test, kw, d):
+    th = A.pad(th)
+    q_mean = A.unpack(th)[1][8]
     n_val, t0, r = min(n_val, len(d["yv"])), time.time(), np.random.default_rng([seed, 1])
     st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), clips), d["C"], seed & 0x7fffffff, **kw)
     out = dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]),
                skipped=int(c[2]), calls_s=c[3], live=float(h[-1, 0] / max(h[-1, 1], 1)), secs=time.time() - t0)
     i = r.permutation(len(d["yv"]))[:n_val]
-    out["val"] = float((A.frozen(d["Xv"], i, st, d["C"], 1) == d["yv"][i]).mean())
+    out["val"] = float((A.frozen(d["Xv"], i, st, d["C"], 1, q_mean) == d["yv"][i]).mean())
     out["ops_val"] = n_val * d["X"].shape[1] * (2.0 * out["E"] + 5.0 * out["N"])
     if test:
-        out["test"] = float((A.frozen(d["Xt"], np.arange(len(d["yt"])), st, d["C"], 1) == d["yt"]).mean())
+        out["test"] = float((A.frozen(d["Xt"], np.arange(len(d["yt"])), st, d["C"], 1, q_mean) == d["yt"]).mean())
     return out
 
 
@@ -134,7 +136,7 @@ def main():
             say(f"resumed at iteration {it0}")
         else:
             say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
-            c = [np.load(a.init)["th"]] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
+            c = [np.where(np.arange(A.DIM) < A.P + 8, A.pad(np.load(a.init)["th"]), 0.0)] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
             s = np.mean([[r["val"] for r in run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c])] for k, t in enumerate(T)], 0)
             say(f"start: {a.n_starts} random policies, mean val best 5 {np.round(np.sort(s)[::-1][:5], 3)} median {np.median(s):.3f} | {time.time() - t0:.0f}s")
             th = th0 = c[int(np.argmax(s))]
