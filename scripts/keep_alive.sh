@@ -132,7 +132,8 @@ sq 3
 
 # commit only these run files (never other staged work), then push
 for f in runs/seqcls/CONTROL_*.log runs/trykeep/FIT_*.log runs/trykeep/CONTROL_sparse_*.log runs/seqcls/SQGG_*_size*.log runs/closed/CONTROL_*.log; do [ -e $f ] && RUNF+=($f); done
-RUNF+=($(ls runs/answer/*.log 2>/dev/null))
+# ANSWER HNs: live logs and checkpoints are not tracked; snapshots of them are
+mkdir -p runs/answer/saved; cp -u runs/answer/*.log runs/answer/*_ck.npz runs/answer/saved/ 2>/dev/null; RUNF+=($(ls runs/answer/saved/* 2>/dev/null))
 git add -f "${RUNF[@]}"
 if ! git diff --cached --quiet -- "${RUNF[@]}"; then git commit -q -m "Run logs and checkpoints" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01CzejypRDcymkmy4qEUasoN" -- "${RUNF[@]}"; fi
