@@ -1,0 +1,8 @@
+l96_40_8 one net: N 2750 recurrent 988 HNs with input 1999 input synapses 6680 leak q10/50/90 [0.2  0.55 0.91] bias [0.99 1.   1.  ] | 31s
+l96_40_8 A grown TEST mean 1.375 each [1.387 1.403 1.343 1.368] | 125s
+l96_40_8 A norec TEST mean 1.571 each [1.544 1.653 1.506 1.582] | 125s
+l96_40_8 A near TEST mean 1.428 each [1.381 1.5   1.442 1.389] | 125s
+l96_40_8 A shuffle TEST mean 1.335 each [1.277 1.427 1.305 1.332] | 125s
+l96_40_8 B search: best 6 on validation [1.448 1.388 1.286 1.236 1.138 1.138] median 0.298 | 259s
+l96_40_8 B random local, tuned, N 2760: TEST mean 2.152 each [2.116 2.132 2.163 2.197] {'act': 'tanh', 'k_in': 5, 's_in': 0.214720830936591, 'rho': 0.0, 'bias': 1.6211195655978978, 'leak': 1.0} | 310s
+l96_40_8 DONE | 310s

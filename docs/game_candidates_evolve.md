@@ -40,3 +40,10 @@ Audit: PASS after one fix (a single eligible genome got NaN ranks; fixed, tested
 the ranking the order of the eligible ones can change, and with fewer than 4 eligible the ineligible ones follow in list order. The logged
 cum cost, pop N and worst ratio of ineligible genomes can vary with timing. Switch: each run's log has a second config line and "resume ...
 at it <k>" where --skip-costly 1 starts. Runs behind a claim (>= 4 seeds) use one rule from iteration 0.
+RESULT ES_C_s0 (2026-12-30, final genome vs start, TEST, 10 developments, model time units / accuracy): l96_40_8 1.347 vs 0.147, l96_40_10 1.012 vs 0.129,
+ l96_20_8 2.137 vs 0.508, gsc_g1 0.930 vs 0.896, gsc_g2 0.917 vs 0.876. Passes the screen for this seed. N 2,800 (start 3,010), P 402, N/P 7, learn/fwd_dev 0.74.
+CONTROLS (scripts/evo_controls.py, 4 developments or nets): FAILED on Lorenz-96. Random nets with local inputs, same N, tuned by 60 random settings:
+ 2.152 / 1.575 / 3.201 vs grown 1.375 / 1.020 / 2.175. Recurrent weights 0: 1.571 / 1.131 / 2.111; partners redrawn 1.428 / 1.087 / 2.245; everything the policy
+ placed shuffled over HNs 1.335 / 1.031 / 2.119. So the placement of links, leaks, biases and inputs adds nothing here; the gain over the start is the HN model and the
+ statistics. The best random nets have NO recurrence and leak 1: with all sites visible the next state depends on the present one only, so this task needs no
+ memory and cannot test grown dynamics. The GRU bar (0.417 / 1.386) is weak, not to be used as "beats backprop".
