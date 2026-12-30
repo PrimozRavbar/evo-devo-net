@@ -1,0 +1,2 @@
+word_7 clips 1500 run 30 N 64 random net + hand-written reward rule: val 0.447 TEST 0.433 sd 0.017 each [0.409, 0.427, 0.459, 0.447, 0.428, 0.431, 0.464, 0.427, 0.424, 0.416] learn/fwd 0.16 ops 4.84e+07 setting s_in, rho, leak, lr (0.25, 0.0, 0.1, 0.3) | 16s
+word_7 clips 1500 run 30 N 300 random net + hand-written reward rule: val 0.475 TEST 0.465 sd 0.020 each [0.447, 0.461, 0.507, 0.467, 0.453, 0.47, 0.493, 0.442, 0.462, 0.447] learn/fwd 0.16 ops 2.27e+08 setting s_in, rho, leak, lr (0.25, 0.6, 0.1, 0.3) | 59s
