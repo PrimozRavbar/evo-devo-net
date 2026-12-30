@@ -38,3 +38,8 @@ BARS (TEST, 10 developments): (a) random nets, >= 3, with the best online reward
  intact net given the same extra clips; (d) dopamine taken from the clip before; (e) outcome bit off; (f) ridge head on the same net, for the gap.
 SMOKE RULE: 2 ES seeds, 30 iterations each, TEST mean over both tasks. LEARNS (= partial) = both seeds final > start + 0.10 and (d) < 0.20 (majority class 0.159 / 0.169).
  PASS = LEARNS and both above (a). Both within 0.03 of chance: FAILED. The start genome sits at chance, so LEARNS is no more than "evolution found a learning rule".
+PATTERN TASKS (added 2026-12-30, before the run; same game, same code path): pat_<C>_<K>, 40 channels, 10 steps, every life has its own random prototypes and prototype -> answer
+ table, so a score above 1 / C needs learning within the life. Reason: on speech seed 0 the ES sat at chance for 18 of 30 iterations. Validation of the hand-set policy (CONTROL),
+ 1,000 clips: pat_2_4 0.999, pat_4_8 0.988, pat_7_14 0.549; best of 40 random policies 0.679 / 0.312 / 0.184. ES on pat_2_4 + pat_4_8 (seeds 0, 1); held out pat_7_14.
+ LEARNS = TEST mean (10 x 8 fresh lives) above chance + 0.20 on both, both seeds, and falls to chance with the dopamine of the clip before. Then the same genome, unchanged,
+ on speech (transfer), then ES on patterns + speech from it.

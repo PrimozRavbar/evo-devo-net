@@ -20,8 +20,10 @@ p.add_argument("--n-val", type=int, default=600)
 p.add_argument("--n-test-dev", type=int, default=10)
 p.add_argument("--workers", type=int, default=3)
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--init", default="", help="checkpoint of an earlier run: start from its final genome instead of random policies")
+p.add_argument("--print-every", type=int, default=1)
 p.add_argument("--out", required=True, help="run path without extension")
-DATA = {}
+DATA, LIVES = {}, 8                                         # LIVES: lives per genome on a pattern task (cheap)
 
 
 def load(t):
@@ -33,10 +35,34 @@ def load(t):
                    Xt=get(Xte, np.arange(len(yte))), yt=yte.astype(np.int64), C=M.NCLS)
 
 
+def pattern_task(t, seed, clips, n_val, test):
+    """pat_<C>_<K>: every life has its own K random prototypes (40 channels, 10 steps held) + noise, and its own random prototype -> answer table with C
+    answers. Nothing can be known beforehand, so a net scores above 1 / C only by learning from the reward in its life."""
+    C, K = map(int, t.split("_")[1:])
+    r = np.random.default_rng([seed, 3 + test])
+    proto, lab = r.normal(size=(K, 40)), r.permutation(np.arange(K) % C)
+
+    def draw(n):
+        k = r.integers(0, K, n)
+        return (proto[k][:, None] + 0.5 * r.normal(size=(n, 10, 40))).astype(np.float32), lab[k].astype(np.int64)
+    (X, y), (Xv, yv), (Xt, yt) = draw(clips), draw(n_val), draw(1000 if test else 1)
+    return dict(X=X, y=y, Xv=Xv, yv=yv, Xt=Xt, yt=yt, C=C)
+
+
 def job(j):
     """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
     th, t, seed, clips, n_val, test, kw = j
-    d, t0, r = DATA[t], time.time(), np.random.default_rng([seed, 1])
+    if t.startswith("pat_"):
+        return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, pattern_task(t, seed + 7919 * q, clips, min(n_val, 200), test)) for q in range(LIVES)])
+    return life(th, t, seed, clips, n_val, test, kw, DATA[t])
+
+
+def np_mean(R):
+    return {k: (sum if k in ("ops", "ops_val") else max if k == "learn" else np.mean)([r[k] for r in R]) for k in R[0]}
+
+
+def life(th, t, seed, clips, n_val, test, kw, d):
+    n_val, t0, r = min(n_val, len(d["yv"])), time.time(), np.random.default_rng([seed, 1])
     st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), clips), d["C"], seed & 0x7fffffff, **kw)
     out = dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]),
                skipped=int(c[2]), calls_s=c[3], live=float(h[-1, 0] / max(h[-1, 1], 1)), secs=time.time() - t0)
@@ -57,11 +83,12 @@ def main():
     a = p.parse_args()
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
-    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") for t in T), "gsc_g5 is held out; plain gsc contains its words"
+    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith("pat_") for t in T), "gsc_g5 is held out; plain gsc contains its words"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:
-        load(t)
+        if t.startswith("gsc"):
+            load(t)
     ck, rng = a.out + "_ck.npz", np.random.default_rng([a.seed, 77])
     sd = lambda it, k: int(np.random.default_rng([a.seed, it + 1, k]).integers(1 << 31))  # noqa: E731
     tot = np.zeros(3)                                        # forward ops of lives, learning ops, validation ops: everything the ES has spent
@@ -78,7 +105,7 @@ def main():
             say(f"resumed at iteration {it0}")
         else:
             say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
-            c = [A.start([a.seed, q]) for q in range(a.n_starts)]
+            c = [np.load(a.init)["th"]] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
             s = np.mean([[r["val"] for r in run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c])] for k, t in enumerate(T)], 0)
             say(f"start: {a.n_starts} random policies, mean val best 5 {np.round(np.sort(s)[::-1][:5], 3)} median {np.median(s):.3f} | {time.time() - t0:.0f}s")
             th = th0 = c[int(np.argmax(s))]
@@ -94,6 +121,8 @@ def main():
             tmp = ck[:-4] + "_tmp.npz"
             np.savez(tmp, th=th, th0=th0, m=m, v=v, it=it, tot=tot)
             os.replace(tmp, ck)
+            if it % a.print_every and it < a.iters - 1:
+                continue
             say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(T, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
                 + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
                 + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} over bound {sum(r['learn'] > 2 for q in R for r in q)} clips centre {"/".join(str(q[0]['clips']) for q in R)} min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} val {tot[2]:.2e} | {time.time() - t0:.0f}s")
