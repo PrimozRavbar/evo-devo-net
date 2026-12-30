@@ -101,3 +101,6 @@ Audit: PASS. Before evolution DIVIDE on / off scores (4 validation lives): pat_2
 | s1 | 0.367 / 0.669 / 0.450 | 0.699 / 0.768 / 0.581 (N 64) | 0.505 | 0.983 / 0.838 / 0.722 |
 
 LEARNS 2/2, PASS 0/2 (below bar (a) on words). Learn/fwd 1.3-2.0, N/P 0.17. gsc_g5 words not scored.
+
+## WORD4_s1 result (version 4 rules, TEST, 80 lives; one seed, supports no claim)
+patc_4_8 / word_2 / word_3: start 0.741 / 0.774 / 0.573, final 0.873 / 0.799 / 0.621 (N 64, learn/fwd 0.83-2.0), wrong dopamine word_2 0.493, bar (a) N 64 0.977 / 0.837 / 0.717 (learn/fwd 0.12-0.26). LEARNS, does not pass.

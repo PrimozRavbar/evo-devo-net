@@ -1,6 +1,6 @@
 """CHECK: TEST of a genome with the wrong dopamine (the clip before), on the TEST lives of run seed <run>. argv: <genome> <run> <task>..."""
 import sys
-sys.path[:0] = ['.']
+import os; sys.path[:0] = [os.environ.get('CODE', '.')]
 import numpy as np
 from evo_devo_net.answer import es as S
 th, run = np.load(sys.argv[1])["th"], int(sys.argv[2])
