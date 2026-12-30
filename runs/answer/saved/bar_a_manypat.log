@@ -1,0 +1,1 @@
+pat_2_100 clips 10000 run 40 N 64 random net + hand-written reward rule: val 0.845 TEST 0.803 sd 0.010 each [0.804, 0.786, 0.808, 0.794, 0.802, 0.811, 0.823, 0.803, 0.795, 0.803] learn/fwd 0.22 ops 1.34e+08 setting s_in, rho, leak, lr (1.0, 0.6, 0.3, 0.3) | 55s
