@@ -4,6 +4,7 @@ import numpy as np
 import torch
 
 torch.set_num_threads(1)
+MAX_BATCHES = 300                                            # "short" training: the same limit for every net
 
 
 class Net(torch.nn.Module):
@@ -73,3 +74,38 @@ def train(net, d, lr, seed, at, batch=32):
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
     return out
+
+
+def fwd_ops(st, T):
+    """Forward ops of one clip, counted as in the game."""
+    N, M = len(st[5]), len(st[-1])
+    return T * (2.0 * len(st[2]) + 7.0 * N + 2.0 * (M - N))
+
+
+def budget_curve(net, d, lr, seed, spent, per_clip, budgets, parts, batch=32):
+    """Accuracy on `parts` at each TOTAL cost in `budgets` (ops). `spent`: what development with its reward and learning has cost already. A training batch costs 3 x its forward pass
+    (forward + backward). A net whose development alone costs more than a budget scores a guess (1 / answers) there."""
+    r, C = np.random.default_rng([seed, 21]), d["C"]
+    opt = torch.optim.Adam(net.parameters(), lr)
+    out, steps = [], 0
+    for B in budgets:
+        if spent > B:
+            out.append([1.0 / C] * len(parts))
+            continue
+        while spent + 3 * batch * per_clip <= B and steps < MAX_BATCHES:
+            q = r.integers(0, len(d["y"]), batch)
+            loss = torch.nn.functional.cross_entropy(net(torch.as_tensor(d["X"][q])), torch.as_tensor(d["y"][q]))
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            spent += 3 * batch * per_clip
+            steps += 1
+        with torch.no_grad():
+            out.append([float((net(torch.as_tensor(X)).argmax(1).numpy() == y).mean()) for X, y in parts])
+    return np.array(out), steps
+
+
+def gru_ops(D, H, C, T):
+    """Forward ops of a GRU for one clip: three gates (H x (D + H) weights, 2 ops each, + about 5 per unit) and the readout."""
+    return T * (3 * H * (2 * (D + H) + 5) + 6 * H) + 4 * H * C

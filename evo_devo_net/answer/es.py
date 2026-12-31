@@ -23,13 +23,14 @@ p.add_argument("--seed", type=int, default=0)
 p.add_argument("--init", default="", help="checkpoint of an earlier run: start from its final genome instead of random policies")
 p.add_argument("--sample", type=int, default=0, help="tasks drawn anew each iteration (0: all of them), the same for every genome")
 p.add_argument("--weigh", type=int, default=0, help="1: weight of a task = how repeatable the genomes' differences on it are (signal())")
+p.add_argument("--budgets", default="", help="total ops (development + reward + learning + training) at which a net is scored, e.g. 1e8,3e8,1e9; empty: no training, score after development")
 p.add_argument("--full-every", type=int, default=25, help="with --sample: score the current genome on every task each so many iterations")
 p.add_argument("--steps", type=int, default=6000, help="environment steps of a moving agent's life")
 p.add_argument("--div-up", type=float, default=0.0, help="added once to the start genome's DIVIDE offset (an ordinary evolvable weight)")
 p.add_argument("--lives", type=int, default=8, help="lives per genome on a pattern or word task")
 p.add_argument("--print-every", type=int, default=1)
 p.add_argument("--out", required=True, help="run path without extension")
-DATA, LIVES, STEPS = {}, 8, 6000                                         # LIVES: lives per genome on a pattern task (cheap)
+DATA, LIVES, STEPS, BUDGETS = {}, 8, 6000, None                                         # LIVES: lives per genome on a pattern task (cheap)
 
 
 def load(t):
@@ -85,6 +86,7 @@ def job(j):
     """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
     th, t, seed, clips, n_val, test, kw = j
     if t.startswith("env_"):                                 # moving agent: the score is the return with learning on; TEST = other seeds
+        kw = dict(kw, max_ops=min(kw["max_ops"], max(BUDGETS))) if BUDGETS else kw
         return np_mean([agent_life(th, t[4:], seed + 7919 * q, STEPS, kw) for q in range(LIVES)])
     if t.startswith("std_"):
         return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, DATA[t]) for q in range(LIVES)])
@@ -114,6 +116,8 @@ def np_mean(R):
 
 
 def life(th, t, seed, clips, n_val, test, kw, d):
+    if BUDGETS:
+        return life_and_training(A.pad(th), seed, n_val, test, kw, d)
     th = A.pad(th)
     genes = A.unpack(th)[1]
     n_val, t0, r = min(n_val, len(d["yv"])), time.time(), np.random.default_rng([seed, 1])
@@ -128,6 +132,31 @@ def life(th, t, seed, clips, n_val, test, kw, d):
     return out
 
 
+def life_and_training(th, seed, n_val, test, kw, d):
+    """Development (its length is a gene), then short training by backprop (its learning rate is a gene). Score: accuracy averaged over fixed TOTAL costs, development + reward + learning +
+    training all counted: a net that needs less training, or a cheaper development, scores higher at the small budgets."""
+    from . import train as TR
+    genes, t0, r, T = A.unpack(th)[1], time.time(), np.random.default_rng([seed, 1]), d["X"].shape[1]
+    st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), int(genes[29])), d["C"], seed & 0x7fffffff, **dict(kw, max_ops=min(kw["max_ops"], max(BUDGETS))))
+    i = r.permutation(len(d["yv"]))[:n_val]
+    parts = [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else [])
+    N, M = len(st[5]), len(st[-1])
+    if N * M <= 4e7:
+        torch_seed = seed & 0x7fffffff
+        TR.torch.manual_seed(torch_seed)
+        q, steps = TR.budget_curve(TR.Net(st, genes, d["C"]), d, float(genes[30]), seed, c[0] + c[1], TR.fwd_ops(st, T), BUDGETS, parts)
+    else:                                                    # too big for the dense training code of this machine: scored untrained
+        steps = 0
+        q = np.array([[float((A.frozen(X, np.arange(len(y)), st, d["C"], 1, genes) == y).mean()) if c[0] + c[1] <= B else 1.0 / d["C"] for X, y in parts] for B in BUDGETS])
+    raw = float((A.frozen(parts[0][0], np.arange(len(i)), st, d["C"], 1, genes) == parts[0][1]).mean())
+    out = dict(N=N, E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]), skipped=int(c[2]), calls_s=c[3],
+               live=raw, raw=raw, batches=steps, secs=time.time() - t0, val=float(q[:, 0].mean()), ops_val=len(i) * TR.fwd_ops(st, T) + 96 * steps * TR.fwd_ops(st, T))
+    out.update({f"at{k}": float(q[k, -1]) for k in range(len(q))})
+    if test:
+        out["test"] = float(q[:, 1].mean())
+    return out
+
+
 def need(t):
     if t.startswith("std_"):                                 # standard tasks, tasks2/standard.py
         from ..tasks2 import standard
@@ -139,11 +168,14 @@ def need(t):
 
 def begin(path, div_up):
     """Start genome from an earlier run: genes and outputs it did not have get their start value 0; DIVIDE offset raised by div_up."""
-    x = A.pad(np.load(path)["th"])
-    x = np.where(x > -50, x, 0.0)
-    x[A.P + 12] = min(x[A.P + 12], 3.0)                       # source gate: 95% open, free to evolve
-    if x[A.P + 15] == 0:
-        x[A.P + 15] = A.G0[15]                                # curiosity: its start value, not 0 (= weight 1)
+    old = np.load(path)["th"]
+    x = A.pad(old)
+    g = x[A.P:]
+    if len(old) < A.DIM:                                     # genes it did not have, or had switched off
+        ng = {443 - 25: 16, 417: 15, 413: 11, 395: 11, 382: 9, 381: 8}[len(old)]
+        g[ng:] = A.G0[ng:]
+    g[g < -50] = A.G0[g < -50]
+    x[:A.P] = np.where(x[:A.P] < -50, 0.0, x[:A.P])
     x[A.P - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
     return x
 
@@ -164,9 +196,10 @@ def ranks(v):
 
 
 def main():
-    global LIVES, STEPS
+    global LIVES, STEPS, BUDGETS
     a = p.parse_args()
     LIVES, STEPS = a.lives, a.steps
+    BUDGETS = [float(x) for x in a.budgets.split(",")] if a.budgets else None
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
     assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word", "std_", "env_")) for t in T), "gsc_g5 is held out; plain gsc contains its words"

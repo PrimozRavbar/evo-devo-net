@@ -1,4 +1,8 @@
 # Game ANSWER HNs (v2, 2026-12-30, code evo_devo_net/answer/; USER allowed output HNs, asked why evolution does not decide which
+
+> **DOES NOT COUNT (framework violation, 2026-12-31).** Versions 1-6 let reward and learning cost up to 2.0x the forward pass, the level of backprop, and most runs below sat at or above 1x
+> (PAT, PATC, WORD, WORD2, WORD4, GROW, DEEP, MANY). The user's rule is: clearly below backprop. Their reward rules were also designed by hand, not evolved. Nothing below is progress towards the goal;
+> it is kept as a record only. Version 7 is the first one with learning limited to 1x and the reward rules as genes.
 HNs they are, and wants something that works across many tasks)
 No trained readout anywhere. The net itself gives the answer; one global reward (dopamine) comes back. Classes and actions are the same thing
 here, so the same game fits speech, bandits, memory tasks and control with discrete actions.
@@ -177,3 +181,16 @@ by 2 standard errors (lives and test-set size both counted) on at least half of 
 PASS = on more than half of all 34 tasks at or above backprop with the same experience AND 2 SE above chance / random there. Bars, to be run: GRU at 1,500 clips; for agents a backprop actor-critic with the same
 6,000 steps, first shown to solve the tasks with a larger budget. Seeds reported separately.
 Launched 2026-12-31: es.py --tasks std_iris,std_cancer,std_digits,std_arrow,std_gunpoint,std_motions,std_leaf,std_wiimote,std_power,std_appliance,std_mnist,std_gsc,std_xor,std_match,std_recall,std_tmaze,env_lake,env_cliff,env_cartpole,env_mountaincar,env_acrobot,env_empty8,env_fourrooms,env_tmaze,env_darkroom,env_forage --sample 8 --clips 1500 --steps 6000 --lives 2 --n-val 300 --max-ops 2e9 --pairs 16 --iters 200 --n-test-dev 5 --workers 2 --seed 70 --init WORD4_s1_final.npz --div-up 6 (MANY_s0); --seed 71 (MANY_s1)
+
+## STOPPED: MANY_s0 at it 50, MANY_s1 at it 189 (old rules, no TEST, do not count)
+s1 (random start) stayed at chance on nearly every task for 175 iterations.
+
+## VERSION 7: genome = shared policy + rules of the game, scored on short training after development and on total cost (user direction 2026-12-31)
+New genes (all evolve): trace (how many steps back learning sees, about 1 / (1 - trace)), base_rate / base / neg (global dopamine: speed and share of the running mean taken off, size of
+negative dopamine), own / local (local dopamine), curious, gamma, cap (selfish synapses: most total |weight| into one HN; over it all its synapses shrink together), learn_max (at most 1x forward),
+n0 (starting N), div_off / step_off / cut_off, ticks, dev (clips of development), lr (learning rate of the training). (P: see the run's config line.)
+Fitness on a task: accuracy averaged over fixed TOTAL costs (development + reward + learning + training, 3e7 / 1e8 / 3e8 / 1e9 ops); training = backprop on the grown net's own synapses, no readout added,
+at most 300 batches of 32. Needing less training or a cheaper development scores higher. Bar: GRU from scratch at the same total costs and the same batch limit (`scripts/budget_bar.py`).
+Moving agents: no training by backprop; return over a life with learning on, total ops at most the largest budget. Tasks are weighted by how repeatable the genomes' differences are.
+First look (validation, 2 lives, old genomes with new genes at their start values, budgets 1e8 / 3e8 / 1e9): digits 0.688 / 0.855 / 0.903 (GRU TEST 0.864 / 0.918 / 0.922); recall 0.582 / 0.975 / 0.997 (GRU 1.000 at all). Below the GRU.
+Known tension: a total-cost score favours small N. N is reported every time; budgets grow in later runs if N stays small.
