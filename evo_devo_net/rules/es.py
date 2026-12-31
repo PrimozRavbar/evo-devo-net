@@ -1,0 +1,175 @@
+"""ES on the genome of the game RULES AS PROGRAMS (docs/game_rules_as_programs.md): antithetic +/- perturbations of one vector, scored over many tasks. Nothing else is learned."""
+import argparse
+import json
+import multiprocessing as mp
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+
+from ..answer import envs as V
+from ..answer.es import RANDOM, ranks, signal
+from . import engine as E
+from . import genome as G
+
+p = argparse.ArgumentParser()
+for n, t, d, h in (("tasks", str, "", "std_x, env_x"), ("points", str, "0,5,15,50", "training steps after which a net is scored"), ("lr_train", float, 1e-2, "training after development: same for all genomes"),
+                   ("iters", int, 300, ""), ("pairs", int, 12, "antithetic pairs"), ("sigma", float, 0.05, ""), ("lr", float, 0.02, "of the ES (Adam)"), ("sample", int, 10, "tasks per iteration"), ("lives", int, 2, "per genome and task"),
+                   ("n_starts", int, 64, "random start genomes, half with the declared start programs"), ("n_val", int, 300, ""), ("w_cost", float, 0.1, ""), ("w_np", float, 0.05, ""), ("max_ops", float, 2e10, "safety stop, ops per life"),
+                   ("n_test_dev", int, 5, ""), ("workers", int, 2, ""), ("seed", int, 0, ""), ("full_every", int, 25, ""), ("out", str, "", "")):
+    p.add_argument("--" + n.replace("_", "-"), type=t, default=d, help=h)
+DATA, POINTS, LR = {}, [], 0.01
+
+
+def life(th, t, seed, n_val, max_ops, test=False, control=""):
+    """Development, then short training. val = mean score at the training steps of POINTS. A net over the learning bound scores below every net within it, worse the further it is over."""
+    from . import train as T
+    r, t0, seed = G.decode(th), time.time(), seed & 0x7fffffff
+    T.torch.manual_seed(seed)
+    env = t.startswith("env_")
+    if env:
+        name = t[4:]
+        _, D, C, _, div = V.ENVS[name]
+        T_, low = 1, (V.WORST[name] - RANDOM[name]) / div
+        o = E.agent(r, name, int(r["misc"][2]), seed, 640 * T.gru_ops(D, 16, C, 1), max_ops, control == "wrong")
+    else:
+        d = DATA[t]
+        D, C, T_, low = d["X"].shape[2], d["C"], d["X"].shape[1], 0.0
+        g = np.random.default_rng([seed, 1])
+        o = E.develop(r, d["X"], d["y"], g.integers(0, len(d["y"]), int(r["misc"][1])), C, seed, 32 * T.gru_ops(D, 16, C, T_), max_ops, control == "wrong")
+    H, S, src, tgt, _, c, h = o
+    if control == "shuffled":                                # same N, synapses per HN and set of weights; sources and places of the weights redrawn
+        q = np.random.default_rng(seed)
+        src = src.copy()
+        for i in np.unique(tgt):
+            k = np.flatnonzero(tgt == i)
+            src[k] = q.permutation(len(H))[:len(k)]
+        o = (H, S[q.permutation(len(S))], src, tgt, *o[4:])
+    ratio = c[1] / max(c[0], 1.0)
+    out = dict(N=len(H) - D, path=int(c[6]), E=len(src), voters=int((H[D:, 2] >= 0).sum()), learn=ratio, ops=c[0], ops_learn=c[1], stopped=c[7], clips=c[5], eff=0.0, cost=ratio, ops_train=0.0, above=0.0, over=float(ratio > 1.01))
+    if out["over"] and not test:
+        out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, secs=time.time() - t0)
+        return out
+    net = T.Net(o, r, C, D)
+    e_ops = (2.0 * len(src) + sum(E.COST[q[0]] for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
+    pts = POINTS
+    if not test and T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:64],))) == 0:
+        pts = [0]                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
+    if env:
+        L = V.life_numbers(seed)
+        q, b, tests = T.agent_curve(net, name, LR, seed, L, 0, 1, [x * 61 * 16 for x in pts], 0.1, 1)
+        q = [[(x - RANDOM[name]) / div] for x in q]
+        out["eff"], out["ops_train"], chance, batch = T.effective(net, name=name, life=L), e_ops * (tests + b * 61 * 16), 0.05, 61 * 16
+    else:
+        i = g.permutation(len(d["yv"]))[:n_val]
+        q, b = T.budget_curve(net, d, LR, seed, 0, 1, [x * 96 for x in pts], [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []))
+        out["eff"], out["ops_train"], chance, batch = T.effective(net, d["Xv"][:64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
+    q = np.nan_to_num(np.array(q, float), nan=low)
+    q = np.repeat(q, len(POINTS), 0) if len(pts) < len(POINTS) else q
+    out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=ratio + (c[0] + c[1]) / max(50 * batch * e_ops, 1.0), secs=time.time() - t0)
+    out["above"] = float(out["val"] > chance)
+    if test:
+        out["test"] = low if out["over"] else q[:, -1].mean()     # over the bound: a guess, in the test as well
+    return out
+
+
+def lives(j):
+    th, t, seed, k, n_val, max_ops = j
+    R = [life(th, t, seed + 7919 * q, n_val, max_ops) for q in range(k)]
+    return dict({x: float(np.mean([r[x] for r in R])) for x in R[0]}, v=[r["val"] for r in R])
+
+
+def tested(j):
+    return life(*j[:5], True, j[5])
+
+
+def need(t):
+    if t.startswith("std_"):
+        from ..tasks2 import standard
+        DATA[t] = standard.load(t[4:])
+    else:
+        assert t[4:] in V.ENVS, t
+
+
+def fitness(q, P, w_cost, w_np):
+    """Ranks among the genomes of one task: score 1, cost, N/P. The last two only for genomes above a guess; the others get the lowest value there."""
+    a = np.array([r["above"] > 0 for r in q])
+    f = ranks([r["val"] for r in q])
+    for w, x in ((w_cost, [-r["cost"] for r in q]), (w_np, [r["eff"] / P[i] for i, r in enumerate(q)])):
+        z = np.full(len(q), -0.5)
+        if a.any():
+            z[a] = ranks(np.array(x)[a])
+        f = f + w * z
+    return f
+
+
+def main():
+    global POINTS, LR
+    a = p.parse_args()
+    POINTS, LR = [int(x) for x in a.points.split(",")], a.lr_train
+    T, t0 = a.tasks.split(","), time.time()
+    from ..tasks2.standard import HELD
+    assert not set(T) & set(HELD), "held-out task"
+    for t in T:
+        need(t)
+    fh = open(a.out + ".log", "a")
+    say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
+    ck, sd = a.out + "_ck.npz", lambda it, k: int(np.random.default_rng([a.seed, it + 1, k]).integers(1 << 30))
+    tot = np.zeros(3)
+
+    def run(f, js):
+        R = list(pool.map(f, js))
+        k = a.lives if f is lives else 1
+        tot[:] += np.sum([[r["ops"] * k, r["ops_learn"] * k, r["ops_train"] * k] for r in R], 0)
+        return R
+    with ProcessPoolExecutor(a.workers, mp_context=mp.get_context("fork")) as pool:
+        if os.path.exists(ck):
+            z = np.load(ck)
+            th, th0, m, v, it0 = z["th"], z["th0"], z["m"], z["v"], int(z["it"]) + 1
+            tot[:] = z["tot"]
+            say(f"resumed at iteration {it0}")
+        else:
+            say("config " + json.dumps(vars(a)) + f" genome {G.DIM}")
+            c = [G.start([a.seed, q], q % 2 == 1) for q in range(a.n_starts)]
+            q = [run(lives, [(x, t, sd(-1, k), a.lives, a.n_val, a.max_ops) for x in c]) for k, t in enumerate(T)]
+            w = np.array([signal(x) for x in q])
+            s = np.sum([y * ranks([r["val"] for r in x]) for x, y in zip(q, w)], 0)
+            ok = [np.mean([x[i]["over"] == 0 for x in q]) for i in range(len(c))]
+            say("start weights " + " ".join(f"{t} {x:.2f}" for t, x in zip(T, w)))
+            say(f"start: {len(c)} genomes, within the bound: with start programs {np.mean(ok[::2]):.2f}, all random {np.mean(ok[1::2]):.2f}; best with start programs {np.max(s[::2]):.2f}, best all random {np.max(s[1::2]):.2f}; chosen {int(np.argmax(s))} | {time.time() - t0:.0f}s")
+            th = th0 = c[int(np.argmax(s))]
+            m, v, it0 = np.zeros(G.DIM), np.zeros(G.DIM), 0
+        for it in range(it0, a.iters):
+            e = np.random.default_rng([a.seed, it, 5]).normal(size=(a.pairs, G.DIM))
+            pop = [th] + [th + s * a.sigma * x for x in e for s in (1, -1)]
+            dec = [G.decode(x) for x in pop]
+            P, base = [G.in_use(r) for r in dec], G.show(dec[0]).replace("\n", ";").split(";")
+            flips = np.mean([sum(x.split("(")[0] != y.split("(")[0] for x, y in zip(base, G.show(r).replace("\n", ";").split(";"))) for r in dec[1:]])
+            now = [T[k] for k in np.sort(np.random.default_rng([a.seed, it, 9]).permutation(len(T))[:a.sample or len(T)])]
+            R = run(lives, [(x, t, sd(it, k), a.lives, a.n_val, a.max_ops) for k, t in enumerate(now) for x in pop])     # one queue for all tasks: no waiting between them
+            R = [R[k * len(pop):(k + 1) * len(pop)] for k in range(len(now))]
+            w = np.array([signal(q[1:]) for q in R])
+            f = np.sum([c * fitness(q[1:], P[1:], a.w_cost, a.w_np) for c, q in zip(w, R)], 0) / max(w.sum(), 1e-9)
+            g = ((f[::2] - f[1::2])[:, None] * e).mean(0) / a.sigma
+            m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
+            th = th + a.lr * (m / (1 - 0.9 ** (it + 1))) / (np.sqrt(v / (1 - 0.99 ** (it + 1))) + 1e-8)
+            np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, m=m, v=v, it=it, tot=tot)
+            os.replace(ck[:-4] + "_tmp.npz", ck)
+            z = [r for q in R for r in q]
+            say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(now, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R) + " weights " + "/".join(f"{x:.2f}" for x in w)
+                + " | centre N " + "/".join(f"{q[0]['N']:.0f}" for q in R) + " eff " + "/".join(f"{q[0]['eff']:.0f}" for q in R) + " E " + "/".join(f"{q[0]['E']:.0f}" for q in R) + " learn " + "/".join(f"{q[0]['learn']:.2f}" for q in R)
+                + f" P {P[0]} | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} flips {flips:.1f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
+            if (it + 1) % a.full_every == 0:
+                say(f"rules after it {it}:\n" + G.show(G.decode(th)))
+        for who, x, ctl in (("start", th0, ""), ("final", th, ""), ("CONTROL wrong dopamine, final", th, "wrong"), ("CONTROL shuffled wiring, final", th, "shuffled")):
+            P = G.in_use(G.decode(x))
+            for t in T:
+                q = run(tested, [(x, t, 10_000_000 + 1000 * a.seed + s, a.n_val, a.max_ops, ctl) for s in range(a.n_test_dev)])
+                mu = lambda k: np.mean([r[k] for r in q])  # noqa: E731
+                say(f"{who} {t} TEST {mu('test'):.3f} each {[round(r['test'], 3) for r in q]} at steps {POINTS} {[round(mu(f'at{k}'), 3) for k in range(len(POINTS))]} N {mu('N'):.0f} eff {mu('eff'):.0f} E {mu('E'):.0f} P {P} N/P {mu('N') / P:.2f} eff/P {mu('eff') / P:.2f} learn/fwd {mu('learn'):.2f} over bound {mu('over'):.1f} stopped {mu('stopped'):.1f}")
+        say("DONE")
+
+
+if __name__ == "__main__":
+    main()

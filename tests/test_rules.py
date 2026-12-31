@@ -1,0 +1,60 @@
+"""Game RULES AS PROGRAMS: the torch copy of STEP does what the engine does, op by op; learning stays within its bound; genomes decode the same everywhere."""
+import numpy as np
+import pytest
+import torch
+
+from evo_devo_net.answer import train as TR
+from evo_devo_net.rules import engine as e
+from evo_devo_net.rules import genome as g
+from evo_devo_net.rules import train as T
+from evo_devo_net.tasks2 import standard
+
+d = standard.load("iris")
+D, L, C = d["X"].shape[2], d["X"].shape[1], d["C"]
+
+
+def grown(th, s=0):
+    r = g.decode(th)
+    return r, e.develop(r, d["X"], d["y"], np.random.default_rng(s).integers(0, len(d["y"]), 200), C, s, 32 * TR.gru_ops(D, 16, C, L), 2e9)
+
+
+@pytest.mark.parametrize("op", [x for x in g.OPS if x not in ("off", "noise", "read_t", "read_s")])
+def test_each_op_same_in_engine_and_trainer(op):
+    r, o = grown(g.start(0))
+    H, S, src, tgt, G = o[:5]
+    r0 = np.random.default_rng(1)
+    H = r0.normal(size=H.shape); H[:, 4] = 1; H[:, 3] = 0  # noqa: E702
+    S = r0.normal(size=S.shape); S[:, 1] = 1  # noqa: E702
+    th = g.start(0)
+    g.part(th, "STEP")[:, :3] = g.CODES["op"][0]
+    g.put(th, "STEP", 0, op, 7, 5, 2 if op in ("in", "out") else 6, 0.7, 0.2)
+    g.part(th, "reset")[:] = -1
+    r = g.decode(th)
+    assert len(r["STEP"][0]) == 1
+    G = np.r_[1.0, 0, 0, 0, r0.normal(size=g.GP - 4)]
+    net = T.Net((H, S, src, tgt, G), r, C, D)
+    u = r0.normal(size=(1, D))
+    W, s = net.begin(1)
+    a = [x.detach().numpy()[0] for x in net.run(torch.as_tensor(u, dtype=torch.float32), W, s, 1)]
+    H2 = H.copy()
+    H2[:D, 0] = u[0]
+    e.nodes(*r["STEP"], H2, S, G, src, tgt, len(src), len(H) - D, D, int(r["misc"][12]))
+    np.testing.assert_allclose(np.array(a).T, H2, atol=2e-4)
+
+
+@pytest.mark.parametrize("s", range(6))
+def test_answers_same_and_bound(s):
+    r, o = grown(g.start(s), s)
+    net = T.Net(o, r, C, D)
+    v = net(torch.as_tensor(d["Xv"][:200])).detach().numpy()
+    if (o[0][D:, 2] >= 0).any():
+        b, x = e.test(r, o, d["Xv"][:200], C), np.sort(v, 1)
+        clear = x[:, -1] - x[:, -2] > 1e-3
+        assert (v.argmax(1) == b)[clear].all()
+    assert np.isfinite(o[0]).all() and np.isfinite(o[1]).all()
+
+
+def test_genome():
+    assert sum(int(np.prod(s)) for _, s in g.SHAPES) == g.DIM
+    a, b = g.decode(g.start(3)), g.decode(g.start(3))
+    assert g.show(a) == g.show(b) and g.in_use(a) < g.DIM

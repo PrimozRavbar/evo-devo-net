@@ -93,3 +93,13 @@ No learning rule is given.
 1. 1,500-2,500 numbers under ES with 12 pairs: slow. N >> P then needs N' far above 15,000.
 2. Random programs mostly do nothing. First cheap check (does not gate the design): share of random genomes above a guess on the pattern tasks, next to version 7 starts.
 3. Choices may flip too rarely or too often under sigma: flips per iteration are logged.
+
+## Built 2026-12-31: evo_devo_net/rules/ (genome.py, engine.py, train.py, es.py), tests/test_rules.py (27 pass)
+Differences from the page above: genome length 3,538, P in use about 1,200 at the start. Extra op `copy`. `sum` ops bring their value unscaled.
+- An action, child or new synapse that the learning allowance cannot pay for does not happen (from a random HN on). This also stops runaway growth inside one step.
+- A net over the bound (learning / R > 1.01) scores below every net within it, worse the further it is over; in TEST it scores a guess.
+- Option voted for = place 2 rounded down, wrapped at the number of options, < 0 none (fixed interface, not a choice of the genome). HN place 3 (read only): was my option answered.
+- Start credit: 32 clips / 640 agent steps of a GRU-16 forward pass, fading to 0 at half of the development.
+- Vote gain at the start of training 5, exploration in training 0.1, learning rate 0.01, batch 32: same for all genomes. Slope of `step`: smooth stand-in.
+- In the ES only: a net whose answer depends on no HN's output is scored once, untrained.
+- Safety stop 2e10 ops per life.

@@ -1,0 +1,149 @@
+"""Training after development: the grown net runs its own evolved STEP program; backprop through time on what the GRU control also trains (all its numbers): synapse places STEP reads, HN start states,
+constants of STEP, one gain. Same optimiser, loss, clipping, batches and steps as the GRU (answer/train.py: budget_curve, agent_curve)."""
+import numpy as np
+import torch
+
+from ..answer import envs as V
+from ..answer.train import GRU, Spike, agent_curve, budget_curve, gru_ops  # noqa: F401
+from .genome import HP, OPS
+
+LIM, GAIN = 50.0, 5.0
+
+
+class Net(torch.nn.Module):
+    def __init__(self, net, r, C, D):
+        super().__init__()
+        H, S, src, tgt, G = net[:5]
+        t = lambda x: torch.as_tensor(np.array(x), dtype=torch.float32)  # noqa: E731
+        self.I, K = r["STEP"]
+        m = r["misc"]
+        self.D, self.N, self.C, self.ticks, self.power, self.near = D, len(H) - D, C, int(m[3]), float(m[11]), int(m[12])
+        self.K = torch.nn.Parameter(t(K))
+        self.g = torch.nn.Parameter(t(np.log(GAIN)))
+        self.src, self.tgt = torch.as_tensor(src.copy()), torch.as_tensor(tgt.copy())
+        used = sorted({int(q[3]) for q in self.I if OPS[q[0]] in ("in", "out")} - {1})
+        self.S = torch.nn.ParameterDict({str(b): torch.nn.Parameter(t(S[:, b])) for b in used})
+        H0 = H.copy()
+        for q in range(HP):                                  # what a clip or episode starts from
+            if r["reset"][q] and q not in (2, 4):
+                H0[:, q] = r["birth"][q]
+        self.opt, self.moves = t(H0[:, 2]), any(int(q[1]) == 2 and OPS[q[0]] != "off" for q in self.I)
+        self.H0 = torch.nn.ParameterList([torch.nn.Parameter(t(H0[:, q]), requires_grad=q not in (2, 3, 4)) for q in range(HP)])
+        self.G = t(np.r_[G[0], 0, 0, 0, G[4:]])
+        self.mask = None
+
+    def collect(self, op, x, b, W):
+        M, D, N = self.D + self.N, self.D, self.N
+        if op == "in":
+            y = x @ W[b].T if W[b] is not None else torch.zeros(len(x), N).index_add(1, self.tgt, x[:, self.src] * self.w(b))
+            return torch.cat([torch.zeros(len(x), D), y], 1)
+        if op == "out":
+            if W[b] is not None:
+                return x[:, D:] @ W[b]
+            return torch.zeros(len(x), M).index_add(1, self.src, x[:, D + self.tgt] * self.w(b))
+        if op == "all":
+            return x[:, D:].mean(1, keepdim=True).expand(-1, M)
+        h = min(self.near, (N - 1) // 2)                     # near
+        if h <= 0:
+            return torch.zeros(len(x), M)
+        z = x[:, D:]
+        c = torch.cat([torch.zeros(len(x), 1), torch.cat([z[:, N - h:], z, z[:, :h]], 1).cumsum(1)], 1)
+        return torch.cat([torch.zeros(len(x), D), (c[:, 2 * h + 1:] - c[:, :-2 * h - 1] - z) / (2 * h)], 1)
+
+    def w(self, b):
+        return self.S[str(b)] if b != 1 else torch.ones(len(self.src))
+
+    def begin(self, n):
+        dense = self.N * (self.D + self.N) <= max(2e5, 20 * len(self.src))
+        W = {int(q[3]): (torch.zeros(self.N, self.D + self.N).index_put((self.tgt, self.src), self.w(int(q[3]))) if dense else None) for q in self.I if OPS[q[0]] in ("in", "out")}
+        return W, tuple(torch.zeros(n, self.D + self.N) for _ in range(HP))     # the state is kept as the distance from the start state
+
+    def step(self, u, W, H):
+        """One net step on the list of places H."""
+        n = len(u)
+        put = lambda y, to: torch.cat([u, y[:, self.D:]], 1) if to == 0 else y  # noqa: E731
+        H = list(H)
+        H[0] = torch.cat([u, H[0][:, self.D:]], 1)
+        for (op, to, a, b), (c1, c2) in zip(self.I.tolist(), self.K):
+            op = OPS[op]
+            if to in (3, 4) or op == "off":
+                continue
+            if op in ("in", "out", "near", "all"):
+                y = self.collect(op, H[a], b, W)
+            elif op == "glob":
+                y = self.G[a].expand(n, self.D + self.N)
+            else:
+                x, z = H[a], H[b]
+                if op == "lin": y = c1 * x + c2 * z  # noqa: E701
+                elif op == "mul": y = c1 * x * z  # noqa: E701
+                elif op == "div": y = c1 * x / (z.abs() + c2.abs() + 1e-2)  # noqa: E701
+                elif op == "min": y = torch.minimum(x, z)  # noqa: E701
+                elif op == "max": y = torch.maximum(x, z)  # noqa: E701
+                elif op == "abs": y = c1 * x.abs()  # noqa: E701
+                elif op == "tanh": y = torch.tanh(c1 * x + c2)  # noqa: E701
+                elif op == "clip": y = (c1 * x + c2).clamp(0, 1)  # noqa: E701
+                elif op == "sin": y = torch.sin(c1 * x + c2)  # noqa: E701
+                elif op == "exp": y = torch.exp((c1 * x + c2).clamp(max=4.0))  # noqa: E701
+                elif op == "log": y = c1 * torch.log(x.abs() + 1e-6)  # noqa: E701
+                elif op == "step": y = Spike.apply(x - c1 * z - c2)  # noqa: E701
+                elif op == "mix": y = H[to] + (x - H[to]) * torch.sigmoid(c1)  # noqa: E701
+                elif op == "copy": y = x  # noqa: E701
+                elif op == "const": y = c1.expand(n, self.D + self.N)  # noqa: E701
+                else: y = torch.zeros(n, self.D + self.N)  # noqa: E701     noise: none in training
+            H[to] = put(y.clamp(-LIM, LIM), to)
+        if self.mask is not None:                            # scoring only (effective number of HNs)
+            for q in (0, 1):
+                H[q] = torch.cat([H[q][:, :self.D], H[q][:, self.D:] * self.mask], 1)
+        return H
+
+    def votes(self, H):
+        o = (H[2] if self.moves else self.opt.expand(len(H[1]), -1))[:, self.D:].detach()
+        on = (o >= 0).float()
+        k = o.clamp(min=0).long() % self.C
+        z = torch.zeros(len(o), self.C)
+        n = z.scatter_add(1, k, on)
+        v = torch.exp(self.g) * z.scatter_add(1, k, H[1][:, self.D:] * on) / n.clamp(min=1) ** self.power
+        return torch.where(n > 0, v, v.detach().min(1, keepdim=True)[0] - 5)      # an option nobody votes for is not answered
+
+    def run(self, u, W, s, ticks):
+        H = [x + h for x, h in zip(s, self.H0)]
+        for _ in range(ticks):
+            H = self.step(u, W, H)
+        return H
+
+    def forward(self, X):
+        W, s = self.begin(len(X))
+        H = [x + h for x, h in zip(s, self.H0)]
+        for q in range(X.shape[1]):
+            for _ in range(self.ticks):
+                H = self.step(X[:, q], W, H)
+        return self.votes(H)
+
+    def act(self, u, W, s, ticks):
+        H = self.run(u, W, s, self.ticks)
+        return self.votes(H), tuple(x - h for x, h in zip(H, self.H0))
+
+
+def effective(net, X=None, name=None, life=None, seed=0):
+    """Effective number of HNs, (sum c)^2 / sum c^2; c: how much the pull of an HN on the given answer varies over clips (output x its effect). Scoring only."""
+    B = len(X) if X is not None else 16
+    net.mask = torch.ones(B, net.N, requires_grad=True)
+    if X is not None:
+        v = net(torch.as_tensor(X)).max(1)[0].sum()
+    else:
+        e, D, A, limit, div = V.ENVS[name]
+        S, G, U, r, end, v = np.zeros((B, 8)), np.zeros((B, 19, 19), np.int64), np.zeros((B, D)), np.zeros(B), np.zeros(B, np.int64), 0
+        V.start_all(e, S, G, U, life, seed)
+        k, s = net.begin(B)
+        rng = np.random.default_rng(seed)
+        for _ in range(10):
+            q, s = net.act(torch.as_tensor(U, dtype=torch.float32), k, s, 1)
+            v = v + q.max(1)[0].sum()
+            V.step_all(e, S, G, U, rng.integers(0, A, B), limit, life, r, end)
+    if not v.requires_grad:
+        net.mask = None
+        return 0.0
+    g = torch.autograd.grad(v, net.mask, allow_unused=True)[0]
+    net.mask = None
+    c = np.nan_to_num(g.numpy().std(0)) if g is not None else np.zeros(1)
+    return float(c.sum() ** 2 / (c ** 2).sum()) if c.max() > 1e-6 else 0.0
