@@ -135,14 +135,18 @@ def change(rng, sigma, n, dim):
 
 
 def better(R, P, spread, w_cost, w_np):
-    """R[task][genome]; genome 0 is the parent. Mean gain over the parent per task, in units of the spread of the start genomes on that task, and its standard error over tasks. -> gains, errors."""
+    """R[task][genome]; genome 0 is the parent. Mean gain over the parent per task, in units of the spread of the start genomes on that task, task by task. -> d[task][genome]"""
     d = np.zeros((len(R), len(P)))
     for k, q in enumerate(R):
         for i, r in enumerate(q):
             d[k, i] = np.clip((r["val"] - q[0]["val"]) / spread[k], -2, 2)
             if r["above"] > 0 and q[0]["above"] > 0:
                 d[k, i] += w_cost * np.clip(q[0]["cost"] - r["cost"], -1, 1) + w_np * np.clip(np.log2(max(r["eff"], 1) / P[i]) - np.log2(max(q[0]["eff"], 1) / P[0]), -1, 1)
-    return d.mean(0), d.std(0, ddof=1) / np.sqrt(len(R))
+    return d
+
+
+def gain(d):
+    return d.mean(0), d.std(0, ddof=1) / np.sqrt(len(d))
 
 
 def main():
@@ -165,9 +169,9 @@ def main():
         tot[:] += np.sum([[r["ops"] * q, r["ops_learn"] * q, r["ops_train"] * q] for q, r in zip(k, R)], 0)
         return R
 
-    def contest(x, it):
+    def contest(x, it, key=1000):
         """All tasks, fresh lives, the same for all genomes in x. -> R[task][genome]"""
-        R = run(lives, [(y, t, sd(it, 1000 + k), a.contest, a.n_val, a.max_ops) for k, t in enumerate(T) for y in x])
+        R = run(lives, [(y, t, sd(it, key + k), a.contest, a.n_val, a.max_ops) for k, t in enumerate(T) for y in x])
         return [R[k * len(x):(k + 1) * len(x)] for k in range(len(T))]
     with ProcessPoolExecutor(a.workers, mp_context=mp.get_context("fork")) as pool:
         if os.path.exists(ck):
@@ -186,7 +190,7 @@ def main():
             say(f"start: {len(c)} genomes, within the bound: with start programs {np.mean(ok[::2]):.2f}, all random {np.mean(ok[1::2]):.2f}; best with start programs {np.max(s[::2]):.2f}, best all random {np.max(s[1::2]):.2f}; chosen {int(np.argmax(s))} | {time.time() - t0:.0f}s")
             spread = np.array([max(np.std([r["val"] for r in x if r["over"] == 0]), 0.02) for x in q])
             top = [c[i] for i in np.argsort(-s)[:4]]             # the best four again on fresh lives
-            d, _ = better(contest(top, -1), [G.in_use(G.decode(x)) for x in top], spread, 0, 0)
+            d = better(contest(top, -1), [G.in_use(G.decode(x)) for x in top], spread, 0, 0).mean(0)
             th = th0 = top[int(np.argmax(d))]
             say("spread " + " ".join(f"{t} {x:.2f}" for t, x in zip(T, spread)) + f" | second look at the best four {np.round(d, 2).tolist()} -> genome {int(np.argsort(-s)[np.argmax(d)])}")
             sigma, wins, it0 = a.sigma, 0, 0
@@ -204,20 +208,26 @@ def main():
             f = np.sum([c * fitness(q[1:], P[1:], a.w_cost, a.w_np) for c, q in zip(w, R)], 0) / max(w.sum(), 1e-9)
             h = f[::2] - f[1::2]
             step = (h[:, None] * e).sum(0) / max(np.abs(h).sum(), 1e-9)      # changes weighted by the returns
-            best = int(np.argmax(f))
-            new = [th, th + step, th + 3 * step, pop[1 + best]] + ([th0] if (it + 1) % 10 == 0 else [])
+            u = np.maximum(f - np.sort(f)[-max(2, len(f) // 4) - 1], 0)       # best quarter, weighted by how far their returns are above the rest
+            top = (u[:, None] * (np.stack(pop[1:]) - th)).sum(0) / max(u.sum(), 1e-9)
+            new = [th, th + step, th + 3 * step, th + top] + ([th0] if (it + 1) % 10 == 0 else [])
             new = [G.rescale(x, a.size) for x in new]
             Pn, Q = [G.in_use(G.decode(x)) for x in new], contest(new, it)
-            d, se = better(Q, Pn, spread, a.w_cost, a.w_np)
+            D = better(Q, Pn, spread, a.w_cost, a.w_np)
+            d, se = gain(D)
             i = 1 + int(np.argmax(d[1:4]))
-            win = i if d[i] > se[i] and d[i] > 0 else 0          # the parent stays unless a new genome is better on fresh lives, on all tasks, by more than the error
+            win, again = 0, ""
+            if d[i] > se[i] and d[i] > 0:                        # the parent stays unless the new genome is better on fresh lives of all tasks, and again on new lives (no luck of the best of three)
+                D2 = better(contest([new[0], new[i]], it, 2000), [Pn[0], Pn[i]], spread, a.w_cost, a.w_np)[:, 1]
+                (d2, s2), (both, sb) = gain(D2), gain((D[:, i] + D2) / 2)
+                win, again = (i if d2 > 0 and both > sb else 0), f" | second look {d2:+.3f}({s2:.3f}) both {both:+.3f}({sb:.3f})"
             th, wins = new[win], wins + (win > 0)
             good = np.argsort(-f)[:max(1, a.pairs // 2)] // 2    # the size of the changes evolves: towards the sizes of the best quarter
             sigma = float(np.clip(sigma * np.exp(0.5 * np.log(size[good] / sigma).mean()), 0.002, 0.05))
             np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, sigma=sigma, spread=spread, wins=wins, it=it, tot=tot)
             os.replace(ck[:-4] + "_tmp.npz", ck)
             z, q = [r for q in R for r in q], [x[win] for x in Q]
-            say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best one {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best one')[win]}, {wins} wins"
+            say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best quarter {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best quarter')[win]}, {wins} wins{again}"
                 + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
                 + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
             say(f"   genome {it} P {Pn[win]} task score(at0,at last)/N/learn " + " ".join(f"{t} {r['val']:.2f}({r['at0']:.2f},{r['at' + str(len(POINTS) - 1)]:.2f})/{r['N']:.0f}/{r['learn']:.2f}" for t, r in zip(T, q)))

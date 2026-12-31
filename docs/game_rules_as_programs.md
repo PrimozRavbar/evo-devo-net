@@ -35,7 +35,15 @@ A new action = a new mix of elementary changes. The P-net picks the kind per HN;
 
 ## Choices inside ES
 Every choice (op, place, on/off) is read from a few real numbers: each option has a fixed random 3-number code, the nearest code wins. ES perturbs the numbers, so choices flip.
-No separate mutation, no topology search on the hypernet, no crossover.
+No topology search on the hypernet, no crossover. ES is the only thing that changes the genome (next section).
+
+## The ES (V8b, 2026-12-31)
+- 12 antithetic pairs around one parent genome; every HN of a net runs the same changed genome; 10 of 28 tasks, 2 lives each. Fitness: ranks per task (score, small cost and N/P terms).
+- A change is Gaussian noise on all numbers, on a random 1/10 or on a random 1/50 of them (same length). Size = sigma x a random factor. sigma evolves towards the sizes used by the best quarter (start 0.012, kept in 0.002-0.05).
+- New genomes, all weighted by the returns: (1) sum of the changes weighted by the return differences of the pairs, (2) 3 x that step, (3) mean of the best quarter's changes, weighted by how far their returns are above the rest.
+- The parent stays unless the best new genome beats it on fresh lives of all 28 tasks by more than one standard error over tasks, and again on other new lives (gain above 0, pooled gain above its error).
+- Start: 64 random genomes; the best 4 are looked at again on fresh lives. Every 10 rounds: parent vs START on fresh lives, logged only.
+- Selection uses validation clips only; the same ones serve all rounds, so only TEST counts for claims. Counted in the ES cost: everything above.
 
 ## Also in the genome (was missing in the first draft)
 Start N, clips / steps of development, net steps per input, which HNs and synapses are called (a value the programs write, read as a chance), how a kind is picked
@@ -92,7 +100,7 @@ No learning rule is given.
 ## Open risks
 1. 1,500-2,500 numbers under ES with 12 pairs: slow. N >> P then needs N' far above 15,000.
 2. Random programs mostly do nothing. First cheap check (does not gate the design): share of random genomes above a guess on the pattern tasks, next to version 7 starts.
-3. Choices may flip too rarely or too often under sigma: flips per iteration are logged.
+3. Choices may flip too rarely or too often under sigma: flips per iteration are logged. (V8 at sigma 0.05: 23 of 24 changes made the genome worse, runs/rules/V8_sens.txt.)
 
 ## Built 2026-12-31: evo_devo_net/rules/ (genome.py, engine.py, train.py, es.py), tests/test_rules.py (27 pass)
 Differences from the page above: genome length 3,538, P in use about 1,200 at the start. Extra op `copy`. `sum` ops bring their value unscaled.

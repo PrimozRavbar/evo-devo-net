@@ -112,5 +112,5 @@ def test_parent_stays_unless_better():
     L = np.linalg.norm(e, axis=1) / size / np.sqrt(Gn.DIM)
     assert L.min() > 0.6 and L.max() < 1.4                    # same length, spread over many or few numbers
     r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0)  # noqa: E731
-    d, se = es.better([[r(0.5), r(0.5 + x), r(0.5)] for x in (0.1, 0.12, 0.08, 0.1)], [100, 100, 100], [0.1] * 4, 0.1, 0.05)
+    d, se = es.gain(es.better([[r(0.5), r(0.5 + x), r(0.5)] for x in (0.1, 0.12, 0.08, 0.1)], [100, 100, 100], [0.1] * 4, 0.1, 0.05))
     assert d[0] == 0 and d[2] == 0 and abs(d[1] - 1) < 1e-6 and d[1] > se[1]
