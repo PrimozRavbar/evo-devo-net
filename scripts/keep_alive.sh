@@ -130,6 +130,7 @@ refine newborn 0
 sq 2
 sq 3
 
+bash scripts/launch_v7.sh   # version 7 of ANSWER HNs
 # commit only these run files (never other staged work), then push
 for f in runs/seqcls/CONTROL_*.log runs/trykeep/FIT_*.log runs/trykeep/CONTROL_sparse_*.log runs/seqcls/SQGG_*_size*.log runs/closed/CONTROL_*.log; do [ -e $f ] && RUNF+=($f); done
 # ANSWER HNs: live logs and checkpoints are not tracked; snapshots of them are
