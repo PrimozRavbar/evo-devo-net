@@ -4,3 +4,6 @@ order      C  2 chance 0.504 | WORD4_s1_final 0.500 (N 64 learn 1.07) | WORD2_s0
 tmaze      C  2 chance 0.509 | WORD4_s1_final 0.772 (N 64 learn 0.99) | WORD2_s0_final 0.737 (N 67 learn 1.24) | rule N300 1.000 | GRU backprop 1.000 | 37s
 appliance  C 10 chance 0.100 | WORD4_s1_final 0.107 (N 63 learn 1.77) | WORD2_s0_final 0.140 (N 66 learn 0.42) | rule N300 0.483 | GRU backprop 0.560 | 32s
 mnist      C 10 chance 0.115 | WORD4_s1_final 0.096 (N 64 learn 0.58) | WORD2_s0_final 0.148 (N 68 learn 0.29) | rule N300 0.589 | GRU backprop 0.889 | 49s
+fashion    C 10 chance 0.107 | WORD4_s1_final 0.080 (N 64 learn 0.47) | WORD2_s0_final 0.335 (N 65 learn 0.83) | rule N300 0.641 | GRU backprop 0.765 | 66s
+gsc        C 35 chance 0.043 | WORD4_s1_final 0.031 (N 64 learn 1.75) | WORD2_s0_final 0.033 (N 69 learn 0.45) | rule N300 0.094 | GRU backprop 0.442 | 64s
+shd        C 20 chance 0.054 | WORD4_s1_final 0.045 (N 64 learn 0.90) | WORD2_s0_final 0.080 (N 67 learn 0.32) | rule N300 0.270 | GRU backprop 0.587 | 69s

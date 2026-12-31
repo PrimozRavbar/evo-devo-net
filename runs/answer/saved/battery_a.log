@@ -9,3 +9,5 @@ vowels     C  9 chance 0.238 | WORD4_s1_final 0.341 (N 64 learn 1.02) | WORD2_s0
 leaf       C  6 chance 0.227 | WORD4_s1_final 0.185 (N 64 learn 1.17) | WORD2_s0_final 0.147 (N 68 learn 0.84) | rule N300 0.539 | GRU backprop 0.623 | 25s
 wiimote    C 10 chance 0.100 | WORD4_s1_final 0.093 (N 64 learn 1.22) | WORD2_s0_final 0.167 (N 65 learn 0.73) | rule N300 0.327 | GRU backprop 0.613 | 32s
 power      C  2 chance 0.501 | WORD4_s1_final 0.528 (N 64 learn 0.88) | WORD2_s0_final 0.501 (N 69 learn 0.53) | rule n/a (fewer than 5 channels) | GRU backprop 0.967 | 19s
+xor        C  2 chance 0.507 | WORD4_s1_final 0.506 (N 64 learn 1.05) | WORD2_s0_final 0.491 (N 70 learn 1.14) | rule N300 0.566 | GRU backprop 1.000 | 35s
+parity3    C  2 chance 0.501 | WORD4_s1_final 0.555 (N 64 learn 1.06) | WORD2_s0_final 0.560 (N 68 learn 1.16) | rule N300 0.721 | GRU backprop 0.499 | 44s
