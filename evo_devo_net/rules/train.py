@@ -163,6 +163,14 @@ def clips_curve(net, d, lr, seed, points, parts, batch=32, most=1e18, ops=0.0):
     return np.array(out), steps, stop
 
 
+def share(c):
+    """(sum c)^2 / sum c^2, scaled first so that huge values do not overflow to NaN."""
+    if not c.max() > 1e-6:
+        return 0.0
+    c = np.asarray(c, float) / float(c.max())
+    return float(c.sum() ** 2 / (c ** 2).sum())
+
+
 def effective(net, X=None, name=None, life=None, seed=0, each=False):
     """Effective number of HNs, (sum c)^2 / sum c^2; c: how much the pull of an HN on the given answer varies over clips (output x its effect). Scoring only."""
     B = len(X) if X is not None else 16
@@ -172,7 +180,7 @@ def effective(net, X=None, name=None, life=None, seed=0, each=False):
             B = max(2, k)
         else:
             c = np.concatenate([effective(net, X[j:j + k], each=None) for j in range(0, B, k)]).std(0)
-            return c if each else float(c.sum() ** 2 / (c ** 2).sum()) if c.max() > 1e-6 else 0.0
+            return c if each else share(c)
     net.mask = torch.ones(B, net.N, requires_grad=True)
     if X is not None:
         v = net(torch.as_tensor(X)).max(1)[0].sum()
@@ -196,4 +204,4 @@ def effective(net, X=None, name=None, life=None, seed=0, each=False):
     c = np.nan_to_num(g.numpy().std(0)) if g is not None else np.zeros(net.N)
     if each:
         return c
-    return float(c.sum() ** 2 / (c ** 2).sum()) if c.max() > 1e-6 else 0.0
+    return share(c)
