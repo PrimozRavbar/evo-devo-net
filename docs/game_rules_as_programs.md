@@ -46,6 +46,15 @@ writer of global places 4-11 (the REWARD program), how votes add up (sum divided
 R = 2 E' + 7 N' ops per net step, counted only over HNs and synapses on a path from an input to a voter. ALL other ops, wherever they run (STEP extras, collect ops, REWARD, idle HNs,
 P-nets, edits, wiring), are learning cost. Learning <= 1x R during development, hard. Goal < 0.1x. A richer HN model is therefore possible but paid for.
 
+**After the second audit (PASS to build, these are part of the design):**
+1. An unwired start has R = 0 and could never wire. A one-off credit of 32 clips of a GRU-16 forward pass (32 x 20 steps for agents) may be spent first; it must be paid back: learning / R <= 1 over the whole
+   development, otherwise the net scores a guess and is logged as over bound.
+2. R skips synapses of weight 0 and paths longer than the net steps available. The cost and N/P terms of the score use an effective number of HNs, (sum c)^2 / sum c^2 with
+   c = |spread of an HN's output x its effect on the answer| on validation clips after training. Scoring only, the net never sees it.
+3. Cost and N/P count on a task only for genomes above a guess there; task weights come from the score alone.
+4. Training and test start every clip (every test life for agents) from the state saved at the end of development.
+Safety stop: 2e11 ops per life. The control "idle HNs removed" also removes the HNs with the lowest c.
+
 ## Still fixed, and why
 - the alphabet: elementary ops, elementary body changes (evolution combines them, it cannot run without an alphabet)
 - locality: an HN touches only itself, its synapses, what collect ops bring and global places. No program can read an index, a position or an ID.
