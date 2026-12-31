@@ -14,3 +14,8 @@ Sources: CLAUDE.md and the user's messages (last update 2026-12-31).
 10. (USER 2026-12-31: "The evolution should find a backprop-like algo if it's more efficient than backprop".) Newer than the line "no credit that flows backward" in CLAUDE.md: a backward signal between
    HNs is allowed as something evolution can find and use or switch off, decided by the shared policy, counted in the learning cost, cheaper than backprop. NOT allowed: building backprop in by hand.
    Check that the rules make it possible to find (HNs can signal to their sources) and do not force it.
+
+## Added 2026-12-31 (USER)
+- "All game rules must evolve": observations, new actions, message types, new forms. FAIL any new game where one of these is a hand-written fixed rule, unless listed as alphabet / interface / limit with a reason.
+- Post-development training must be the same method, with the same tuning effort, as the backprop control.
+- P-net size evolves within limits.
