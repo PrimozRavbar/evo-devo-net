@@ -11,3 +11,6 @@ Sources: CLAUDE.md and the user's messages (last update 2026-12-31).
 7. No right answer reaches development. Wrong-reward check present.
 8. Every seed reported, failures included. Controls marked CONTROL. A claim needs its bar run first.
 9. Does the design do what the user last asked for? Quote the request and compare. Name anything asked for that is missing.
+10. (USER 2026-12-31: "The evolution should find a backprop-like algo if it's more efficient than backprop".) Newer than the line "no credit that flows backward" in CLAUDE.md: a backward signal between
+   HNs is allowed as something evolution can find and use or switch off, decided by the shared policy, counted in the learning cost, cheaper than backprop. NOT allowed: building backprop in by hand.
+   Check that the rules make it possible to find (HNs can signal to their sources) and do not force it.
