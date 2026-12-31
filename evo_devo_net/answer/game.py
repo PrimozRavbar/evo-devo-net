@@ -65,7 +65,7 @@ def unpack(th):
     genes = np.array([sig(g[0]), np.clip(np.round(np.exp(g[1])), 1, 1e6), *(e / e.sum()), np.exp(min(g[5], 3)), sig(g[6]), g[7], *(sig(v) if v > -50 else 0.0 for v in g[8:12]), *g[12:15], np.exp(min(g[15], 3.0)) if g[15] > -50 else 0.0,
                       np.exp(g[16]) if g[16] < 20 else 1e18, sig(g[17]) if g[17] > -50 else 0.0, sig(g[18]), sig(g[19]), np.exp(min(g[20], 3.0)), sig(g[21]), sig(g[22]) if g[22] > -50 else 0.0,
                       sig(g[23]), max(1.0, np.round(np.exp(min(g[24], 12.0)))), g[25], g[26], g[27], np.clip(np.round(np.exp(g[28])), 1, 1000), max(1.0, np.round(np.exp(min(g[29], 12.0)))),
-                      np.exp(np.clip(g[30], -12, 0)), *[v if abs(v) >= 0.05 else 0.0 for v in g[31:39]], sig(g[39]), np.clip(np.round(np.exp(g[40])), 1, 8),
+                      np.exp(np.clip(g[30], -12, 0)), *[v if abs(v) >= 0.05 else 0.0 for v in g[31:39]], sig(g[39]), max(1.0, np.round(np.exp(min(g[40], 7.0)))),
                       *(f / f.sum()), sig(g[45]), sig(g[46]) if g[46] > -50 else 0.0, g[47], np.exp(min(g[48], 6.0)), max(1.0, np.round(np.exp(min(g[49], 15.0)))),
                       sig(g[50]) if g[50] > -50 else 0.0, np.clip(np.round(np.exp(g[51])), 1, 1024), np.exp(min(g[52], 5.0)), sig(g[53]) if g[53] > -50 else 0.0, np.exp(min(g[54], 5.0)), g[55],
                       max(20.0, np.round(np.exp(min(g[56], 14.0)))), sig(g[57])])     # a route weaker than 0.05 is off: not run, not paid
@@ -177,7 +177,7 @@ def local(d, el, v, loc, LA):
 
 
 @njit(cache=True)
-def talk(msg, got, own_obs, MA, route, by_w, rounds, src, tgt, w, E, N, D, nin, nout):
+def talk(msg, got, own_obs, MA, route, by_w, rounds, src, tgt, w, E, N, D, nin, nout, reach=8):
     """Messages between HNs. In each round every HN says msg = tanh(MA . (what it knows, what it was told)) (the shared policy), then hears got = sum over the routes that are on.
     Returns the ops."""
     ops = 0.0
@@ -205,9 +205,15 @@ def talk(msg, got, own_obs, MA, route, by_w, rounds, src, tgt, w, E, N, D, nin, 
                         got[j, c] += b * (by_w * w[e] + (1 - by_w) / nout[D + j]) * msg[i, c]
                 ops += E * (1 + 3 * (f != 0) + 3 * (b != 0) + 2)
             if near != 0:
+                h = min(reach, (N - 1) // 2)                  # mean over the `near` HNs born before and after (a running sum)
+                v = msg[0, c]
+                for q in range(1, h + 1):
+                    v += msg[q, c] + msg[-q % N, c]
                 for i in range(N):
-                    got[i, c] += near * 0.5 * (msg[(i - 1) % N, c] + msg[(i + 1) % N, c])
-                ops += 4 * N
+                    if h > 0:
+                        got[i, c] += near * (v - msg[i, c]) / (2 * h)
+                    v += msg[(i + 1 + h) % N, c] - msg[(i - h) % N, c]
+                ops += 7 * N + 2 * h
             if al != 0:
                 v = al * msg[:N, c].sum() / N
                 for i in range(N):
@@ -256,7 +262,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
     z, m = np.zeros(D + capN), np.zeros(D + capN)                                   # states learning reads
     es, eg, uo, ut = np.zeros(8), np.zeros((19, 19), np.int64), np.zeros(D), np.zeros((ticks, D))
     a0, r0, end0, new, ep, past, nbar, q1p, isnew, a1, r1, end1 = 0, 0.0, -1, True, 0.0, np.zeros(512), 0.0, 0.0, True, 0, 0.0, 0
-    kept = False
+    kept, n_past = False, 0
     if env >= 0:
         V.reset(env, es, eg, fixed)
     mu, va, mm, off, gain = grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), np.zeros(D + capN), np.ones(D + capN)
@@ -340,12 +346,10 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
         else:
             d = 0.0
         hist[h, 2] = N; hist[h, 3] = E
-        if shuffle_d and usable:                                        # CONTROL: the reward of the clip before, no relation to this answer
-            if env < 0:
-                d, d_old = d_old, d
-            else:                                             # moving agent: the dopamine of a random earlier step (up to 512 back)
-                d_old, past[k % 512] = past[np.random.randint(min(k, 512))] if k else 0.0, d
-                d = d_old
+        if shuffle_d and usable:                                        # CONTROL: the dopamine of a random earlier step (up to 512 back)
+            d_old, past[n_past % 512] = past[np.random.randint(min(n_past, 512))] if n_past else 0.0, d
+            n_past += 1
+            d = d_old
         if env < 0 and usable:
             said[:N] = vote[:N]
             stash(z, m, el, zc, mc, said, N, D, ans, genes[50], False)
@@ -356,7 +360,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
             said[:N] = vote[:N]
         if not usable:
             if env >= 0:
-                a0, r0, end0, qv, ready = a1, r1 / div, end1, q1, learn <= max_learn * fwd
+                a0, r0, end0, qv, ready = a1, r1 / div, end1, q1, learn + 4.0 * (D + N) <= max_learn * fwd     # its own cost included
                 if ready:                                    # the next step will learn from this one
                     stash(z, m, el, zc, mc, said, N, D, a0, lam, isnew)
                     kept = True
@@ -376,7 +380,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
                 dl_ = local(d, el[i], (1 - genes[8]) * z[D + i] + genes[8] * m[D + i] if vote[i] >= 0 else 0.0, loc, LA)
                 oo[i, 0] = 1.0; oo[i, 1] = z[p]; oo[i, 2] = m[p]; oo[i, 3] = dl_; oo[i, 4] = el[i] if won_on else 0.0
                 oo[i, 5] = dl_ - own * ((1 - genes[8]) * z[p] + genes[8] * m[p]) if vote[i] >= 0 else 0.0
-            learn += 12.0 * N + talk(msg, got, oo, MA, route, genes[39], int(genes[40]), src, tgt, w, E, N, D, nin, nout)
+            learn += 12.0 * N + talk(msg, got, oo, MA, route, genes[39], int(genes[40]), src, tgt, w, E, N, D, nin, nout, int(genes[49]))
         # which HNs let their synapses change now (policy)
         gate = np.zeros(N, np.bool_)
         for i in range(N):
@@ -386,7 +390,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
             g = GA[0] - 2.0 + GA[1] * z[D + i] + GA[2] * m[D + i] + GA[3] * dl_ + GA[4] * abs(dl_) + GA[5] * (vote[i] >= 0) + GA[6] * won \
                 + GA[7] * np.log1p(nin[i]) + GA[8] * np.log(va[D + i] + 1e-6) + GA[9] * rbar + GA[10] * np.log1p(k0 + k - born[i]) * 0.2 + GA[11] * b[i] + GA[12] * miss + GA[13] * got[i, 0] + GA[14] * got[i, 1]
             gate[i] = np.random.random() < 1 / (1 + np.exp(-g))
-        learn += 40.0 * N
+        learn += 62.0 * N
         # synapse calls
         ncut, c0 = 0, calls_s
         f_hn, f_src, open_s, n_open = np.zeros((N, F)), np.zeros((D + N, F)), np.zeros(D + N, np.bool_), 0
@@ -437,7 +441,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
             p = D + i
             oh[0] = 1.0; oh[1] = mu[p]; oh[2] = np.log(va[p] + 1e-6) * 0.3; oh[3] = b[i]; oh[4] = la[i] * 0.3; oh[5] = np.log1p(nin[i])
             oh[6] = np.log1p(nout[p]); oh[7] = 1.0 if vote[i] >= 0 else 0.0
-            oh[8] = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
+            oh[8] = (1.0 if said[i] == ans else -1.0) if said[i] >= 0 and won_on else 0.0
             oh[9] = local(d, el[i], (1 - genes[8]) * z[p] + genes[8] * m[p] if vote[i] >= 0 else 0.0, loc, LA); oh[10] = rbar; oh[11] = 0.2 * np.log1p(k0 + k - born[i])
             learn += 12
             oh[12] = np.random.normal(); oh[13] = got[i, 0]; oh[14] = got[i, 1]
@@ -486,7 +490,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
                 zc[D + N] = 0; mc[D + N] = 0; z[D + N] = 0; m[D + N] = 0; mu[D + N] = 0; va[D + N] = 0.1; mm[D + N] = 0; nout[D + N] = 0
                 N += 1
             elif act == A_WIRE:
-                ws = np.exp(min(ws, 1.0))                     # the policy also sets mean and spread of the new weights
+                ws = np.exp(min(ws, 3.0))                     # the policy also sets mean and spread of the new weights
                 for _ in range(wire_n):
                     offers += 1
                     q = np.random.random()
@@ -561,7 +565,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
                 tot[i] = min(tot[i], cap)
             learn += E + N
         if env >= 0:
-            a0, r0, end0, qv, ready = a1, r1 / div, end1, q1p, learn <= max_learn * fwd
+            a0, r0, end0, qv, ready = a1, r1 / div, end1, q1p, learn + 4.0 * (D + N) <= max_learn * fwd     # its own cost included
             if ready:
                 stash(z, m, el, zc, mc, said, N, D, a0, lam, isnew)
                 kept = True

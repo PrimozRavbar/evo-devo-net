@@ -12,7 +12,7 @@ SERIES = dict(arrow="ArrowHead", gunpoint="GunPoint", power="ItalyPowerDemand", 
 SPEECH = ("gsc", "shd")
 LOGIC = ("xor", "parity3", "match", "recall", "order", "tmaze", "most", "ends")
 HELD = ("std_fashion", "std_vowels", "std_wine", "std_order", "std_parity3", "std_shd", "env_taxi", "env_doorkey6",
-        "std_most", "std_ends", "env_catch", "env_repeat")      # never seen by any ES; the last four are new with version 7: no genome was ever scored on them
+        "std_most", "std_ends", "env_catch", "env_repeat")      # never seen by any ES; the last four are new with version 7: nothing was chosen from them; env_catch also tests the agent trainer
 NAMES = IMAGES + TABLES + tuple(SERIES) + SPEECH + LOGIC
 
 

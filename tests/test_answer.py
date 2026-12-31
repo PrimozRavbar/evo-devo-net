@@ -116,3 +116,21 @@ def test_agent_training_learns_and_keeps_the_budget():
     per = TR.gru_ops(50, 16, 3, 1)
     out, n, _ = TR.agent_curve(TR.GRU(50, 3, 16), "catch", 1e-2, 0, A.V.life_numbers(0), 1.0, per, [0.5, 1e8, 1e9], 0.1, 1)
     assert out[0] is None and out[2] > 0.3 and n * 61 * 16 * per <= 1e9
+
+
+def test_agents_learn_at_any_number_of_ticks():
+    th = A.start([1, 1])
+    for ticks in (1, 2, 4):
+        th[A.P + 28] = np.log(ticks)
+        c = A.agent(th, "empty8", 3000, 1)[1]
+        assert c[1] / c[0] < 1.05 and c[2] < 2980, (ticks, c[2])
+
+
+def test_near_messages_are_the_mean_of_the_neighbours():
+    r = np.random.default_rng(0)
+    MA, route, got = np.zeros((2, 8)), np.zeros(8), np.zeros((9, 2))
+    MA[0, 1], route[2] = 1, 1
+    oo = r.normal(size=(9, 6))
+    A.talk(np.zeros((9, 2)), got, oo, MA, route, 1.0, 1, np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0), 0, 9, 3, np.zeros(9), np.zeros(12), 2)
+    v = np.tanh(oo[:, 1])
+    assert np.allclose(got[:, 0], [np.mean([v[(i + q) % 9] for q in (-2, -1, 1, 2)]) for i in range(9)])

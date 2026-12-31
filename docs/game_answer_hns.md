@@ -197,14 +197,14 @@ adapt, scale, spiking share and threshold), votes (noise, vote_mean, vote_pow, j
 **Spiking HNs:** a type per HN, set at birth by a gene and changed by the policy's action TYPE. A synapse costs 1 op per spike, 2 per step from a graded HN.
 
 **Still fixed, with the reason.** Size of the policy (4/8 hidden units), what an HN can observe, 2 message kinds: they set the length of the genome (to be opened next, see below). Limits on step size 10,
-bias 5, leak 6, messages 5, dopamine 10: against number overflow only. Offsets -2 of the gate and of the spread of new weights, observation scales 0.2/0.3: the policy's own evolved bias and weights take their
+bias 5, leak 6, messages 5, dopamine 10: against number overflow only. Running variance starts at 0.1 but the first step already replaces it. Offsets -2 of the gate and of the spread of new weights, observation scales 0.2/0.3: the policy's own evolved bias and weights take their
 place. The cap shrinks synapses in proportion: one form only. Trainer after development (Adam, clipping 1, for agents Q(lambda), 16 copies, 20 steps, gamma 0.99): the same for our nets and the GRU.
 
 **Fitness on a task:** score averaged over three TOTAL costs: development + reward + learning + training. Unit: one training batch of a GRU with 16 units on that task; budgets 5, 15, 50 units. No limit on the number of
-batches. A net whose development alone costs more scores a guess (random actions) there. Standard tasks: accuracy. Moving agents: return of the best actions, 0 = random actions, after training by Q(lambda).
+batches. A net whose development alone costs more scores a guess there (moving agents: the worst return). Standard tasks: accuracy. Moving agents: return of the best actions, 0 = random actions, after training by Q(lambda).
 Tasks are weighted by how repeatable the differences between genomes are.
 **Reported apart:** score before training (raw), every budget, N, N/P, learning cost; CONTROLS at the end: wrong dopamine, shuffled wiring. **Bar:** GRU at the same budgets, size, lr and exploration tuned per task
 (`scripts/budget_bar.py`; the cost of that tuning is not charged to the GRU; the cost of the ES is reported beside our score).
-**Held out:** the 8 old ones and 4 new tasks no genome of ours was selected on: std_most, std_ends, env_catch, env_repeat. Only the last 4 count as clean. Two old genomes and one random policy were run once on std_most, one life pair of the same
+**Held out:** the 8 old ones and 4 new tasks no genome of ours was selected on: std_most, std_ends, env_catch, env_repeat. Clean: std_most, std_ends, env_repeat (env_catch also tests the trainer). Two old genomes and one random policy were run once on std_most, one life pair of the same
 on env_catch, to test the code; nothing was chosen from it.
-Known tension: a score at fixed cost favours small nets. If N stays small the budgets grow in the next run.
+**Known conflict:** a score at fixed total cost limits N: at 50 units about 1,200-2,700 HNs (auditor's estimate), N/P at most about 2-4.5. If N stays small the budgets grow in the next run.

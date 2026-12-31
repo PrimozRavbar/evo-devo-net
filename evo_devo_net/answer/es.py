@@ -125,7 +125,7 @@ def agent_training(th, name, seed, kw):
     per = TR.fwd_ops(st, ticks, int((genes[41:45] > 0).sum()))
     TR.torch.manual_seed(seed)
     q, batches, tests = TR.agent_curve(TR.Net(st, genes, A.V.ENVS[name][2]), name, float(genes[30]), seed, A.V.life_numbers(seed), c[0] + c[1], per, B, float(genes[57]), ticks)
-    q = [0.0 if x is None else v(x) for x in q]              # too dear for this budget: random actions
+    q = [v(A.V.WORST[name]) if x is None else v(x) for x in q]     # too dear for this budget: the worst return
     raw = v(ret)
     out = dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]), skipped=int(c[2]),
                calls_s=c[3], live=raw, raw=raw, batches=batches, secs=time.time() - t0, val=float(np.mean(q)), test=float(np.mean(q)), ops_val=per * (tests + batches * 61 * 16), spiking=int(st[8].sum()))
