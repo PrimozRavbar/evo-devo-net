@@ -3,13 +3,17 @@ Every weight, link, bias, leak, vote, birth and death is an output of the shared
 import numpy as np
 from numba import njit
 
+from . import envs as V
+
 NO, NH, HS, HH, NACT = 15, 13, 4, 8, 8                      # synapse obs, HN obs, hidden units, actions
 A_NOOP, A_DIV, A_DIE, A_WIRE, A_JOIN, A_LEAVE, A_BIAS, A_LEAK = range(NACT)
-GENES = ("call_hn", "wire_n", "offer_in", "offer_any", "offer_near", "noise", "slow", "leak0", "vote_mean", "adapt", "scale")
+GENES = ("call_hn", "wire_n", "offer_in", "offer_any", "offer_near", "noise", "slow", "leak0", "vote_mean", "adapt", "scale", "gamma", "s_gate", "s_now", "s_mean")
+F = 2 * 4 + 3                                               # sums a synapse call takes from its HN and from its source
 SHAPES = (("SA", (HS, NO)), ("SB", (HS, NO)), ("SC", (3, HS)), ("SD", (3, NO)), ("GA", (NH,)), ("HA", (HH, NH)), ("HB", (NACT + 4, HH + 1)))
 P = sum(int(np.prod(s)) for _, s in SHAPES)
 DIM = P + len(GENES)
-G0 = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0, 0.0, 0.0, 0.0])   # last three: share of the clip mean (not end state) in a vote; how much of its running mean / running sd a source takes out of the signal it sends; start genes: call 0.05, 4 synapses per WIRE, equal offers, noise 0.14, slow 0.01, leak 0.12
+G0 = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0])   # then: share of the clip mean (not end state) in a vote; how much of its running mean / running sd a source takes out of the signal it sends; weight of the next vote in the reward (moving agents);
+#  which sources let their synapses be called: offset, |state now|, |clip mean|; start genes: call 0.05, 4 synapses per WIRE, equal offers, noise 0.14, slow 0.01, leak 0.12
 
 
 def start(seed):
@@ -28,15 +32,16 @@ def unpack(th):
     g = th[P:]
     e = np.exp(g[2:5] - g[2:5].max())
     sig = lambda v: 1 / (1 + np.exp(-v))  # noqa: E731
-    genes = np.array([sig(g[0]), np.clip(np.round(np.exp(g[1])), 1, 64), *(e / e.sum()), np.exp(min(g[5], 3)), sig(g[6]), g[7], *(sig(v) if v > -50 else 0.0 for v in g[8:11])])
+    genes = np.array([sig(g[0]), np.clip(np.round(np.exp(g[1])), 1, 64), *(e / e.sum()), np.exp(min(g[5], 3)), sig(g[6]), g[7], *(sig(v) if v > -50 else 0.0 for v in g[8:12]), *g[12:15]])
     return out, genes
 
 
 @njit(cache=True, fastmath=True)
-def forward(u, src, tgt, w, E, b, a, N, D, z, m, drive, off, gain):
+def forward(u, src, tgt, w, E, b, a, N, D, z, m, drive, off, gain, fresh=True):
     """Clip u (T, D) from x = 0. z = [input, x]: end state; m: clip mean. A source j sends (z_j - off_j) * gain_j."""
     T, sent = u.shape[0], np.zeros(D + N)
-    z[:D + N] = 0
+    if fresh:
+        z[:D + N] = 0
     m[:D + N] = 0
     for t in range(T):
         for i in range(D):
@@ -76,7 +81,17 @@ def answer(z, m, q, vote, N, D, C, noise):
             v = s[c] / n[c] + (noise * np.random.normal() if noise > 0 else 0.0)
             if v > best:
                 best, k = v, c
-    return k if k >= 0 else np.random.randint(C)               # no voter at all: a random answer
+    return (k, best) if k >= 0 else (np.random.randint(C), 0.0)    # no voter at all: a random answer
+
+
+@njit(cache=True)
+def part(f, SA, SB, SD, idx, val):
+    for c in range(len(idx)):
+        for q in range(SA.shape[0]):
+            f[q] += SA[q, idx[c]] * val[c]
+            f[SA.shape[0] + q] += SB[q, idx[c]] * val[c]
+        for q in range(3):
+            f[2 * SA.shape[0] + q] += SD[q, idx[c]] * val[c]
 
 
 @njit(cache=True)
@@ -87,55 +102,82 @@ def grow(x, n):
 
 
 @njit(cache=True)
-def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st, k0):
+def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st, k0, env, limit, div, ticks):
     """One life over the clips `order` from the net st. Returns the net, counters, history (reward sum, clips, N, E in 20 parts of the life).
+    env >= 0: a moving agent instead of clips; order only gives the number of steps. The state is kept within an episode. What a step learns from is
+    reward + gamma x the vote of the next answer (0 at the end of an episode); it is known one step later, so learning reads the states of the step before.
     CONTROL switches: shuffle_d (dopamine of the clip before), won_on 0 (no outcome bit), plastic 0 (HN actions off)."""
     np.random.seed(seed)
-    D, T = X.shape[2], X.shape[1]
+    D, T = X.shape[2], X.shape[1] if env < 0 else ticks
     call, wire_n, p_in, p_any, noise, slow, leak0 = genes[0], int(genes[1]), genes[2], genes[3], genes[5], genes[6], genes[7]
     src, tgt, w, age, vote, b, la, born, mu, va, mm = st
     N, E = len(b), len(w)
     capN, capE = max(2 * N, 256), max(2 * E, 4096)
     src, tgt, w, age = grow(src, capE), grow(tgt, capE), grow(w, capE), grow(age, capE)
     vote, b, la, born = grow(vote, capN), grow(b, capN), grow(la, capN), grow(born, capN)
-    z, m, drive = np.zeros(D + capN), np.zeros(D + capN), np.zeros(capN)
+    zc, mc, drive = np.zeros(D + capN), np.zeros(D + capN), np.zeros(capN)          # states now
+    z, m = np.zeros(D + capN), np.zeros(D + capN)                                   # states learning reads
+    es, eg, fixed, uo, ut = np.zeros(8), np.zeros((19, 19), np.int64), np.zeros(4), np.zeros(D), np.zeros((ticks, D))
+    a0, r0, end0, new = 0, 0.0, -1, True
+    if env >= 0:
+        fixed[:] = np.random.random(4)
+        V.reset(env, es, eg, fixed)
     mu, va, mm, off, gain = grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), np.zeros(D + capN), np.ones(D + capN)
     nin, nout = np.zeros(capN), np.zeros(D + capN)
     for e in range(E):
         nin[tgt[e]] += 1
         nout[src[e]] += 1
     a = np.zeros(capN)
-    rbar, fwd, learn, skipped, d_old, calls_s, calls_h, k = 1.0 / C, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0
+    rbar, fwd, learn, skipped, d_old, calls_s, calls_h, k = 1.0 / C if env < 0 else 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0
     o, oh, hs, hh = np.zeros(NO), np.zeros(NH), np.zeros(HS), np.zeros(HH)
     hist = np.zeros((20, 4))
-    c_syn = 14.0 + 4 * HS * NO + HS + 2 * 3 * HS + 2 * 3 * NO + 6
+    c_syn = 3 * 7.0 + 15.0 * HS + 2 * 3 * HS + 16         # per synapse call: three direct sums, HS product units, their outputs, step and CUT
     c_hn = 6.0 + 2 * HH * NH + 5 * HH + 2 * (NACT + 4) * (HH + 1) + 3 * NACT + 4
     for k in range(len(order)):
         i0 = order[k]
         for i in range(N):
             a[i] = 1 / (1 + np.exp(-la[i]))
         signal(mm, va, D + N, genes[9], genes[10], off, gain)
-        forward(X[i0], src, tgt, w, E, b, a, N, D, z, m, drive, off, gain)
-        ans = answer(z, m, genes[8], vote, N, D, C, noise)
-        r = 1.0 if ans == y[i0] else 0.0
+        h = min(19, k * 20 // len(order))
+        if env < 0:
+            forward(X[i0], src, tgt, w, E, b, a, N, D, zc, mc, drive, off, gain)
+            ans, _ = answer(zc, mc, genes[8], vote, N, D, C, noise)
+            r = 1.0 if ans == y[i0] else 0.0
+            hist[h, 0] += r; hist[h, 1] += 1
+            z[:D + N] = zc[:D + N]; m[:D + N] = mc[:D + N]
+        else:
+            V.observe(env, es, eg, uo)
+            for t in range(ticks):
+                ut[t] = uo
+            forward(ut, src, tgt, w, E, b, a, N, D, zc, mc, drive, off, gain, new)
+            a1, q1 = answer(zc, mc, genes[8], vote, N, D, C, noise)
+            r1, end1 = V.step(env, es, eg, a1, limit)
+            hist[h, 0] += r1
+            new = end1 > 0
+            if new:
+                hist[h, 1] += 1
+                V.reset(env, es, eg, fixed)
+            ans, r, first = a0, r0 + (genes[11] * q1 if end0 == 0 else 0.0), end0 < 0
+            a0, r0, end0 = a1, r1 / div, end1
         d = r - rbar
         rbar += 0.01 * d
-        h = min(19, k * 20 // len(order))
-        hist[h, 0] += r; hist[h, 1] += 1; hist[h, 2] = N; hist[h, 3] = E
+        hist[h, 2] = N; hist[h, 3] = E
         if shuffle_d:                                        # CONTROL: the reward of the clip before, no relation to this answer
             d, d_old = d_old, d
         fwd += T * (2.0 * E + 7.0 * N + 2.0 * D)
         learn += 14.0 * (D + N) + T * (D + N) + 4 * N + 3 * C + 4     # slow traces, sent-signal offsets and gains, clip means, votes, reward mean
         s = max(slow, 1.0 / (k0 + k + 1))
         for i in range(D + N):
-            q = z[i] - mu[i]
+            q = zc[i] - mu[i]
             mu[i] += s * q
             va[i] += s * (q * q - va[i])
-            mm[i] += s * (m[i] - mm[i])
+            mm[i] += s * (mc[i] - mm[i])
         if fwd > max_ops:
             break
-        if learn > max_learn * fwd:
+        if learn > max_learn * fwd or (env >= 0 and first):
             skipped += 1
+            if env >= 0:
+                z[:D + N] = zc[:D + N]; m[:D + N] = mc[:D + N]
             continue
         # which HNs let their synapses change now (policy)
         gate = np.zeros(N, np.bool_)
@@ -148,34 +190,41 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
         learn += 30.0 * N
         # synapse calls
         ncut, c0 = 0, calls_s
-        for e in range(E):
-            i = tgt[e]
-            if not gate[i]:
-                continue
-            j, p = src[e], D + i
+        f_hn, f_src, open_s, n_open = np.zeros((N, F)), np.zeros((D + N, F)), np.zeros(D + N, np.bool_), 0
+        for j in range(D + N):                               # which sources let their synapses be called (policy), and the source's part of the call
             sd = np.sqrt(va[j] + 1e-6)
-            o[0] = 1.0; o[1] = w[e]; o[2] = (z[j] - mu[j]) / sd; o[3] = (m[j] - mm[j]) / sd; o[4] = np.log(sd); o[5] = z[p]; o[6] = m[p]
-            o[7] = (z[p] - mu[p]) / np.sqrt(va[p] + 1e-6); o[8] = d; o[9] = 1.0 if vote[i] >= 0 else 0.0
-            o[10] = (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0
-            o[11] = np.log1p(nin[i]); o[12] = 0.2 * np.log1p(k0 + k - age[e])
-            o[13] = np.random.normal()
-            o[14] = d - (1 - genes[8]) * z[p] - genes[8] * m[p] if vote[i] >= 0 else 0.0     # dopamine minus the HN's own vote
-            y0 = y1 = y2 = 0.0
-            for q in range(NO):
-                y0 += SD[0, q] * o[q]; y1 += SD[1, q] * o[q]; y2 += SD[2, q] * o[q]
-            for u in range(HS):
-                s1 = s2 = 0.0
-                for q in range(NO):
-                    s1 += SA[u, q] * o[q]; s2 += SB[u, q] * o[q]
-                v = s1 * s2
-                y0 += SC[0, u] * v; y1 += SC[1, u] * v; y2 += SC[2, u] * v
+            o2, o3 = (z[j] - mu[j]) / sd, (m[j] - mm[j]) / sd
+            g = genes[12] + genes[13] * abs(o2) + genes[14] * abs(o3)
+            open_s[j] = g > 30 or np.random.random() < 1 / (1 + np.exp(-g))
+            if open_s[j]:
+                n_open += 1
+                part(f_src[j], SA, SB, SD, np.array([2, 3, 4]), np.array([o2, o3, np.log(sd)]))
+        n_gate = 0
+        for i in range(N):                                   # the HN's part of the call, once per HN
+            if gate[i]:
+                n_gate += 1
+                p = D + i
+                part(f_hn[i], SA, SB, SD, np.array([0, 5, 6, 7, 8, 9, 10, 11, 14]), np.array([1.0, z[p], m[p], (z[p] - mu[p]) / np.sqrt(va[p] + 1e-6), d, 1.0 if vote[i] >= 0 else 0.0,
+                     (1.0 if vote[i] == ans else -1.0) if vote[i] >= 0 and won_on else 0.0, np.log1p(nin[i]), d - (1 - genes[8]) * z[p] - genes[8] * m[p] if vote[i] >= 0 else 0.0]))
+        for e in range(E):
+            i, j = tgt[e], src[e]
+            if not gate[i] or not open_s[j]:
+                continue
+            o1, o12, o13 = w[e], 0.2 * np.log1p(k0 + k - age[e]), np.random.normal()
+            y0 = f_hn[i, 2 * HS] + f_src[j, 2 * HS] + SD[0, 1] * o1 + SD[0, 12] * o12 + SD[0, 13] * o13
+            y1 = f_hn[i, 2 * HS + 1] + f_src[j, 2 * HS + 1] + SD[1, 1] * o1 + SD[1, 12] * o12 + SD[1, 13] * o13
+            y2 = f_hn[i, 2 * HS + 2] + f_src[j, 2 * HS + 2] + SD[2, 1] * o1 + SD[2, 12] * o12 + SD[2, 13] * o13
+            for q in range(HS):
+                v = (f_hn[i, q] + f_src[j, q] + SA[q, 1] * o1 + SA[q, 12] * o12 + SA[q, 13] * o13) \
+                    * (f_hn[i, HS + q] + f_src[j, HS + q] + SB[q, 1] * o1 + SB[q, 12] * o12 + SB[q, 13] * o13)
+                y0 += SC[0, q] * v; y1 += SC[1, q] * v; y2 += SC[2, q] * v
             calls_s += 1
             w[e] += min(max(y0, -10.0), 10.0) * np.exp(min(max(y1 - 4.0, -20.0), 0.0))
             w[e] = min(max(w[e], -20.0), 20.0)
             if np.random.random() < 1 / (1 + np.exp(6.0 - min(max(y2, -20.0), 20.0))):
                 tgt[e] = -1 - i                               # CUT
                 ncut += 1
-        learn += c_syn * (calls_s - c0) + E                   # + E: the pass that finds the called synapses
+        learn += c_syn * (calls_s - c0) + 2 * E + 14.0 * (D + N) + 2.0 * F * 3 * n_open + (2.0 * F * 9 + 14) * n_gate     # 2 E: finding the called synapses
         # HN calls
         N1, dead, n_h, offers, E0 = N, 0, 0, 0, E
         for i in range(N1):
@@ -220,9 +269,9 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
                 if N == capN:
                     capN *= 2
                     vote, b, la, born, a, drive, nin = grow(vote, capN), grow(b, capN), grow(la, capN), grow(born, capN), grow(a, capN), grow(drive, capN), grow(nin, capN)
-                    z, m, mu, va, mm, nout, off, gain = grow(z, D + capN), grow(m, D + capN), grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), grow(nout, D + capN), grow(off, D + capN), grow(gain, D + capN)
+                    zc, mc, z, m, mu, va, mm, nout, off, gain = grow(zc, D + capN), grow(mc, D + capN), grow(z, D + capN), grow(m, D + capN), grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), grow(nout, D + capN), grow(off, D + capN), grow(gain, D + capN)
                 vote[N] = -1; b[N] = 0; la[N] = leak0; born[N] = k0 + k; nin[N] = 0
-                z[D + N] = 0; m[D + N] = 0; mu[D + N] = 0; va[D + N] = 0.1; mm[D + N] = 0; nout[D + N] = 0
+                zc[D + N] = 0; mc[D + N] = 0; z[D + N] = 0; m[D + N] = 0; mu[D + N] = 0; va[D + N] = 0.1; mm[D + N] = 0; nout[D + N] = 0
                 N += 1
             elif act == A_WIRE:
                 ws = np.exp(min(ws, 1.0))                     # the policy also sets mean and spread of the new weights
@@ -267,24 +316,27 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
         if ncut or dead:
             learn += 8.0 * (E + N)
         if ncut or dead:                                     # drop cut synapses and those of dead HNs, close the gaps
-            new = np.full(D + N, -1)
+            to = np.full(D + N, -1)
             q = 0
             for j in range(D):
-                new[j] = j
+                to[j] = j
             for i in range(N):
                 if born[i] != -1:
-                    new[D + i] = D + q
+                    to[D + i] = D + q
+                    zc[D + q] = zc[D + i]; mc[D + q] = mc[D + i]
                     vote[q] = vote[i]; b[q] = b[i]; la[q] = la[i]; born[q] = born[i]
                     mu[D + q] = mu[D + i]; va[D + q] = va[D + i]; mm[D + q] = mm[D + i]
                     q += 1
             N, q = q, 0
             nin[:] = 0; nout[:] = 0
             for e in range(E):
-                if tgt[e] >= 0 and new[D + tgt[e]] >= 0 and new[src[e]] >= 0:
-                    src[q] = new[src[e]]; tgt[q] = new[D + tgt[e]] - D; w[q] = w[e]; age[q] = age[e]
+                if tgt[e] >= 0 and to[D + tgt[e]] >= 0 and to[src[e]] >= 0:
+                    src[q] = to[src[e]]; tgt[q] = to[D + tgt[e]] - D; w[q] = w[e]; age[q] = age[e]
                     nin[tgt[q]] += 1; nout[src[q]] += 1
                     q += 1
             E = q
+        if env >= 0:
+            z[:D + N] = zc[:D + N]; m[:D + N] = mc[:D + N]
     return (src[:E].copy(), tgt[:E].copy(), w[:E].copy(), age[:E].copy(), vote[:N].copy(), b[:N].copy(), la[:N].copy(), born[:N].copy(), mu[:D + N].copy(), va[:D + N].copy(), mm[:D + N].copy()), \
         np.array([fwd, learn, skipped, calls_s, calls_h, k + 1.0]), hist
 
@@ -300,7 +352,7 @@ def frozen(X, idx, st, C, seed, genes):
     signal(mm, va, D + N, genes[9], genes[10], off, gain)
     for q in range(len(idx)):
         forward(X[idx[q]], src, tgt, w, len(w), b, a, N, D, z, m, drive, off, gain)
-        out[q] = answer(z, m, genes[8], vote, N, D, C, 0.0)
+        out[q] = answer(z, m, genes[8], vote, N, D, C, 0.0)[0]
     return out
 
 
@@ -313,7 +365,18 @@ def seed_net(n0, leak0, D):
 def develop(th, X, y, order, C, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffle_d=False, won_on=True, plastic=True, st=None, k0=0):
     """k0: clips the net st has already lived (ages go on)."""
     W, g = unpack(th)
-    return live(X, y, order, C, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st or seed_net(n0, g[7], X.shape[2]), k0)
+    return live(X, y, order, C, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic, st or seed_net(n0, g[7], X.shape[2]), k0, -1, 0, 1.0, 1)
+
+
+def agent(th, name, steps, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffle_d=False, won_on=True, plastic=True, ticks=2):
+    """One life of a moving agent (answer/envs.py). Score: mean return per episode in the last quarter of the life, learning on."""
+    W, g = unpack(th)
+    e, D, A, limit, div = V.ENVS[name]
+    st, c, h = live(np.zeros((1, 1, D), np.float32), np.zeros(1, np.int64), np.zeros(steps, np.int64), A, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic,
+                    seed_net(n0, g[7], D), 0, e, limit, div, ticks)
+    q = int(np.flatnonzero(h[:, 2])[-1]) + 1                  # a life may end early: the last quarter of what was lived
+    k = slice(max(0, q - max(1, q // 4)), q)
+    return st, c, h, h[k, 0].sum() / max(h[k, 1].sum(), 1)
 
 
 def hand():
@@ -337,16 +400,20 @@ def hand():
     HB[NACT + 3, HH] = -60
     th = np.concatenate([v.ravel() for v in (SA, SB, SC, SD, GA, HA, HB)] + [G0])
     th[P] = -2
+    th[P + 12] = 60
     return th
 
 
 def pad(th):
-    """Genomes from before a gene or observation was added: that gene off, that observation unread (the old rule)."""
+    """Genomes from before a gene, observation or output was added: that gene off, that observation unread, that output 0 (the old rule)."""
     if len(th) == DIM:
         return th
-    k, out = 0, []
-    if len(th) == DIM - 2 * (HH + 1):                        # version 4: new synapses start at weight 0
-        return np.r_[th[:P - 2 * (HH + 1)], np.zeros(2 * HH + 1), -60.0, th[-len(GENES):]]
+    g15 = np.array([-60.0, 60.0, 0.0, 0.0])                  # version 5: no next vote, all sources open
+    if len(th) == DIM - 4:
+        return np.r_[th, g15]
+    if len(th) == DIM - 4 - 2 * (HH + 1):                    # version 4: new synapses start at weight 0
+        return np.r_[th[:P - 2 * (HH + 1)], np.zeros(2 * HH + 1), -60.0, th[-11:], g15]
+    k, out = 0, []                                           # versions 1-3
     for n, sh in SHAPES:
         old = (sh[0], NO - 1) if n in ("SA", "SB", "SD") else (NACT + 2, HH + 1) if n == "HB" else sh
         v = th[k:k + int(np.prod(old))].reshape(old)
@@ -356,4 +423,4 @@ def pad(th):
             v[-1, -1] = -60
         out.append((np.c_[v, np.zeros(len(v))] if n in ("SA", "SB", "SD") else np.r_[v[:12], 0.0] if n == "GA" else v).ravel())
     g = th[k:]
-    return np.concatenate(out + [g, np.full(len(GENES) - len(g), -60.0)])
+    return np.concatenate(out + [g, np.full(11 - len(g), -60.0), g15])
