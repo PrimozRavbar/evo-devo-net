@@ -1,5 +1,5 @@
 #!/bin/bash
-# launch_v8.sh: (re)starts the version 8 runs (game RULES AS PROGRAMS) that are neither finished nor alive; resumes from the checkpoint. Safe to run at any time. Needs runs/rules/.launch (written after the audit PASS: commit hash).
+# launch_v8.sh: (re)starts the version 8 runs (game RULES AS PROGRAMS) that are neither finished nor alive; resumes from the checkpoint. Safe to run at any time. Needs scripts/v8_commit: the audited commit.
 cd "$(dirname "$0")/.." || exit 1
 R=$PWD/runs/rules; [ -e scripts/v8_commit ] || exit 0
 H=$(cat scripts/v8_commit); C=$PWD/runs/code_v8_$H; mkdir -p $R/saved
