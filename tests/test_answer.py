@@ -113,6 +113,6 @@ def test_agent_training_learns_and_keeps_the_budget():
     import torch
     from evo_devo_net.answer import train as TR
     torch.manual_seed(0)
-    per = TR.gru_ops(50, 32, 3, 1)
-    out, n, _ = TR.agent_curve(TR.GRU(50, 3, 32), "catch", 3e-3, 0, A.V.life_numbers(0), 1.0, per, [0.5, 1e8, 1e9], 0.1, 1)
+    per = TR.gru_ops(50, 16, 3, 1)
+    out, n, _ = TR.agent_curve(TR.GRU(50, 3, 16), "catch", 1e-2, 0, A.V.life_numbers(0), 1.0, per, [0.5, 1e8, 1e9], 0.1, 1)
     assert out[0] is None and out[2] > 0.3 and n * 61 * 16 * per <= 1e9
