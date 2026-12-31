@@ -1,0 +1,11 @@
+xor        C  2 chance 0.507 | rule N300 0.529 | GRU backprop 0.982 | 16s
+parity3    C  2 chance 0.501 | rule N300 0.723 | GRU backprop 0.501 | 15s
+match      C  2 chance 0.513 | rule N300 0.526 | GRU backprop 0.492 | 15s
+recall     C  4 chance 0.256 | rule N300 0.802 | GRU backprop 1.000 | 15s
+order      C  2 chance 0.504 | rule N300 0.847 | GRU backprop 0.999 | 14s
+tmaze      C  2 chance 0.509 | rule N300 0.994 | GRU backprop 1.000 | 15s
+appliance  C 10 chance 0.100 | rule N300 0.460 | GRU backprop 0.518 | 16s
+mnist      C 10 chance 0.115 | rule N300 0.511 | GRU backprop 0.827 | 29s
+fashion    C 10 chance 0.107 | rule N300 0.592 | GRU backprop 0.720 | 27s
+gsc        C 28 chance 0.049 | rule N300 0.104 | GRU backprop 0.320 | 24s
+shd        C 20 chance 0.054 | rule N300 0.213 | GRU backprop 0.400 | 46s
