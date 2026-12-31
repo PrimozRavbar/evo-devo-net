@@ -1,0 +1,2 @@
+env_lake GRU H 8 lr 0.01 explore 0.3 val 0.111 TEST 0.007 at budgets [0.007, 0.007, 0.007] | 61s
+env_cliff GRU H 16 lr 0.03 explore 0.3 val 18.661 TEST -3.545 at budgets [18.125, 18.455, -47.215] | 64s

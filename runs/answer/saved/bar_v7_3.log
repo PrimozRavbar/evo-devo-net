@@ -1,0 +1,2 @@
+env_doorkey6 GRU H 8 lr 0.003 explore 0.03 val -0.089 TEST -0.089 at budgets [-0.089, -0.089, -0.089] | 79s
+env_tmaze GRU H 8 lr 0.03 explore 0.03 val 0.729 TEST -0.381 at budgets [-0.349, -0.413, -0.38] | 63s
