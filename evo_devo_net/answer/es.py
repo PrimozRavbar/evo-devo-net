@@ -156,6 +156,8 @@ def main():
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
     assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word", "std_", "env_")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
+    from ..tasks2.standard import HELD
+    assert not set(T) & set(HELD), "held-out task"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:

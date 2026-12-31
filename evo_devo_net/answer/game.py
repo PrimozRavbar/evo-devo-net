@@ -118,7 +118,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
     zc, mc, drive = np.zeros(D + capN), np.zeros(D + capN), np.zeros(capN)          # states now
     z, m = np.zeros(D + capN), np.zeros(D + capN)                                   # states learning reads
     es, eg, fixed, uo, ut = np.zeros(8), np.zeros((19, 19), np.int64), np.zeros(4), np.zeros(D), np.zeros((ticks, D))
-    a0, r0, end0, new = 0, 0.0, -1, True
+    a0, r0, end0, new, ep, past = 0, 0.0, -1, True, 0.0, np.zeros(512)
     if env >= 0:
         fixed[:] = np.random.random(4)
         V.reset(env, es, eg, fixed)
@@ -152,10 +152,11 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
             forward(ut, src, tgt, w, E, b, a, N, D, zc, mc, drive, off, gain, new)
             a1, q1 = answer(zc, mc, genes[8], vote, N, D, C, noise)
             r1, end1 = V.step(env, es, eg, a1, limit)
-            hist[h, 0] += r1
+            ep += r1
             new = end1 > 0
-            if new:
-                hist[h, 1] += 1
+            if new:                                           # only finished episodes count
+                hist[h, 0] += ep; hist[h, 1] += 1
+                ep = 0.0
                 V.reset(env, es, eg, fixed)
             ans, r, first = a0, r0 + (genes[11] * q1 if end0 == 0 else 0.0), end0 < 0
             a0, r0, end0 = a1, r1 / div, end1
@@ -163,9 +164,13 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
         rbar += 0.01 * d
         hist[h, 2] = N; hist[h, 3] = E
         if shuffle_d:                                        # CONTROL: the reward of the clip before, no relation to this answer
-            d, d_old = d_old, d
+            if env < 0:
+                d, d_old = d_old, d
+            else:                                             # moving agent: the dopamine of a random earlier step (up to 512 back)
+                d_old, past[k % 512] = past[np.random.randint(min(k, 512))] if k else 0.0, d
+                d = d_old
         fwd += T * (2.0 * E + 7.0 * N + 2.0 * D)
-        learn += 4.0 + 3 * C + N                             # votes, reward mean
+        learn += 4.0 + 3 * C + N + T * N                     # votes with clip means, reward mean
         if fwd > max_ops:
             break
         if learn > max_learn * fwd or (env >= 0 and first):
@@ -173,7 +178,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
             if env >= 0:
                 z[:D + N] = zc[:D + N]; m[:D + N] = mc[:D + N]
             continue
-        learn += 14.0 * (D + N) + T * (D + N) + 4 * N     # slow traces, sent-signal offsets and gains, clip means,
+        learn += 14.0 * (D + N) + T * D + 4 * N     # slow traces, sent-signal offsets and gains, clip means,
         s = max(slow, 1.0 / (k0 + k + 1))
         for i in range(D + N):
             q = zc[i] - mu[i]
@@ -370,14 +375,14 @@ def develop(th, X, y, order, C, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffl
 
 
 def agent(th, name, steps, seed, n0=64, max_learn=2.0, max_ops=2e11, shuffle_d=False, won_on=True, plastic=True, ticks=2):
-    """One life of a moving agent (answer/envs.py). Score: mean return per episode in the last quarter of the life, learning on."""
+    """One life of a moving agent (answer/envs.py). Score: mean return of the episodes that end in the last quarter of the life, learning on; none: the worst return."""
     W, g = unpack(th)
     e, D, A, limit, div = V.ENVS[name]
     st, c, h = live(np.zeros((1, 1, D), np.float32), np.zeros(1, np.int64), np.zeros(steps, np.int64), A, *W, g, seed, n0, max_learn, max_ops, shuffle_d, won_on, plastic,
                     seed_net(n0, g[7], D), 0, e, limit, div, ticks)
-    q = int(np.flatnonzero(h[:, 2])[-1]) + 1                  # a life may end early: the last quarter of what was lived
-    k = slice(max(0, q - max(1, q // 4)), q)
-    return st, c, h, h[k, 0].sum() / max(h[k, 1].sum(), 1)
+    lived = min(max((c[5] / steps - 0.75) * 4, 0.0), 1.0)     # a life that ends early (op budget) gets the worst return for the steps it did not live
+    n = h[15:, 1].sum()
+    return st, c, h, lived * h[15:, 0].sum() / n + (1 - lived) * V.WORST[name] if n else V.WORST[name]
 
 
 def hand():

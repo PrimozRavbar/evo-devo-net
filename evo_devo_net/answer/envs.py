@@ -8,6 +8,7 @@ from numba import njit
 ENVS = dict(lake=(0, 16, 4, 100, 1.0), cliff=(1, 48, 4, 200, 100.0), taxi=(2, 34, 6, 200, 20.0), cartpole=(3, 4, 2, 500, 20.0), mountaincar=(4, 2, 3, 200, 100.0),
             acrobot=(5, 6, 3, 500, 100.0), empty8=(6, 246, 3, 256, 1.0), fourrooms=(7, 246, 3, 100, 1.0), doorkey6=(8, 246, 5, 360, 1.0), tmaze=(9, 4, 4, 40, 4.0),
             darkroom=(10, 81, 5, 50, 1.0), forage=(11, 50, 4, 200, 1.0))
+WORST = dict(lake=0.0, cliff=-20000.0, taxi=-2000.0, cartpole=0.0, mountaincar=-200.0, acrobot=-500.0, empty8=0.0, fourrooms=0.0, doorkey6=0.0, tmaze=-4.0, darkroom=0.0, forage=-200.0)
 LAKE = np.array([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 2])                                # 1 hole, 2 goal
 TAXI = np.array([[0, 0], [0, 4], [4, 0], [4, 3]])
 DX, DY = np.array([1, 0, -1, 0]), np.array([0, 1, 0, -1])                                       # minigrid directions: right, down, left, up

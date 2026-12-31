@@ -165,5 +165,14 @@ Runs: `python -m evo_devo_net.answer.es --tasks <26 training tasks> --sample 8 -
 MANY_s0: --seed 70 --init WORD4_s1_final --div-up 6; MANY_s1: --seed 71, from random policies. Every iteration draws 8 of the training tasks; ranks per task, averaged.
 Training: iris cancer digits arrow gunpoint motions leaf wiimote power appliance mnist gsc xor match recall tmaze | lake cliff cartpole mountaincar acrobot empty8 fourrooms tmaze darkroom forage.
 Held out, scored once at the end: fashion vowels wine order parity3 shd | taxi doorkey6.
-Declared before launch, TEST, final genome: LEARNS = above start on at least 20 of 26 training tasks and at least 6 of 8 held-out ones, by 2 standard errors on at least half of each.
-PASS = on more than half of all 34 tasks at or above backprop with the same experience (GRU for the 22 standard tasks; for agents a backprop actor-critic with the same 6,000 steps, to be run). Seeds reported separately.
+In the code's names: training std_iris std_cancer std_digits std_arrow std_gunpoint std_motions std_leaf std_wiimote std_power std_appliance std_mnist std_gsc std_xor std_match std_recall std_tmaze
+env_lake env_cliff env_cartpole env_mountaincar env_acrobot env_empty8 env_fourrooms env_tmaze env_darkroom env_forage; held out: `standard.HELD`, refused by es.py.
+The split was chosen after the table above was seen (older genomes' TEST on the held-out standard tasks). std_gsc has 28 words from now on: the 7 held-out words of gsc_g5 are left out (the table's gsc row has all 35).
+Agents: score = mean return of the episodes that END in the last quarter of the life; no such episode, or steps not lived because the op budget ran out: the task's worst return (`envs.WORST`).
+Wrong dopamine for agents: that of a random earlier step (up to 512 back). Known flaw: an HN that JOINs after an action is treated in the next learning step as if it had voted for it.
+gamma x next vote together with "dopamine minus own vote" is an error like that of SARSA: designed by us, not found by evolution (its weight and use evolve). Finals are also scored with gamma 0.
+Learning at the 2.0 bound (agents skip about half their steps there) is backprop-level cost and is reported as such.
+Declared before launch, TEST, final genome: LEARNS = above both the start genome and (MANY_s0) the unchanged WORD4_s1 genome on at least 20 of 26 training tasks and at least 6 of 8 held-out ones,
+by 2 standard errors (lives and test-set size both counted) on at least half of each, AND with the wrong dopamine no better than chance / random by 2 SE on at least 30 of 34.
+PASS = on more than half of all 34 tasks at or above backprop with the same experience AND 2 SE above chance / random there. Bars, to be run: GRU at 1,500 clips; for agents a backprop actor-critic with the same
+6,000 steps, first shown to solve the tasks with a larger budget. Seeds reported separately.

@@ -11,6 +11,7 @@ SERIES = dict(arrow="ArrowHead", gunpoint="GunPoint", power="ItalyPowerDemand", 
               appliance="ACSF1", wiimote="PickupGestureWiimoteZ_eq")
 SPEECH = ("gsc", "shd")
 LOGIC = ("xor", "parity3", "match", "recall", "order", "tmaze")
+HELD = ("std_fashion", "std_vowels", "std_wine", "std_order", "std_parity3", "std_shd", "env_taxi", "env_doorkey6")      # never seen by the ES of the MANY runs
 NAMES = IMAGES + TABLES + tuple(SERIES) + SPEECH + LOGIC
 
 
@@ -94,7 +95,9 @@ def load(name, seed=0):
     elif name == "gsc":
         from . import gsc as M
         A, ya, _, B, yb = M.data5()
-        i, j = r.permutation(len(ya))[:30000], r.permutation(len(yb))[:3000]
+        from .gsc_groups import ALL_WORDS, GROUPS, HELD_OUT                # the words of the held-out group are not in this task
+        no = [ALL_WORDS.index(w) for g in HELD_OUT for w in GROUPS[g]]
+        i, j = r.permutation(np.flatnonzero(~np.isin(ya, no)))[:30000], r.permutation(np.flatnonzero(~np.isin(yb, no)))[:3000]
         X, y, Xt, yt = frames(np.asarray(M.seqs(A[np.sort(i)]), np.float32)), ya[np.sort(i)], frames(np.asarray(M.seqs(B[np.sort(j)]), np.float32)), yb[np.sort(j)]
     elif name in LOGIC:
         X, y = logic(name, 20000, r)
