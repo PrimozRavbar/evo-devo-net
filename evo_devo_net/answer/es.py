@@ -22,6 +22,7 @@ p.add_argument("--workers", type=int, default=3)
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--init", default="", help="checkpoint of an earlier run: start from its final genome instead of random policies")
 p.add_argument("--sample", type=int, default=0, help="tasks drawn anew each iteration (0: all of them), the same for every genome")
+p.add_argument("--weigh", type=int, default=0, help="1: weight of a task = how repeatable the genomes' differences on it are (signal())")
 p.add_argument("--full-every", type=int, default=25, help="with --sample: score the current genome on every task each so many iterations")
 p.add_argument("--steps", type=int, default=6000, help="environment steps of a moving agent's life")
 p.add_argument("--div-up", type=float, default=0.0, help="added once to the start genome's DIVIDE offset (an ordinary evolvable weight)")
@@ -87,7 +88,7 @@ def job(j):
         return np_mean([agent_life(th, t[4:], seed + 7919 * q, STEPS, kw) for q in range(LIVES)])
     if t.startswith("std_"):
         return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, DATA[t]) for q in range(LIVES)])
-    if t.startswith(("pat", "word")):
+    if t.startswith(("pat", "word")):                         # new patterns (words) in every life
         make = pattern_task if t.startswith("pat") else words_task
         return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, make(t, seed + 7919 * q, clips, min(n_val, 200), test)) for q in range(LIVES)])
     return life(th, t, seed, clips, n_val, test, kw, DATA[t])
@@ -108,7 +109,8 @@ RANDOM = dict(lake=0.014, cliff=-2045.5, taxi=-773.5, cartpole=22.25, mountainca
 
 
 def np_mean(R):
-    return {k: (sum if k in ("ops", "ops_val") else max if k == "learn" else np.mean)([r[k] for r in R]) for k in R[0]}
+    out = {k: (sum if k in ("ops", "ops_val") else max if k == "learn" else np.mean)([r[k] for r in R]) for k in R[0]}
+    return dict(out, v=[r["val"] for r in R])                 # the lives one by one
 
 
 def life(th, t, seed, clips, n_val, test, kw, d):
@@ -142,6 +144,16 @@ def begin(path, div_up):
     x[A.P + 12] = min(x[A.P + 12], 3.0)                       # source gate: 95% open, free to evolve
     x[A.P - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
     return x
+
+
+def signal(q):
+    """How repeatable the differences between the genomes are on a task: correlation of their scores in one half of the lives with those in the other half, 0 if not above 0.1.
+    A task on which all genomes are at chance only adds noise; it gets weight 0 until some genome does better in both halves."""
+    v = np.array([r["v"] for r in q])
+    a, b = v[:, ::2].mean(1), v[:, 1::2].mean(1)
+    if a.std() < 1e-9 or b.std() < 1e-9:
+        return 0.0
+    return max(0.0, float(np.corrcoef(ranks(a), ranks(b))[0, 1]) - 0.1)
 
 
 def ranks(v):
@@ -179,7 +191,11 @@ def main():
         else:
             say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
             c = [begin(a.init, a.div_up)] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
-            s = np.mean([[r["val"] for r in run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c])] for k, t in enumerate(T)], 0)
+            q = [run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c]) for k, t in enumerate(T)]
+            s = np.mean([[r["val"] for r in x] for x in q], 0)
+            if a.weigh and len(c) > 1:                       # random starts: weighted ranks, so no task counts by its scale
+                s = np.sum([signal(x) * ranks([r["val"] for r in x]) for x in q], 0)
+                say("start weights " + " ".join(f"{t} {signal(x):.2f}" for t, x in zip(T, q)))
             if a.init:
                 q = np.load(a.init)
                 tot[:] += q["tot"] if "tot" in q else 0        # cost of the parent run (its own parents: see the page)
@@ -191,7 +207,8 @@ def main():
             pop = [th] + [th + s * a.sigma * x for x in e for s in (1, -1)]
             now = T if not a.sample else [T[k] for k in np.sort(np.random.default_rng([a.seed, it, 9]).permutation(len(T))[:a.sample])]
             R = [run([(x, t, sd(it, k), a.clips, a.n_val, False, KW) for x in pop]) for k, t in enumerate(now)]
-            f = np.mean([ranks([r["val"] for r in q[1:]]) for q in R], 0)
+            wt = np.array([signal(q[1:]) for q in R]) if a.weigh else np.ones(len(R))
+            f = np.sum([c * ranks([r["val"] for r in q[1:]]) for c, q in zip(wt, R)], 0) / max(wt.sum(), 1e-9)
             g = ((f[::2] - f[1::2])[:, None] * e).mean(0) / a.sigma
             m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
             th = th + a.lr * (m / (1 - 0.9 ** (it + 1))) / (np.sqrt(v / (1 - 0.99 ** (it + 1))) + 1e-8)
@@ -201,7 +218,7 @@ def main():
             if it % a.print_every and it < a.iters - 1:
                 continue
             say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(now, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
-                + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
+                + (" weights " + "/".join(f"{x:.2f}" for x in wt) if a.weigh else "") + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
                 + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} over bound {sum(r['learn'] > 2 for q in R for r in q)} clips centre {"/".join(str(q[0]['clips']) for q in R)} min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} val {tot[2]:.2e} | {time.time() - t0:.0f}s")
             if a.sample and (it + 1) % a.full_every == 0:
                 q = run([(th, t, sd(10 ** 6, k), a.clips, a.n_val, False, KW) for k, t in enumerate(T)])
