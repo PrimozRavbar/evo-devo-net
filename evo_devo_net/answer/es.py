@@ -106,6 +106,10 @@ def life(th, t, seed, clips, n_val, test, kw, d):
 
 
 def need(t):
+    if t.startswith("std_"):                                 # standard tasks, tasks2/standard.py
+        from ..tasks2 import standard
+        DATA[t] = standard.load(t[4:])
+        return
     for g in [t] if t.startswith("gsc") else [f"gsc_g{k}" for k in (1, 2, 3, 4)] if t.startswith("word") else []:
         load(g)
 
@@ -129,7 +133,7 @@ def main():
     LIVES = a.lives
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
-    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
+    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word", "std_")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:
