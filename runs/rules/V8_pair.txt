@@ -1,0 +1,28 @@
+rounds [19, 10] dist/len [0.1, 0.08] len [56.2, 56.3]
+std_iris | s0 start 0.773 (at0 0.33 at50 0.97 N 549) now 0.568 (at0 0.30 at50 0.89 N 242) | s1 start 0.746 (at0 0.15 at50 0.97 N 131) now 0.780 (at0 0.52 at50 0.95 N 240)
+std_cancer | s0 start 0.858 (at0 0.57 at50 0.95 N 439) now 0.642 (at0 0.55 at50 0.73 N 233) | s1 start 0.775 (at0 0.24 at50 0.96 N 137) now 0.797 (at0 0.55 at50 0.95 N 203)
+std_digits | s0 start 0.475 (at0 0.06 at50 0.84 N 280) now 0.194 (at0 0.10 at50 0.31 N 157) | s1 start 0.473 (at0 0.09 at50 0.86 N 85) now 0.244 (at0 0.11 at50 0.45 N 132)
+std_arrow | s0 start 0.492 (at0 0.30 at50 0.63 N 2134) now 0.467 (at0 0.47 at50 0.53 N 1104) | s1 start 0.575 (at0 0.30 at50 0.70 N 530) now 0.600 (at0 0.43 at50 0.77 N 2230)
+std_gunpoint | s0 start 0.767 (at0 0.67 at50 0.97 N 2750) now 0.433 (at0 0.47 at50 0.47 N 845) | s1 start 0.658 (at0 0.53 at50 0.90 N 583) now 0.833 (at0 0.40 at50 1.00 N 2720)
+std_power | s0 start 0.917 (at0 0.77 at50 1.00 N 2575) now 0.667 (at0 0.51 at50 0.90 N 808) | s1 start 0.699 (at0 0.54 at50 1.00 N 421) now 0.788 (at0 0.51 at50 1.00 N 3806)
+std_motions | s0 start 0.492 (at0 0.23 at50 0.70 N 2656) now 0.342 (at0 0.13 at50 0.57 N 753) | s1 start 0.483 (at0 0.23 at50 0.70 N 476) now 0.500 (at0 0.23 at50 0.77 N 3527)
+std_leaf | s0 start 0.402 (at0 0.19 at50 0.58 N 2675) now 0.377 (at0 0.18 at50 0.54 N 832) | s1 start 0.427 (at0 0.21 at50 0.58 N 814) now 0.308 (at0 0.16 at50 0.44 N 3676)
+std_appliance | s0 start 0.158 (at0 0.12 at50 0.27 N 2146) now 0.138 (at0 0.17 at50 0.15 N 724) | s1 start 0.167 (at0 0.12 at50 0.25 N 511) now 0.175 (at0 0.07 at50 0.27 N 4224)
+std_wiimote | s0 start 0.217 (at0 0.07 at50 0.30 N 2656) now 0.117 (at0 0.13 at50 0.13 N 745) | s1 start 0.258 (at0 0.13 at50 0.50 N 691) now 0.158 (at0 0.10 at50 0.23 N 3624)
+std_mnist | s0 start 0.287 (at0 0.11 at50 0.42 N 2790) now 0.143 (at0 0.11 at50 0.17 N 866) | s1 start 0.316 (at0 0.12 at50 0.54 N 674) now 0.296 (at0 0.09 at50 0.45 N 4941)
+std_xor | s0 start 0.511 (at0 0.47 at50 0.55 N 2201) now 0.513 (at0 0.50 at50 0.51 N 653) | s1 start 0.571 (at0 0.52 at50 0.75 N 770) now 0.526 (at0 0.52 at50 0.55 N 1908)
+std_match | s0 start 0.501 (at0 0.51 at50 0.50 N 2843) now 0.511 (at0 0.53 at50 0.49 N 688) | s1 start 0.497 (at0 0.49 at50 0.53 N 789) now 0.502 (at0 0.51 at50 0.50 N 2027)
+std_recall | s0 start 0.256 (at0 0.26 at50 0.26 N 2173) now 0.256 (at0 0.27 at50 0.24 N 740) | s1 start 0.455 (at0 0.22 at50 0.94 N 787) now 0.247 (at0 0.22 at50 0.26 N 2047)
+std_tmaze | s0 start 0.508 (at0 0.50 at50 0.52 N 2356) now 0.499 (at0 0.49 at50 0.51 N 696) | s1 start 0.747 (at0 0.49 at50 1.00 N 660) now 0.510 (at0 0.49 at50 0.52 N 1802)
+env_cliff | s0 start 18.290 (at0 17.79 at50 18.45 N 91) now -63.962 (at0 -112.88 at50 -47.54 N 69) | s1 start 14.825 (at0 17.80 at50 18.45 N 73) now -30.880 (at0 -47.54 at50 -46.88 N 95)
+env_cartpole | s0 start 4.760 (at0 7.53 at50 1.32 N 61) now -0.489 (at0 -0.58 at50 -0.23 N 50) | s1 start 5.378 (at0 0.18 at50 4.39 N 65) now 1.032 (at0 -0.65 at50 6.08 N 73)
+env_acrobot | s0 start 0.857 (at0 1.09 at50 2.09 N 70) now -0.013 (at0 -0.01 at50 -0.01 N 46) | s1 start 0.222 (at0 -0.01 at50 -0.01 N 62) now -0.013 (at0 -0.01 at50 -0.01 N 76)
+env_empty8 | s0 start -0.284 (at0 -0.28 at50 -0.28 N 151) now -0.284 (at0 -0.28 at50 -0.28 N 108) | s1 start -0.284 (at0 -0.28 at50 -0.28 N 102) now -0.284 (at0 -0.28 at50 -0.28 N 140)
+env_tmaze | s0 start -0.127 (at0 -0.37 at50 0.35 N 62) now -0.282 (at0 -0.16 at50 -0.41 N 51) | s1 start 0.420 (at0 0.32 at50 0.43 N 57) now -0.290 (at0 -0.35 at50 -0.06 N 69)
+env_darkroom | s0 start 2.135 (at0 -0.43 at50 8.40 N 108) now -0.568 (at0 -0.52 at50 -0.60 N 71) | s1 start 4.510 (at0 -0.45 at50 9.48 N 76) now -0.558 (at0 -0.54 at50 -0.52 N 119)
+env_forage | s0 start 1.127 (at0 -0.87 at50 4.00 N 85) now 0.174 (at0 0.13 at50 0.06 N 64) | s1 start 2.966 (at0 0.90 at50 9.73 N 67) now 3.127 (at0 2.54 at50 4.06 N 92)
+env_deepsea | s0 start -0.003 (at0 -0.00 at50 -0.00 N 95) now 0.163 (at0 -0.01 at50 0.66 N 73) | s1 start -0.002 (at0 -0.00 at50 -0.00 N 67) now 0.495 (at0 0.66 at50 -0.00 N 122)
+env_bandit | s0 start 0.016 (at0 0.08 at50 0.09 N 75) now 0.033 (at0 0.05 at50 -0.02 N 51) | s1 start -0.169 (at0 -0.10 at50 -0.14 N 55) now -0.148 (at0 -0.35 at50 -0.02 N 78)
+END
+
+[exited with code 0]
