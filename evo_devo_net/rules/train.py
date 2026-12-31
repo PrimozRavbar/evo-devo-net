@@ -4,7 +4,7 @@ import numpy as np
 import torch
 
 from ..answer import envs as V
-from ..answer.train import GRU, Spike, agent_curve, budget_curve, gru_ops  # noqa: F401
+from ..answer.train import GRU, Spike, agent_curve, gru_ops  # noqa: F401
 from .genome import HP, OPS
 
 LIM, GAIN = 50.0, 5.0
@@ -124,9 +124,55 @@ class Net(torch.nn.Module):
         return self.votes(H), tuple(x - h for x, h in zip(H, self.H0))
 
 
+MEM = 6e8                                                    # numbers x 4 bytes one piece of a batch may hold for the backward pass
+
+
+def piece(net, L):
+    """Clips of L inputs that fit in MEM at once."""
+    per = 4.0 * L * net.ticks * (2 * len(net.I) * (net.D + net.N) + len(net.src))
+    return int(max(1, MEM // per)), per
+
+
+def clips_curve(net, d, lr, seed, points, parts, batch=32, most=1e18, ops=0.0):
+    """budget_curve of the GRU control (same batches, loss, Adam, clipping), for nets of any size: a batch goes through in pieces and the gradients add up, which is the same gradient.
+    Scores on `parts` at the training steps `points`. Safety stop: training ends when its ops would pass `most`; the later points then keep the last score. -> scores, steps, stopped."""
+    r, k, out, steps, stop = np.random.default_rng([seed, 21]), piece(net, d["X"].shape[1])[0], [], 0, False
+    opt = torch.optim.Adam(net.parameters(), lr)
+    for B in points:
+        fresh = not out or steps < B
+        while steps < B and not stop:
+            if (steps + 1) * 3 * batch * ops > most:
+                stop = True
+                break
+            q = r.integers(0, len(d["y"]), batch)
+            opt.zero_grad()
+            for j in range(0, batch, k):
+                i = q[j:j + k]
+                (torch.nn.functional.cross_entropy(net(torch.as_tensor(d["X"][i])), torch.as_tensor(d["y"][i]), reduction="sum") / batch).backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            steps += 1
+            fresh = True
+        if fresh and not (stop and out and steps == last):
+            with torch.no_grad():
+                h = max(1, min(300, 4 * k))
+                out.append([float(np.mean(np.concatenate([net(torch.as_tensor(X[j:j + h])).argmax(1).numpy() for j in range(0, len(X), h)]) == y)) for X, y in parts])
+            last = steps
+        else:
+            out.append(out[-1])
+    return np.array(out), steps, stop
+
+
 def effective(net, X=None, name=None, life=None, seed=0, each=False):
     """Effective number of HNs, (sum c)^2 / sum c^2; c: how much the pull of an HN on the given answer varies over clips (output x its effect). Scoring only."""
     B = len(X) if X is not None else 16
+    k = piece(net, X.shape[1] if X is not None else 10)[0]
+    if k < B:                                                # large nets: in pieces, or on fewer copies of an agent's task
+        if X is None:
+            B = max(2, k)
+        else:
+            c = np.concatenate([effective(net, X[j:j + k], each=None) for j in range(0, B, k)]).std(0)
+            return c if each else float(c.sum() ** 2 / (c ** 2).sum()) if c.max() > 1e-6 else 0.0
     net.mask = torch.ones(B, net.N, requires_grad=True)
     if X is not None:
         v = net(torch.as_tensor(X)).max(1)[0].sum()
@@ -142,9 +188,11 @@ def effective(net, X=None, name=None, life=None, seed=0, each=False):
             V.step_all(e, S, G, U, rng.integers(0, A, B), limit, life, r, end)
     if not v.requires_grad:
         net.mask = None
-        return np.zeros(net.N) if each else 0.0
+        return np.zeros((B, net.N)) if each is None else np.zeros(net.N) if each else 0.0
     g = torch.autograd.grad(v, net.mask, allow_unused=True)[0]
     net.mask = None
+    if each is None:
+        return np.nan_to_num(g.numpy()) if g is not None else np.zeros((B, net.N))
     c = np.nan_to_num(g.numpy().std(0)) if g is not None else np.zeros(net.N)
     if each:
         return c

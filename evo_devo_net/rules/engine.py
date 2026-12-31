@@ -10,6 +10,7 @@ from . import genome as GN
 
 HP, SP, GP = GN.HP, GN.SP, GN.GP
 LIM = 50.0
+MOST_N, MOST_E = 4_000_000, 8_000_000                       # memory of this machine (safety stop, counted)
 COST = np.array([0, 3, 2, 4, 1, 1, 2, 5, 4, 5, 5, 5, 3, 3, 3, 0, 1, 1, 2, 1, 1, 1, 1, 1], np.float64)    # ops per entity; in / out / near / all add their own
 
 
@@ -269,7 +270,7 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
         R += min(r1 * T * ticks, ops)
         learn += max(ops - r1 * T * ticks, 0.0) + 2.0 * N + 3 * C
         hist[h, 2] = N; hist[h, 3] = E
-        if R + learn > max_ops:
+        if R + learn > max_ops or N > MOST_N or E > MOST_E:
             stopped = 1.0
             break
         allow = max_learn * R + credit * max(0.0, 1 - 2.0 * k / len(order))          # the start credit fades to 0 at half of the development
@@ -353,7 +354,7 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
                         H[D + i, q] = min(max((H[D + i, q] if K[31] > 0 else 0.0) + K[30] + K[33] * np.random.normal(), -LIM), LIM)
                     learn += 4
                     for _ in range(int(K[1])):               # children: silent, without synapses; places copied only if the kind says so
-                        if learn + c_h * n > allow:
+                        if learn + c_h * n > allow or N > MOST_N:
                             break
                         if D + N == len(H):
                             H = bigger(H, 2 * len(H))
@@ -365,7 +366,7 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
                         N += 1
                         learn += 2.0 * HP
                     for _ in range(int(K[19])):              # new synapses into itself
-                        if learn + c_h * n > allow:
+                        if learn + c_h * n > allow or E > MOST_E:
                             break
                         q = np.random.random()
                         if q < K[20]:

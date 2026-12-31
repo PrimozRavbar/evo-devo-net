@@ -65,3 +65,22 @@ def test_rescale_changes_no_rule():
         th = g.start(s, s % 2 == 1)
         a, b = g.decode(th), g.decode(g.rescale(th, 0.2))
         assert g.show(a) == g.show(b) and (a["misc"] == b["misc"]).all() and (a["kinds"] == b["kinds"]).all() and all((x == y).all() for n in ("Hnet", "Snet") for x, y in zip(a[n], b[n]))
+
+
+def test_training_in_pieces_is_the_same_training(monkeypatch):
+    r, o = grown(g.start(0))
+    q = []
+    for mem in (6e8, 4.0 * L * 5000):
+        monkeypatch.setattr(T, "MEM", mem)
+        torch.manual_seed(0)
+        n = T.Net(o, r, C, D)
+        e1 = T.effective(n, d["Xv"][:20])
+        q.append((T.clips_curve(n, d, 0.01, 1, [0, 5], [(d["Xv"][:50], d["yv"][:50])])[0], [x.detach().numpy() for x in n.parameters()], e1))
+    assert T.piece(n, L)[0] < 32
+    np.testing.assert_allclose(q[0][2], q[1][2], rtol=1e-2)
+    for a, b in zip(q[0][1], q[1][1]):
+        np.testing.assert_allclose(a, b, atol=2e-3)
+    torch.manual_seed(0)
+    n = T.Net(o, r, C, D)
+    b = TR.budget_curve(n, d, 0.01, 1, 0, 1, [0, 480], [(d["Xv"][:50], d["yv"][:50])])[0]
+    np.testing.assert_allclose(b, q[0][0])

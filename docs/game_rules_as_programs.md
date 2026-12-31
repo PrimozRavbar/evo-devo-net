@@ -107,3 +107,5 @@ Differences from the page above: genome length 3,538, P in use about 1,200 at th
 - Kinds: writing a place can be off; it writes value + spread x noise, all in the genome.
 - Fixed with reasons: HN place 3 (its option was answered or not: local outcome, part of the interface, may be ignored); start credit (an empty net has no forward pass to pay from);
   4 P-net outputs, 4 curves, 4 source types (alphabet and limits; kinds and programs combine them).
+- 2026-12-31 first launch crashed (out of memory: a random start genome grew 311,096 HNs, 1.6 million synapses). Now: a training batch goes through in pieces (same gradient, tested against the GRU control's trainer);
+  safety stops, counted in the log as `stopped`: 4 million HNs, 8 million synapses, training ops 4e10 per life (later points keep the last score), agents whose batch does not fit in memory are scored untrained.

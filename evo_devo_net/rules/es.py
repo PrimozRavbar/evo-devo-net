@@ -68,12 +68,15 @@ def life(th, t, seed, n_val, max_ops, test=False, control=""):
         pts, out["dead"] = [0], 1.0                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
     if env:
         L = V.life_numbers(seed)
+        if 16 * 20 * T.piece(net, 1)[1] > 4 * T.MEM or 50 * e_ops * 61 * 16 > 2 * max_ops:     # safety stop: too large to train here
+            pts, out["stopped"] = [0], 1.0
         q, b, tests = T.agent_curve(net, name, LR, seed, L, 0, 1, [x * 61 * 16 for x in pts], 0.1, 1)
         q = [[(x - RANDOM[name]) / div] for x in q]
         out["eff"], out["ops_train"], chance, batch = T.effective(net, name=name, life=L), e_ops * (tests + b * 61 * 16), 0.05, 61 * 16
     else:
         i = g.permutation(len(d["yv"]))[:n_val]
-        q, b = T.budget_curve(net, d, LR, seed, 0, 1, [x * 96 for x in pts], [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []))
+        q, b, stop = T.clips_curve(net, d, LR, seed, pts, [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []), most=2 * max_ops, ops=e_ops)
+        out["stopped"] = max(out["stopped"], float(stop))
         out["eff"], out["ops_train"], chance, batch = T.effective(net, d["Xv"][:64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
     q = np.nan_to_num(np.array(q, float), nan=low)
     q = np.repeat(q, len(POINTS), 0) if len(pts) < len(POINTS) else q
