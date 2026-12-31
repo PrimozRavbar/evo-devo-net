@@ -1,0 +1,7 @@
+env_lake GRU H 8 lr 0.01 explore 0.3 val 0.111 TEST 0.007 at budgets [0.007, 0.007, 0.007] | 61s
+env_cliff GRU H 16 lr 0.03 explore 0.3 val 18.661 TEST -3.545 at budgets [18.125, 18.455, -47.215] | 64s
+env_taxi GRU H 8 lr 0.03 explore 0.03 val 28.666 TEST 7.505 at budgets [-5.487, 15.4, 12.602] | 66s
+env_cartpole GRU H 8 lr 0.1 explore 0.03 val 9.098 TEST -0.392 at budgets [-0.079, -0.455, -0.642] | 64s
+env_mountaincar GRU H 16 lr 0.003 explore 0.3 val 0.093 TEST 0.000 at budgets [0.0, 0.0, 0.0] | 70s
+env_acrobot GRU H 8 lr 0.003 explore 0.1 val 1.811 TEST 0.247 at budgets [0.667, -0.013, 0.087] | 82s
+env_empty8 GRU H 8 lr 0.003 explore 0.1 val 0.240 TEST -0.284 at budgets [-0.284, -0.284, -0.284] | 70s

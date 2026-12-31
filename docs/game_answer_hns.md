@@ -197,7 +197,7 @@ adapt, scale, spiking share and threshold), votes (noise, vote_mean, vote_pow, j
 **Spiking HNs:** a type per HN, set at birth by a gene and changed by the policy's action TYPE. A synapse costs 1 op per spike, 2 per step from a graded HN.
 
 **Still fixed, with the reason.** Size of the policy (4/8 hidden units), what an HN can observe, 2 message kinds: they set the length of the genome (to be opened next, see below). Limits on step size 10,
-bias 5, leak 6, messages 5, dopamine 10: against number overflow only. Running variance starts at 0.1 but the first step already replaces it. Offsets -2 of the gate and of the spread of new weights, observation scales 0.2/0.3: the policy's own evolved bias and weights take their
+bias 5, leak 6, messages 5, dopamine 10: against number overflow only. Running variance starts at 0.1 replaced by the first step for the HNs of the start; HNs born later copy their parent or start at 0.1. Offsets -2 of the gate and of the spread of new weights, observation scales 0.2/0.3: the policy's own evolved bias and weights take their
 place. The cap shrinks synapses in proportion: one form only. Trainer after development (Adam, clipping 1, for agents Q(lambda), 16 copies, 20 steps, gamma 0.99): the same for our nets and the GRU.
 
 **Fitness on a task:** score averaged over three TOTAL costs: development + reward + learning + training. Unit: one training batch of a GRU with 16 units on that task; budgets 5, 15, 50 units. No limit on the number of
