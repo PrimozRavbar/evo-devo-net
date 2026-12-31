@@ -7,34 +7,81 @@ torch.set_num_threads(1)
 MAX_BATCHES = 300                                            # "short" training: the same limit for every net
 
 
+class Spike(torch.autograd.Function):
+    """1 above the threshold; its slope in the backward pass is the usual smooth stand-in 1 / (1 + 5 |x|)^2."""
+    @staticmethod
+    def forward(ctx, x):
+        ctx.save_for_backward(x)
+        return (x > 0).float()
+
+    @staticmethod
+    def backward(ctx, g):
+        return g / (1 + 5 * ctx.saved_tensors[0].abs()) ** 2
+
+
 class Net(torch.nn.Module):
+    """Dense matrices while most of them is used or the net is small, a list of synapses otherwise: no limit on N."""
     def __init__(self, st, genes, C):
         super().__init__()
-        src, tgt, w, _, vote, b, la, _, _, va, mm = st
+        src, tgt, w, _, vote, b, la, _, typ, _, va, mm = st
         N, M = len(b), len(mm)
-        self.D, self.N, self.C, self.q = M - N, N, C, float(genes[8])
+        self.D, self.N, self.C, self.q, self.cap, self.thr = M - N, N, C, float(genes[8]), float(genes[16]), float(genes[54])
         t = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32)  # noqa: E731
-        W, mask = np.zeros((N, M)), np.zeros((N, M))
-        np.add.at(W, (tgt, src), w)
-        mask[tgt, src] = 1
-        self.W, self.b, self.la, self.g = [torch.nn.Parameter(t(x)) for x in (W, b, la, np.log(5.0))]
-        self.mask, self.off = t(mask), t(genes[9] * mm)
-        self.gain = t((va + 1e-3) ** (-0.5 * genes[10]))
-        V = np.zeros((C, N))
-        for c in range(C):
-            i = vote == c
-            V[c, i] = 1 / max(i.sum(), 1)
-        self.V, self.none = t(V), t([0.0 if (vote == c).any() else -5.0 for c in range(C)])     # an option nobody votes for is not answered
+        o = np.argsort(tgt, kind="stable")
+        self.src, self.tgt = torch.as_tensor(src[o].copy()), torch.as_tensor(tgt[o].copy())
+        self.dense = N * M <= max(2e5, 20 * len(w))
+        self.w, self.b, self.la, self.g = [torch.nn.Parameter(t(x)) for x in (w[o], b, la, np.log(genes[52]))]
+        self.act = [float(x) for x in genes[41:45]]
+        s = np.r_[np.zeros(M - N), typ].astype(bool)
+        self.typ, self.spikes = t(typ), bool(np.any(typ))
+        self.off, self.gain = t(np.where(s, 0, genes[9] * mm)), t(np.where(s, 1, (va + 1e-3) ** (-0.5 * genes[10])))
+        n = np.array([(vote == c).sum() for c in range(C)])
+        self.voter, self.vote = torch.as_tensor(np.flatnonzero(vote >= 0)), torch.as_tensor(vote[vote >= 0].copy())
+        self.div, self.none = t(np.maximum(n, 1) ** genes[45]), t(np.where(n > 0, 0.0, -5.0))     # an option nobody votes for is not answered
+
+    def curve(self, v):
+        f = (torch.tanh, lambda x: x.clamp(0, 1), lambda x: x.clamp(-1, 1), torch.sin)
+        return sum(p * q(v) for p, q in zip(self.act, f) if p > 0)
+
+    def drive(self, z, W):
+        if self.dense:
+            return z @ W.T
+        return torch.zeros(len(z), self.N).index_add(1, self.tgt, z[:, self.src] * self.w)
+
+    def begin(self, n):
+        """What stays the same over the steps (leaks, matrix) and the zero state."""
+        W = torch.zeros(self.N, self.D + self.N).index_put((self.tgt, self.src), self.w) if self.dense else None
+        return (torch.sigmoid(self.la), W), (torch.zeros(n, self.N), torch.zeros(n, self.N))
+
+    def step(self, u, k, s):
+        (a, W), (x, mem) = k, s
+        v = self.drive((torch.cat([u, x], 1) - self.off) * self.gain, W) + self.b
+        y = x + a * (self.curve(v) - x)
+        if self.spikes:
+            mem = mem + a * (v - mem)
+            f = Spike.apply(mem - self.thr)
+            mem = mem - self.thr * f
+            y = torch.where(self.typ > 0, f, y)
+        return y, mem
+
+    def votes(self, x, m):
+        v = ((1 - self.q) * x + self.q * m)[:, self.voter]
+        return torch.exp(self.g) * torch.zeros(len(x), self.C).index_add(1, self.vote, v) / self.div + self.none
 
     def forward(self, X):
-        W, a = self.W * self.mask, torch.sigmoid(self.la)
-        x, m = torch.zeros(len(X), self.N), 0
-        u = (X - self.off[:self.D]) * self.gain[:self.D] @ W[:, :self.D].T + self.b
-        R, o, g = W[:, self.D:].T, self.off[self.D:], self.gain[self.D:]
-        for k in range(X.shape[1]):
-            x = x + a * (torch.tanh(u[:, k] + ((x - o) * g) @ R) - x)
-            m = m + x
-        return torch.exp(self.g) * ((1 - self.q) * x + self.q * m / X.shape[1]) @ self.V.T + self.none
+        k, s = self.begin(len(X))
+        m = 0
+        for q in range(X.shape[1]):
+            s = self.step(X[:, q], k, s)
+            m = m + s[0]
+        return self.votes(s[0], m / X.shape[1])
+
+    def after_step(self):
+        """Selfish synapses hold in training too: an HN over its cap shrinks all its synapses together."""
+        if self.cap < 1e17:
+            with torch.no_grad():
+                tot = torch.zeros(self.N).index_add(0, self.tgt, self.w.abs())
+                self.w *= (self.cap / tot.clamp(min=1e-9)).clamp(max=1)[self.tgt]
 
 
 class GRU(torch.nn.Module):
@@ -73,13 +120,15 @@ def train(net, d, lr, seed, at, batch=32):
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
+        if hasattr(net, "after_step"):
+            net.after_step()
     return out
 
 
-def fwd_ops(st, T):
-    """Forward ops of one clip, counted as in the game."""
+def fwd_ops(st, T, n_act=1):
+    """Forward ops of one clip, counted as in the game but with every synapse at the full 2 ops (training is dense in time, spikes or not) + the cap."""
     N, M = len(st[5]), len(st[-1])
-    return T * (2.0 * len(st[2]) + 7.0 * N + 2.0 * (M - N))
+    return T * (2.0 * len(st[2]) + (5.0 + 2.0 * n_act) * N + 2.0 * (M - N)) + 4 * len(st[2]) / 96
 
 
 def budget_curve(net, d, lr, seed, spent, per_clip, budgets, parts, batch=32):
@@ -99,6 +148,8 @@ def budget_curve(net, d, lr, seed, spent, per_clip, budgets, parts, batch=32):
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
+            if hasattr(net, "after_step"):
+                net.after_step()
             spent += 3 * batch * per_clip
             steps += 1
         with torch.no_grad():

@@ -140,17 +140,13 @@ def life_and_training(th, seed, n_val, test, kw, d):
     st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), int(genes[29])), d["C"], seed & 0x7fffffff, **dict(kw, max_ops=min(kw["max_ops"], max(BUDGETS))))
     i = r.permutation(len(d["yv"]))[:n_val]
     parts = [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else [])
-    N, M = len(st[5]), len(st[-1])
-    if N * M <= 4e7:
-        torch_seed = seed & 0x7fffffff
-        TR.torch.manual_seed(torch_seed)
-        q, steps = TR.budget_curve(TR.Net(st, genes, d["C"]), d, float(genes[30]), seed, c[0] + c[1], TR.fwd_ops(st, T), BUDGETS, parts)
-    else:                                                    # too big for the dense training code of this machine: scored untrained
-        steps = 0
-        q = np.array([[float((A.frozen(X, np.arange(len(y)), st, d["C"], 1, genes) == y).mean()) if c[0] + c[1] <= B else 1.0 / d["C"] for X, y in parts] for B in BUDGETS])
+    N = len(st[5])
+    ops, batch = TR.fwd_ops(st, T, int((genes[41:45] > 0).sum())), int(genes[51])
+    TR.torch.manual_seed(seed & 0x7fffffff)
+    q, steps = TR.budget_curve(TR.Net(st, genes, d["C"]), d, float(genes[30]), seed, c[0] + c[1], ops, BUDGETS, parts, batch)
     raw = float((A.frozen(parts[0][0], np.arange(len(i)), st, d["C"], 1, genes) == parts[0][1]).mean())
     out = dict(N=N, E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]), skipped=int(c[2]), calls_s=c[3],
-               live=raw, raw=raw, batches=steps, secs=time.time() - t0, val=float(q[:, 0].mean()), ops_val=len(i) * TR.fwd_ops(st, T) + 96 * steps * TR.fwd_ops(st, T))
+               live=raw, raw=raw, batches=steps, secs=time.time() - t0, val=float(q[:, 0].mean()), ops_val=len(BUDGETS) * len(i) * ops + 3 * batch * steps * ops, spiking=int(st[8].sum()))
     out.update({f"at{k}": float(q[k, -1]) for k in range(len(q))})
     if test:
         out["test"] = float(q[:, 1].mean())
@@ -176,7 +172,7 @@ def begin(path, div_up):
         g[ng:] = A.G0[ng:]
     g[g < -50] = A.G0[g < -50]
     x[:A.P] = np.where(x[:A.P] < -50, 0.0, x[:A.P])
-    x[A.P - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
+    x[A.P - A.NM * A.MO - 4 * A.RF - 9 - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
     return x
 
 
@@ -184,6 +180,8 @@ def signal(q):
     """How repeatable the differences between the genomes are on a task: correlation of their scores in one half of the lives with those in the other half, 0 if not above 0.1.
     A task on which all genomes are at chance only adds noise; it gets weight 0 until some genome does better in both halves."""
     v = np.array([r["v"] for r in q])
+    if v.shape[1] < 2:
+        return 1.0
     a, b = v[:, ::2].mean(1), v[:, 1::2].mean(1)
     if a.std() < 1e-9 or b.std() < 1e-9:
         return 0.0
@@ -254,7 +252,7 @@ def main():
                 continue
             say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(now, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
                 + (" weights " + "/".join(f"{x:.2f}" for x in wt) if a.weigh else "") + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
-                + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} over bound {sum(r['learn'] > 2 for q in R for r in q)} clips centre {"/".join(str(q[0]['clips']) for q in R)} min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} val {tot[2]:.2e} | {time.time() - t0:.0f}s")
+                + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} over bound {sum(r['learn'] > 1.01 for q in R for r in q)} clips centre {"/".join(str(q[0]['clips']) for q in R)} min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} val {tot[2]:.2e} | {time.time() - t0:.0f}s")
             if a.sample and (it + 1) % a.full_every == 0:
                 q = run([(th, t, sd(10 ** 6, k), a.clips, a.n_val, False, KW) for k, t in enumerate(T)])
                 say(f"all tasks after it {it}: " + " ".join(f"{t} {r['val']:.3f}(N{r['N']:.0f})" for t, r in zip(T, q)))
