@@ -1,0 +1,1 @@
+config {"tasks": "pat_2_8,patl_2_12_3,patl_2_30_4", "clips": 2000, "max_ops": 2000000000.0, "pairs": 16, "iters": 100, "sigma": 0.1, "lr": 0.05, "n_starts": 48, "n_val": 600, "n_test_dev": 10, "workers": 2, "seed": 60, "init": "", "div_up": 0.0, "lives": 8, "print_every": 1, "out": "/home/user/evo-devo-net/runs/answer/DEEP_s0"} P 402 genes 11
