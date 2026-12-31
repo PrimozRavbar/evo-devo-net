@@ -7,13 +7,13 @@ from . import envs as V
 
 NO, NH, HS, HH, NACT = 15, 13, 4, 8, 8                      # synapse obs, HN obs, hidden units, actions
 A_NOOP, A_DIV, A_DIE, A_WIRE, A_JOIN, A_LEAVE, A_BIAS, A_LEAK = range(NACT)
-GENES = ("call_hn", "wire_n", "offer_in", "offer_any", "offer_near", "noise", "slow", "leak0", "vote_mean", "adapt", "scale", "gamma", "s_gate", "s_now", "s_mean")
+GENES = ("call_hn", "wire_n", "offer_in", "offer_any", "offer_near", "noise", "slow", "leak0", "vote_mean", "adapt", "scale", "gamma", "s_gate", "s_now", "s_mean", "curious")
 F = 2 * 4 + 3                                               # sums a synapse call takes from its HN and from its source
 SHAPES = (("SA", (HS, NO)), ("SB", (HS, NO)), ("SC", (3, HS)), ("SD", (3, NO)), ("GA", (NH,)), ("HA", (HH, NH)), ("HB", (NACT + 4, HH + 1)))
 P = sum(int(np.prod(s)) for _, s in SHAPES)
 DIM = P + len(GENES)
-G0 = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0])   # then: share of the clip mean (not end state) in a vote; how much of its running mean / running sd a source takes out of the signal it sends; weight of the next vote in the reward (moving agents);
-#  which sources let their synapses be called: offset, |state now|, |clip mean|; start genes: call 0.05, 4 synapses per WIRE, equal offers, noise 0.14, slow 0.01, leak 0.12
+G0 = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, -3.0])   # then: share of the clip mean (not end state) in a vote; how much of its running mean / running sd a source takes out of the signal it sends; weight of the next vote in the reward (moving agents);
+#  (last) weight of novelty in the reward (moving agents); which sources let their synapses be called: offset, |state now|, |clip mean|; start genes: call 0.05, 4 synapses per WIRE, equal offers, noise 0.14, slow 0.01, leak 0.12
 
 
 def start(seed):
@@ -32,7 +32,7 @@ def unpack(th):
     g = th[P:]
     e = np.exp(g[2:5] - g[2:5].max())
     sig = lambda v: 1 / (1 + np.exp(-v))  # noqa: E731
-    genes = np.array([sig(g[0]), np.clip(np.round(np.exp(g[1])), 1, 64), *(e / e.sum()), np.exp(min(g[5], 3)), sig(g[6]), g[7], *(sig(v) if v > -50 else 0.0 for v in g[8:12]), *g[12:15]])
+    genes = np.array([sig(g[0]), np.clip(np.round(np.exp(g[1])), 1, 64), *(e / e.sum()), np.exp(min(g[5], 3)), sig(g[6]), g[7], *(sig(v) if v > -50 else 0.0 for v in g[8:12]), *g[12:15], np.exp(min(g[15], 3.0)) if g[15] > -50 else 0.0])
     return out, genes
 
 
@@ -118,7 +118,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
     zc, mc, drive = np.zeros(D + capN), np.zeros(D + capN), np.zeros(capN)          # states now
     z, m = np.zeros(D + capN), np.zeros(D + capN)                                   # states learning reads
     es, eg, fixed, uo, ut = np.zeros(8), np.zeros((19, 19), np.int64), np.zeros(4), np.zeros(D), np.zeros((ticks, D))
-    a0, r0, end0, new, ep, past = 0, 0.0, -1, True, 0.0, np.zeros(512)
+    a0, r0, end0, new, ep, past, nbar = 0, 0.0, -1, True, 0.0, np.zeros(512), 0.0
     if env >= 0:
         fixed[:] = np.random.random(4)
         V.reset(env, es, eg, fixed)
@@ -158,7 +158,14 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
                 hist[h, 0] += ep; hist[h, 1] += 1
                 ep = 0.0
                 V.reset(env, es, eg, fixed)
-            ans, r, first = a0, r0 + (genes[11] * q1 if end0 == 0 else 0.0), end0 < 0
+            nov = 0.0                                         # novelty of what the last action led to: how far the inputs are from their own running mean, in their own sd
+            if genes[15] > 0:                                 # (an input that is rarely on counts most)
+                for i in range(D):
+                    nov += (uo[i] - mu[i]) ** 2 / (va[i] + 1e-3)
+                nov = np.log1p(nov / D)
+                nbar += 0.01 * (nov - nbar)
+                learn += 5.0 * D + 6
+            ans, r, first = a0, r0 + (genes[11] * q1 + genes[15] * (nov - nbar) if end0 == 0 else 0.0), end0 < 0
             a0, r0, end0 = a1, r1 / div, end1
         d = r - rbar
         rbar += 0.01 * d
@@ -407,6 +414,7 @@ def hand():
     th = np.concatenate([v.ravel() for v in (SA, SB, SC, SD, GA, HA, HB)] + [G0])
     th[P] = -2
     th[P + 12] = 60
+    th[P + 15] = -60
     return th
 
 
@@ -414,10 +422,12 @@ def pad(th):
     """Genomes from before a gene, observation or output was added: that gene off, that observation unread, that output 0 (the old rule)."""
     if len(th) == DIM:
         return th
-    g15 = np.array([-60.0, 60.0, 0.0, 0.0])                  # version 5: no next vote, all sources open
-    if len(th) == DIM - 4:
+    if len(th) == DIM - 1:                                   # version 6: no curiosity
+        return np.r_[th, -60.0]
+    g15 = np.array([-60.0, 60.0, 0.0, 0.0, -60.0])           # version 5: no next vote, all sources open
+    if len(th) == DIM - 5:
         return np.r_[th, g15]
-    if len(th) == DIM - 4 - 2 * (HH + 1):                    # version 4: new synapses start at weight 0
+    if len(th) == DIM - 5 - 2 * (HH + 1):                    # version 4: new synapses start at weight 0
         return np.r_[th[:P - 2 * (HH + 1)], np.zeros(2 * HH + 1), -60.0, th[-11:], g15]
     k, out = 0, []                                           # versions 1-3
     for n, sh in SHAPES:

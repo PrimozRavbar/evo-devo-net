@@ -45,7 +45,7 @@ def test_frozen_matches_forward():
 
 
 def test_old_genome_is_padded():
-    old = A.DIM - 35                                             # one observation (4 + 4 + 3 weights), two genes and two outputs (18 weights) fewer
+    old = A.DIM - 36                                             # one observation (4 + 4 + 3 weights), two genes and two outputs (18 weights) fewer
     th = np.random.default_rng(1).normal(size=old)
     W, g = A.unpack(A.pad(th))
     assert np.array_equal(W[0][:, :14].ravel(), th[:56]) and (W[0][:, 14] == 0).all() and g[9] == g[10] == 0 and np.array_equal(A.pad(th)[A.P:A.P + 9], th[-9:])

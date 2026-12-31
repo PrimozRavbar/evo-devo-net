@@ -142,6 +142,8 @@ def begin(path, div_up):
     x = A.pad(np.load(path)["th"])
     x = np.where(x > -50, x, 0.0)
     x[A.P + 12] = min(x[A.P + 12], 3.0)                       # source gate: 95% open, free to evolve
+    if x[A.P + 15] == 0:
+        x[A.P + 15] = A.G0[15]                                # curiosity: its start value, not 0 (= weight 1)
     x[A.P - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
     return x
 
