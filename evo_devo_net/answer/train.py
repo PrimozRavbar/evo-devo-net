@@ -2,9 +2,9 @@
 synapses, biases and leaks. No readout is added: the answer stays the mean vote per option (times one trained gain). Development itself has no backprop."""
 import numpy as np
 import torch
+from . import envs as V
 
 torch.set_num_threads(1)
-MAX_BATCHES = 300                                            # "short" training: the same limit for every net
 
 
 class Spike(torch.autograd.Function):
@@ -31,7 +31,7 @@ class Net(torch.nn.Module):
         self.src, self.tgt = torch.as_tensor(src[o].copy()), torch.as_tensor(tgt[o].copy())
         self.dense = N * M <= max(2e5, 20 * len(w))
         self.w, self.b, self.la, self.g = [torch.nn.Parameter(t(x)) for x in (w[o], b, la, np.log(genes[52]))]
-        self.act = [float(x) for x in genes[41:45]]
+        self.mix = [float(x) for x in genes[41:45]]
         s = np.r_[np.zeros(M - N), typ].astype(bool)
         self.typ, self.spikes = t(typ), bool(np.any(typ))
         self.off, self.gain = t(np.where(s, 0, genes[9] * mm)), t(np.where(s, 1, (va + 1e-3) ** (-0.5 * genes[10])))
@@ -41,7 +41,7 @@ class Net(torch.nn.Module):
 
     def curve(self, v):
         f = (torch.tanh, lambda x: x.clamp(0, 1), lambda x: x.clamp(-1, 1), torch.sin)
-        return sum(p * q(v) for p, q in zip(self.act, f) if p > 0)
+        return sum(p * q(v) for p, q in zip(self.mix, f) if p > 0)
 
     def drive(self, z, W):
         if self.dense:
@@ -76,6 +76,14 @@ class Net(torch.nn.Module):
             m = m + s[0]
         return self.votes(s[0], m / X.shape[1])
 
+    def act(self, u, k, s, ticks):
+        """One step of a moving agent: `ticks` net steps on the same input -> vote per action (its value), state."""
+        m = 0
+        for _ in range(ticks):
+            s = self.step(u, k, s)
+            m = m + s[0]
+        return self.votes(s[0], m / ticks), s
+
     def after_step(self):
         """Selfish synapses hold in training too: an HN over its cap shrinks all its synapses together."""
         if self.cap < 1e17:
@@ -92,6 +100,13 @@ class GRU(torch.nn.Module):
     def forward(self, X):
         z = self.f(X)[0]
         return self.g(torch.cat([z[:, -1], z.mean(1)], 1))
+
+    def begin(self, n):
+        return None, (torch.zeros(n, self.f.hidden_size),)
+
+    def act(self, u, k, s, ticks):
+        h = self.f(u[:, None], s[0][None])[0][:, 0]
+        return self.g(torch.cat([h, h], 1)), (h,)
 
 
 def shuffled(st, seed):
@@ -141,7 +156,7 @@ def budget_curve(net, d, lr, seed, spent, per_clip, budgets, parts, batch=32):
         if spent > B:
             out.append([1.0 / C] * len(parts))
             continue
-        while spent + 3 * batch * per_clip <= B and steps < MAX_BATCHES:
+        while spent + 3 * batch * per_clip <= B:
             q = r.integers(0, len(d["y"]), batch)
             loss = torch.nn.functional.cross_entropy(net(torch.as_tensor(d["X"][q])), torch.as_tensor(d["y"][q]))
             opt.zero_grad()
@@ -160,3 +175,64 @@ def budget_curve(net, d, lr, seed, spent, per_clip, budgets, parts, batch=32):
 def gru_ops(D, H, C, T):
     """Forward ops of a GRU for one clip: three gates (H x (D + H) weights, 2 ops each, + about 5 per unit) and the readout."""
     return T * (3 * H * (2 * (D + H) + 5) + 6 * H) + 4 * H * C
+
+
+def agent_curve(net, name, lr, seed, life, spent, per_step, budgets, explore, ticks, n_env=16, L=20, gamma=0.99, lam=0.9):
+    """Mean return per episode (undivided) at each TOTAL cost in `budgets`, for an agent trained by backprop: values = votes, Q(lambda) targets, 16 copies of the task at once, 20 steps
+    per batch, state kept between batches. The same trainer for the grown nets and the GRU. A batch costs 3 x its forward passes + the one that looks ahead. None where development alone
+    costs more than the budget. Second result: batches; third: env steps of the tests (not charged)."""
+    e, D, A, limit, div = V.ENVS[name]
+    r, opt = np.random.default_rng([seed, 22]), torch.optim.Adam(net.parameters(), lr)
+    S, G, U = np.zeros((n_env, 8)), np.zeros((n_env, 19, 19), np.int64), np.zeros((n_env, D))
+    rew, end = np.zeros(n_env), np.zeros(n_env, np.int64)
+    V.start_all(e, S, G, U, life, seed)
+    _, s = net.begin(n_env)
+    out, batches, tests = [], 0, 0
+    f = lambda: torch.as_tensor(U, dtype=torch.float32)  # noqa: E731
+    for B in budgets:
+        if spent > B:
+            out.append(None)
+            continue
+        while spent + (3 * L + 1) * n_env * per_step <= B:
+            k, _ = net.begin(n_env)
+            s = tuple(x.detach() for x in s)
+            q, R, E, best = [], [], [], []
+            for _ in range(L):
+                v, s = net.act(f(), k, s, ticks)
+                a = np.where(r.random(n_env) < explore, r.integers(0, A, n_env), v.detach().numpy().argmax(1))
+                best.append(v.detach().max(1)[0].numpy())
+                q.append(v[torch.arange(n_env), torch.as_tensor(a)])
+                V.step_all(e, S, G, U, a, limit, life, rew, end)
+                R.append(rew / div)
+                E.append(end.copy())
+                go = torch.as_tensor(end == 0, dtype=torch.float32)[:, None]
+                s = tuple(x * go for x in s)
+            with torch.no_grad():
+                best.append(net.act(f(), k, s, ticks)[0].max(1)[0].numpy())
+            g, y = best[L], np.zeros((L, n_env))
+            for t in range(L - 1, -1, -1):
+                g = R[t] + gamma * (E[t] == 0) * ((1 - lam) * best[t + 1] + lam * g)
+                y[t] = g
+            loss = torch.nn.functional.smooth_l1_loss(torch.stack(q), torch.as_tensor(y, dtype=torch.float32))
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            if hasattr(net, "after_step"):
+                net.after_step()
+            spent += (3 * L + 1) * n_env * per_step
+            batches += 1
+        with torch.no_grad():                                # test: the first episode of 16 new copies, best action
+            S2, G2, U2, r2, e2 = S * 0, G * 0, U * 0, rew * 0, end * 0
+            V.start_all(e, S2, G2, U2, life, seed + 1000003)
+            k, s2 = net.begin(n_env)
+            ret, on = np.zeros(n_env), np.ones(n_env)
+            while on.any():
+                v, s2 = net.act(torch.as_tensor(U2, dtype=torch.float32), k, s2, ticks)
+                V.step_all(e, S2, G2, U2, v.numpy().argmax(1), limit, life, r2, e2)
+                ret += on * r2
+                on *= e2 == 0
+                tests += n_env
+            out.append(ret.mean())
+            V.start_all(e, S2, G2, U2, life, seed + 2000003 + batches)     # training goes on with its own random numbers
+    return out, batches, tests

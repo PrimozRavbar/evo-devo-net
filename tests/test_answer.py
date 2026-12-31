@@ -31,7 +31,7 @@ def test_frozen_matches_forward():
     X, y, (st, c, h) = life()
     src, tgt, w, _, vote, b, la, _, typ, _, va, mm = st
     a, D, N = 1 / (1 + np.exp(-la)), 6, len(b)
-    g = np.r_[np.zeros(8), 0.3, 0.6, 0.8, np.zeros(30), 1, 0, 0, 0, 1, np.zeros(10)]
+    g = np.r_[np.zeros(8), 0.3, 0.6, 0.8, np.zeros(30), 1, 0, 0, 0, 1, np.zeros(12)]
     out = A.frozen(X, np.arange(10), st, 3, 1, g)
     W = np.zeros((N, D + N)); np.add.at(W, (tgt, src), w)          # noqa: E702
     for q in range(10):
@@ -106,3 +106,13 @@ def test_agents_stay_under_the_bound_and_do_learn():
     for t in A.V.ENVS:
         st, c, h, _ = A.agent(th, t, 3000, 1)
         assert c[1] / c[0] < 1.05 and c[2] < 2990, (t, c[1] / c[0], c[2])
+
+
+def test_agent_training_learns_and_keeps_the_budget():
+    """Catch: a GRU trained by the shared trainer gets clearly better than random (-0.6) at the larger cost; no budget is overspent."""
+    import torch
+    from evo_devo_net.answer import train as TR
+    torch.manual_seed(0)
+    per = TR.gru_ops(50, 32, 3, 1)
+    out, n, _ = TR.agent_curve(TR.GRU(50, 3, 32), "catch", 3e-3, 0, A.V.life_numbers(0), 1.0, per, [0.5, 1e8, 1e9], 0.1, 1)
+    assert out[0] is None and out[2] > 0.3 and n * 61 * 16 * per <= 1e9

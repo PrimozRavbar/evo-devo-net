@@ -10,8 +10,9 @@ IMAGES, TABLES = ("mnist", "fashion", "digits"), ("iris", "wine", "cancer")
 SERIES = dict(arrow="ArrowHead", gunpoint="GunPoint", power="ItalyPowerDemand", motions="BasicMotions", vowels="JapaneseVowels_eq", leaf="OSULeaf",
               appliance="ACSF1", wiimote="PickupGestureWiimoteZ_eq")
 SPEECH = ("gsc", "shd")
-LOGIC = ("xor", "parity3", "match", "recall", "order", "tmaze")
-HELD = ("std_fashion", "std_vowels", "std_wine", "std_order", "std_parity3", "std_shd", "env_taxi", "env_doorkey6")      # never seen by the ES of the MANY runs
+LOGIC = ("xor", "parity3", "match", "recall", "order", "tmaze", "most", "ends")
+HELD = ("std_fashion", "std_vowels", "std_wine", "std_order", "std_parity3", "std_shd", "env_taxi", "env_doorkey6",
+        "std_most", "std_ends", "env_catch", "env_repeat")      # never seen by any ES; the last four are new with version 7: no genome was ever scored on them
 NAMES = IMAGES + TABLES + tuple(SERIES) + SPEECH + LOGIC
 
 
@@ -63,6 +64,21 @@ def logic(name, n, r):
         t = np.sort(np.argsort(r.random((n, 13)), 1)[:, :2], 1) + 1
         y = r.integers(0, 2, n)
         X[i, t[:, 0], y] += 1; X[i, t[:, 1], 1 - y] += 1                         # noqa: E702
+    elif name == "most":                                     # which of 3 symbols was shown most often
+        y = r.integers(0, 3, n)
+        s = r.integers(0, 3, (n, 9))
+        for q in range(4):
+            s[:, q] = y
+        c = np.stack([(s == k).sum(1) for k in range(3)], 1)
+        y = c.argmax(1)
+        s = np.take_along_axis(s, np.argsort(r.random((n, 9)), 1), 1)
+        for q in range(9):
+            X[i, 2 + q, s[:, q]] += 1
+    elif name == "ends":                                     # are the first and the last of 5 symbols the same
+        y, s = r.integers(0, 2, n), r.integers(0, 4, (n, 5))
+        s[:, 4] = np.where(y == 1, s[:, 0], (s[:, 0] + r.integers(1, 4, n)) % 4)
+        for q in range(5):
+            X[i, 1 + 2 * q, s[:, q]] += 1
     elif name == "tmaze":                                    # a cue in the first step, a long empty corridor, then the turn
         y = r.integers(0, 2, n)
         X[i, 0, y] += 1

@@ -7,8 +7,9 @@ from numba import njit
 #        name: (id, channels, actions, longest episode, reward divisor)
 ENVS = dict(lake=(0, 16, 4, 100, 1.0), cliff=(1, 48, 4, 200, 100.0), taxi=(2, 34, 6, 200, 20.0), cartpole=(3, 4, 2, 500, 20.0), mountaincar=(4, 2, 3, 200, 100.0),
             acrobot=(5, 6, 3, 500, 100.0), empty8=(6, 246, 3, 256, 1.0), fourrooms=(7, 246, 3, 100, 1.0), doorkey6=(8, 246, 5, 360, 1.0), tmaze=(9, 4, 4, 40, 4.0),
-            darkroom=(10, 81, 5, 50, 1.0), forage=(11, 50, 4, 200, 1.0))
-WORST = dict(lake=0.0, cliff=-20000.0, taxi=-2000.0, cartpole=0.0, mountaincar=-200.0, acrobot=-500.0, empty8=0.0, fourrooms=0.0, doorkey6=0.0, tmaze=-4.0, darkroom=0.0, forage=-200.0)
+            darkroom=(10, 81, 5, 50, 1.0), forage=(11, 50, 4, 200, 1.0),
+            catch=(12, 50, 3, 10, 1.0), deepsea=(13, 64, 2, 8, 1.0), bandit=(14, 6, 4, 50, 10.0), repeat=(15, 4, 4, 30, 10.0))     # bsuite Catch and DeepSea, arms with hidden odds, POPGym RepeatPrevious
+WORST = dict(lake=0.0, cliff=-20000.0, taxi=-2000.0, cartpole=0.0, mountaincar=-200.0, acrobot=-500.0, empty8=0.0, fourrooms=0.0, doorkey6=0.0, tmaze=-4.0, darkroom=0.0, forage=-200.0, catch=-1.0, deepsea=-0.08, bandit=0.0, repeat=-28.0)
 LAKE = np.array([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 2])                                # 1 hole, 2 goal
 TAXI = np.array([[0, 0], [0, 4], [4, 0], [4, 3]])
 DX, DY = np.array([1, 0, -1, 0]), np.array([0, 1, 0, -1])                                       # minigrid directions: right, down, left, up
@@ -88,6 +89,14 @@ def reset(e, s, g, life):
     elif e == 10:
         s[1], s[2] = np.random.randint(9), np.random.randint(9)
         s[3], s[4] = int(life[0] * 9), int(life[1] * 9)
+    elif e == 12:                                            # 10 rows x 5 columns: the ball falls, the paddle moves along the lowest row
+        s[1], s[2], s[3] = 0, np.random.randint(5), 2
+    elif e == 14:                                            # 4 arms, each pays with its own chance, new every episode
+        for i in range(1, 5):
+            s[i] = np.random.random()
+        s[5], s[6] = -1, 0
+    elif e == 15:                                            # one of 4 symbols each step; right: the symbol shown 2 steps ago
+        s[1], s[2], s[3] = np.random.randint(4), -1, -1
     elif e == 11:                                            # 15 x 15 torus, 20 food (2), 20 poison (3), 5 x 5 view
         g[:] = 0
         s[1], s[2] = 7, 7
@@ -158,6 +167,16 @@ def observe(e, s, g, u):
             u[2] = 1
     elif e == 10:
         u[int(s[1] * 9 + s[2])] = 1
+    elif e == 12:
+        u[int(s[1] * 5 + s[2])] = 1; u[int(45 + s[3])] = 1                                       # noqa: E702
+    elif e == 13:
+        u[int(s[1] * 8 + s[2])] = 1
+    elif e == 14:
+        if s[5] >= 0:
+            u[int(s[5])] = 1
+        u[4], u[5] = s[6], 1.0
+    elif e == 15:
+        u[int(s[1])] = 1
     elif e == 11:
         for i in range(5):
             for j in range(5):
@@ -270,6 +289,24 @@ def step(e, s, g, a, limit):
         x, y = int(s[1]), int(s[2])
         s[1], s[2] = min(max(x + (a == 1) - (a == 2), 0), 8), min(max(y + (a == 3) - (a == 4), 0), 8)
         rew = 1.0 if s[1] == s[3] and s[2] == s[4] else 0.0
+    elif e == 12:
+        s[1], s[3] = s[1] + 1, min(max(s[3] + a - 1, 0), 4)
+        if s[1] == 9:
+            rew, end = 1.0 if s[2] == s[3] else -1.0, 1
+    elif e == 13:                                            # only going right in every one of the 8 rows pays 1; each step right costs 0.01 / 8
+        s[2] = min(s[2] + 1, 7) if a == 1 else max(s[2] - 1, 0)
+        s[4] += a
+        rew = -0.00125 * a
+        s[1] += 1
+        if s[1] == 8:
+            rew, end, s[1] = rew + (1.0 if s[4] == 8 else 0.0), 1, 7
+    elif e == 14:
+        s[5], s[6] = a, 1.0 if np.random.random() < s[1 + a] else 0.0
+        rew = s[6]
+    elif e == 15:
+        if s[3] >= 0:
+            rew = 1.0 if a == s[3] else -1.0
+        s[3], s[2], s[1] = s[2], s[1], np.random.randint(4)
     elif e == 11:
         x, y = (int(s[1]) + (a == 0) - (a == 1)) % 15, (int(s[2]) + (a == 2) - (a == 3)) % 15
         s[1], s[2] = x, y
@@ -301,3 +338,28 @@ def random_return(e, D, A, limit, steps, seed):
             n += 1
             reset(e, s, g, life)
     return tot / max(n, 1), n
+
+
+@njit(cache=True)
+def life_numbers(seed):
+    """The fixed numbers of a life as game.live draws them from its seed."""
+    np.random.seed(seed)
+    return np.random.random(4)
+
+
+@njit(cache=True)
+def start_all(e, S, G, U, life, seed):
+    np.random.seed(seed)
+    for k in range(len(S)):
+        reset(e, S[k], G[k], life)
+        observe(e, S[k], G[k], U[k])
+
+
+@njit(cache=True)
+def step_all(e, S, G, U, act, limit, life, rew, end):
+    """One step of every environment; those that end start anew."""
+    for k in range(len(S)):
+        rew[k], end[k] = step(e, S[k], G[k], act[k], limit)
+        if end[k]:
+            reset(e, S[k], G[k], life)
+        observe(e, S[k], G[k], U[k])

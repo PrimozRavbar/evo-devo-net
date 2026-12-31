@@ -17,14 +17,16 @@ GENES = ("call_hn", "wire_n", "offer_in", "offer_any", "offer_near", "noise", "s
          # steps of the task learning sees when the task is separate clips; training after development: batch size, start gain of the votes
          "trace_clip", "batch", "gain",
          # spiking HNs: chance that an HN is born spiking, threshold, rarity of the action that changes the type
-         "spike", "threshold", "type_off")
+         "spike", "threshold", "type_off",
+         # moving agents: steps of development; training after it: chance of a random action
+         "dev_steps", "explore")
 F = 2 * 4 + 3                                               # sums a synapse call takes from its HN and from its source
 SHAPES = (("SA", (HS, NO)), ("SB", (HS, NO)), ("SC", (3, HS)), ("SD", (3, NO)), ("GA", (NH,)), ("HA", (HH, NH)), ("HB", (NACT + 4, HH + 1)), ("MA", (NM, MO)), ("RA", (RF,)), ("RB", (3, RF)), ("RC", (3,)), ("LA", (6,)))
 P = sum(int(np.prod(s)) for _, s in SHAPES)
 DIM = P + len(GENES)
 G0 = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, -3.0,
                3.0, -2.0, -4.6, 3.0, 0.0, 3.0, -2.0, 3.0, 4.16, 3.0, 4.0, 6.0, 0.7, 6.4, -4.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-               3.0, 0.0, 0.0, 0.0, 3.0, -3.0, 3.0, 3.0, 2.08, -3.0, 3.47, 1.6, -2.2, -0.7, 3.0])
+               3.0, 0.0, 0.0, 0.0, 3.0, -3.0, 3.0, 3.0, 2.08, -3.0, 3.47, 1.6, -2.2, -0.7, 3.0, 8.0, -2.2])
 """Start genes. call 0.05; 4 synapses per WIRE; equal offers; noise 0.14; slow 0.01; leak 0.12; share of the clip mean (not end state) in a vote; how much of its running mean / running sd
 a source takes out of the signal it sends; weight of the next vote in the reward; which sources let their synapses be called: offset, |state now|, |clip mean|; weight of novelty;
 cap: most total |weight| the synapses into one HN may have together (20): over it all of them shrink, so they compete; trace: how much of the steps before stays in what learning sees
@@ -39,7 +41,7 @@ batch 32 and vote gain 5 of the training after development; spike 0.1; threshold
 taken off) and 0 otherwise; its synapses cost ops only when it fires."""
 OFF = np.array([-3.0, 1.4, 0.0, 0.0, 0.0, -2.0, -4.6, -2.0, -60.0, -60.0, -60.0, -60.0, 60.0, 0.0, 0.0, -60.0,
                 60.0, -60.0, -4.6, 60.0, 0.0, 60.0, -60.0, 60.0, 4.16, 3.0, 4.0, 6.0, 0.7, 6.4, -4.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                0.0, -60.0, -60.0, -60.0, 60.0, -60.0, 3.0, 2.9957323, 2.08, -60.0, 3.47, 1.6, -60.0, -0.7, 60.0])     # the rules before a gene existed (for pad)
+                0.0, -60.0, -60.0, -60.0, 60.0, -60.0, 3.0, 2.9957323, 2.08, -60.0, 3.47, 1.6, -60.0, -0.7, 60.0, 8.0, -2.2])     # the rules before a gene existed (for pad)
 
 
 def start(seed):
@@ -65,7 +67,8 @@ def unpack(th):
                       sig(g[23]), max(1.0, np.round(np.exp(min(g[24], 12.0)))), g[25], g[26], g[27], np.clip(np.round(np.exp(g[28])), 1, 1000), max(1.0, np.round(np.exp(min(g[29], 12.0)))),
                       np.exp(np.clip(g[30], -12, 0)), *[v if abs(v) >= 0.05 else 0.0 for v in g[31:39]], sig(g[39]), np.clip(np.round(np.exp(g[40])), 1, 8),
                       *(f / f.sum()), sig(g[45]), sig(g[46]) if g[46] > -50 else 0.0, g[47], np.exp(min(g[48], 6.0)), max(1.0, np.round(np.exp(min(g[49], 15.0)))),
-                      sig(g[50]) if g[50] > -50 else 0.0, np.clip(np.round(np.exp(g[51])), 1, 1024), np.exp(min(g[52], 5.0)), sig(g[53]) if g[53] > -50 else 0.0, np.exp(min(g[54], 5.0)), g[55]])     # a route weaker than 0.05 is off: not run, not paid
+                      sig(g[50]) if g[50] > -50 else 0.0, np.clip(np.round(np.exp(g[51])), 1, 1024), np.exp(min(g[52], 5.0)), sig(g[53]) if g[53] > -50 else 0.0, np.exp(min(g[54], 5.0)), g[55],
+                      max(20.0, np.round(np.exp(min(g[56], 14.0)))), sig(g[57])])     # a route weaker than 0.05 is off: not run, not paid
     return out, genes
 
 
@@ -241,6 +244,7 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
     reward + gamma x the vote of the next answer (0 at the end of an episode); it is known one step later, so learning reads the states of the step before.
     CONTROL switches: shuffle_d (dopamine of the clip before), won_on 0 (no outcome bit), plastic 0 (HN actions off)."""
     np.random.seed(seed)
+    fixed = np.random.random(4)                              # first draw of the life: envs.life_numbers gives the same
     D, T = X.shape[2], X.shape[1] if env < 0 else ticks
     call, wire_n, p_in, p_any, noise, slow, leak0 = genes[0], int(genes[1]), genes[2], genes[3], genes[5], genes[6], genes[7]
     src, tgt, w, age, vote, b, la, born, typ, mu, va, mm = st
@@ -250,11 +254,10 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, MA, RA, RB, RC, LA, genes, 
     vote, b, la, born = grow(vote, capN), grow(b, capN), grow(la, capN), grow(born, capN)
     zc, mc, drive = np.zeros(D + capN), np.zeros(D + capN), np.zeros(capN)          # states now
     z, m = np.zeros(D + capN), np.zeros(D + capN)                                   # states learning reads
-    es, eg, fixed, uo, ut = np.zeros(8), np.zeros((19, 19), np.int64), np.zeros(4), np.zeros(D), np.zeros((ticks, D))
+    es, eg, uo, ut = np.zeros(8), np.zeros((19, 19), np.int64), np.zeros(D), np.zeros((ticks, D))
     a0, r0, end0, new, ep, past, nbar, q1p, isnew, a1, r1, end1 = 0, 0.0, -1, True, 0.0, np.zeros(512), 0.0, 0.0, True, 0, 0.0, 0
     kept = False
     if env >= 0:
-        fixed[:] = np.random.random(4)
         V.reset(env, es, eg, fixed)
     mu, va, mm, off, gain = grow(mu, D + capN), grow(va, D + capN), grow(mm, D + capN), np.zeros(D + capN), np.ones(D + capN)
     nin, nout = np.zeros(capN), np.zeros(D + capN)

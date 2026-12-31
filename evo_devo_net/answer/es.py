@@ -23,7 +23,7 @@ p.add_argument("--seed", type=int, default=0)
 p.add_argument("--init", default="", help="checkpoint of an earlier run: start from its final genome instead of random policies")
 p.add_argument("--sample", type=int, default=0, help="tasks drawn anew each iteration (0: all of them), the same for every genome")
 p.add_argument("--weigh", type=int, default=0, help="1: weight of a task = how repeatable the genomes' differences on it are (signal())")
-p.add_argument("--budgets", default="", help="total ops (development + reward + learning + training) at which a net is scored, e.g. 1e8,3e8,1e9; empty: no training, score after development")
+p.add_argument("--budgets", default="", help="total costs (development + reward + learning + training) at which a net is scored, in units of one training batch of a standard GRU with 16 units on that task, e.g. 5,15,50; empty: no training")
 p.add_argument("--full-every", type=int, default=25, help="with --sample: score the current genome on every task each so many iterations")
 p.add_argument("--steps", type=int, default=6000, help="environment steps of a moving agent's life")
 p.add_argument("--div-up", type=float, default=0.0, help="added once to the start genome's DIVIDE offset (an ordinary evolvable weight)")
@@ -86,7 +86,8 @@ def job(j):
     """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
     th, t, seed, clips, n_val, test, kw = j
     if t.startswith("env_"):                                 # moving agent: the score is the return with learning on; TEST = other seeds
-        kw = dict(kw, max_ops=min(kw["max_ops"], max(BUDGETS))) if BUDGETS else kw
+        if BUDGETS:
+            return np_mean([agent_training(th, t[4:], seed + 7919 * q, kw) for q in range(LIVES)])
         return np_mean([agent_life(th, t[4:], seed + 7919 * q, STEPS, kw) for q in range(LIVES)])
     if t.startswith("std_"):
         return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, DATA[t]) for q in range(LIVES)])
@@ -107,7 +108,28 @@ def agent_life(th, name, seed, steps, kw):
 
 # mean return per episode of random actions (200,000 steps)
 RANDOM = dict(lake=0.014, cliff=-2045.5, taxi=-773.5, cartpole=22.25, mountaincar=-200.0, acrobot=-498.7, empty8=0.284, fourrooms=0.038, doorkey6=0.089, tmaze=-2.075,
-              darkroom=0.641, forage=-0.252)
+              darkroom=0.641, forage=-0.252, catch=-0.595, deepsea=-0.002, bandit=25.08, repeat=-13.95)
+
+
+def agent_training(th, name, seed, kw):
+    """As life_and_training, for a moving agent. Score: return with the best actions, 0 = random actions, in units of the task's divisor, averaged over the budgets. raw: before training."""
+    from . import train as TR
+    kw, t0, seed = dict(kw), time.time(), seed & 0x7fffffff
+    control, th = kw.pop("control", ""), A.pad(th)
+    genes, (_, D, C, _, div) = A.unpack(th)[1], A.V.ENVS[name]
+    B = costs(D, C, 1, 320)
+    st, c, h, ret = A.agent(th, name, int(genes[56]), seed, **dict(kw, max_ops=max(B)), shuffle_d=control == "wrong")
+    if control == "shuffled":
+        st = TR.shuffled(st, seed)
+    ticks, per, v = int(genes[28]), 0.0, lambda x: (x - RANDOM[name]) / div  # noqa: E731
+    per = TR.fwd_ops(st, ticks, int((genes[41:45] > 0).sum()))
+    TR.torch.manual_seed(seed)
+    q, batches, tests = TR.agent_curve(TR.Net(st, genes, A.V.ENVS[name][2]), name, float(genes[30]), seed, A.V.life_numbers(seed), c[0] + c[1], per, B, float(genes[57]), ticks)
+    q = [0.0 if x is None else v(x) for x in q]              # too dear for this budget: random actions
+    raw = v(ret)
+    out = dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]), skipped=int(c[2]),
+               calls_s=c[3], live=raw, raw=raw, batches=batches, secs=time.time() - t0, val=float(np.mean(q)), test=float(np.mean(q)), ops_val=per * (tests + batches * 61 * 16), spiking=int(st[8].sum()))
+    return dict(out, **{f"at{k}": float(x) for k, x in enumerate(q)})
 
 
 def np_mean(R):
@@ -132,18 +154,29 @@ def life(th, t, seed, clips, n_val, test, kw, d):
     return out
 
 
+def costs(D, C, T, clips):
+    """The budgets in ops for a task with D channels, C answers, T steps per clip: one unit = forward + backward of one batch of a GRU with 16 units."""
+    from . import train as TR
+    return [b * 3 * clips * TR.gru_ops(D, 16, C, T) for b in BUDGETS]
+
+
 def life_and_training(th, seed, n_val, test, kw, d):
     """Development (its length is a gene), then short training by backprop (its learning rate is a gene). Score: accuracy averaged over fixed TOTAL costs, development + reward + learning +
     training all counted: a net that needs less training, or a cheaper development, scores higher at the small budgets."""
     from . import train as TR
+    kw = dict(kw)
+    control = kw.pop("control", "")
     genes, t0, r, T = A.unpack(th)[1], time.time(), np.random.default_rng([seed, 1]), d["X"].shape[1]
-    st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), int(genes[29])), d["C"], seed & 0x7fffffff, **dict(kw, max_ops=min(kw["max_ops"], max(BUDGETS))))
+    B = costs(d["X"].shape[2], d["C"], T, 32)
+    st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), int(genes[29])), d["C"], seed & 0x7fffffff, **dict(kw, max_ops=max(B)), shuffle_d=control == "wrong")
+    if control == "shuffled":
+        st = TR.shuffled(st, seed)
     i = r.permutation(len(d["yv"]))[:n_val]
     parts = [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else [])
     N = len(st[5])
     ops, batch = TR.fwd_ops(st, T, int((genes[41:45] > 0).sum())), int(genes[51])
     TR.torch.manual_seed(seed & 0x7fffffff)
-    q, steps = TR.budget_curve(TR.Net(st, genes, d["C"]), d, float(genes[30]), seed, c[0] + c[1], ops, BUDGETS, parts, batch)
+    q, steps = TR.budget_curve(TR.Net(st, genes, d["C"]), d, float(genes[30]), seed, c[0] + c[1], ops, B, parts, batch)
     raw = float((A.frozen(parts[0][0], np.arange(len(i)), st, d["C"], 1, genes) == parts[0][1]).mean())
     out = dict(N=N, E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]), skipped=int(c[2]), calls_s=c[3],
                live=raw, raw=raw, batches=steps, secs=time.time() - t0, val=float(q[:, 0].mean()), ops_val=len(BUDGETS) * len(i) * ops + 3 * batch * steps * ops, spiking=int(st[8].sum()))
@@ -256,11 +289,12 @@ def main():
             if a.sample and (it + 1) % a.full_every == 0:
                 q = run([(th, t, sd(10 ** 6, k), a.clips, a.n_val, False, KW) for k, t in enumerate(T)])
                 say(f"all tasks after it {it}: " + " ".join(f"{t} {r['val']:.3f}(N{r['N']:.0f})" for t, r in zip(T, q)))
-        for who, x in (("start", th0), ("final", th)):
+        for who, x, more in (("start", th0, {}), ("final", th, {})) + ((("CONTROL final, wrong dopamine", th, dict(control="wrong")), ("CONTROL final, shuffled wiring", th, dict(control="shuffled"))) if BUDGETS else ()):
             for t in T:
-                q = run([(x, t, 10_000_000 + 1000 * a.seed + s, a.clips, 100000, True, KW) for s in range(a.n_test_dev)])
+                q = run([(x, t, 10_000_000 + 1000 * a.seed + s, a.clips, 1000 if BUDGETS else 100000, True, dict(KW, **more)) for s in range(a.n_test_dev)])
                 mu = lambda k: np.mean([r[k] for r in q])  # noqa: E731
-                say(f"{who} {t} TEST {mu('test'):.3f} sd {np.std([r['test'] for r in q]):.3f} val {mu('val'):.3f} N {mu('N'):.0f} E {mu('E'):.0f} voters {mu('voters'):.0f} groups {mu('groups'):.1f} N/P {mu('N') / A.DIM:.2f} learn/fwd_dev {mu('learn'):.2f} ops {mu('ops'):.2e} clips {mu('clips'):.0f} each {[round(r['test'], 3) for r in q]}")
+                say(f"{who} {t} TEST {mu('test'):.3f} sd {np.std([r['test'] for r in q]):.3f} val {mu('val'):.3f} N {mu('N'):.0f} E {mu('E'):.0f} voters {mu('voters'):.0f} groups {mu('groups'):.1f} N/P {mu('N') / A.DIM:.2f} learn/fwd_dev {mu('learn'):.2f} ops {mu('ops'):.2e} clips {mu('clips'):.0f} each {[round(r['test'], 3) for r in q]}"
+                    + (f" untrained {mu('raw'):.3f} at budgets {[round(mu(f'at{k}'), 3) for k in range(len(BUDGETS))]} spiking {mu('spiking'):.0f} batches {mu('batches'):.0f}" if BUDGETS else ""))
         say("DONE")
 
 

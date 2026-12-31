@@ -185,12 +185,26 @@ Launched 2026-12-31: es.py --tasks std_iris,std_cancer,std_digits,std_arrow,std_
 ## STOPPED: MANY_s0 at it 50, MANY_s1 at it 189 (old rules, no TEST, do not count)
 s1 (random start) stayed at chance on nearly every task for 175 iterations.
 
-## VERSION 7: genome = shared policy + rules of the game, scored on short training after development and on total cost (user direction 2026-12-31)
-New genes (all evolve): trace (how many steps back learning sees, about 1 / (1 - trace)), base_rate / base / neg (global dopamine: speed and share of the running mean taken off, size of
-negative dopamine), own / local (local dopamine), curious, gamma, cap (selfish synapses: most total |weight| into one HN; over it all its synapses shrink together), learn_max (at most 1x forward),
-n0 (starting N), div_off / step_off / cut_off, ticks, dev (clips of development), lr (learning rate of the training). (P: see the run's config line.)
-Fitness on a task: accuracy averaged over fixed TOTAL costs (development + reward + learning + training, 3e7 / 1e8 / 3e8 / 1e9 ops); training = backprop on the grown net's own synapses, no readout added,
-at most 300 batches of 32. Needing less training or a cheaper development scores higher. Bar: GRU from scratch at the same total costs and the same batch limit (`scripts/budget_bar.py`).
-Moving agents: no training by backprop; return over a life with learning on, total ops at most the largest budget. Tasks are weighted by how repeatable the genomes' differences are.
-First look (validation, 2 lives, old genomes with new genes at their start values, budgets 1e8 / 3e8 / 1e9): digits 0.688 / 0.855 / 0.903 (GRU TEST 0.864 / 0.918 / 0.922); recall 0.582 / 0.975 / 0.997 (GRU 1.000 at all). Below the GRU.
-Known tension: a total-cost score favours small N. N is reported every time; budgets grow in later runs if N stays small.
+## VERSION 7: genome = shared policy + rules of the game, scored on short training after development at fixed total cost (user direction 2026-12-31)
+P = 545 policy weights + 58 genes, all in one vector, all evolved together by the ES. Start N 64 (gene n0), no cap on N. N/P is about 0.1 at the start: far from the goal N >> P.
+
+**Evolves (genes, `G0` in game.py explains each):** reward (trace: steps seen by moving agents; trace_clip: across clips; base_rate, base, neg: global dopamine; own, local: local dopamine;
+gamma; curious), selfish synapses (cap), learn_max (at most 1x forward), n0, div_off, die_off, cut_off, type_off, call rates, WIRE number and offers, near, step_off, w_max, HN (leak, 4 response curves,
+adapt, scale, spiking share and threshold), votes (noise, vote_mean, vote_pow, join_said), ticks, messages (2 kinds x 4 routes: forward, backward, near, all; by_weight; rounds), length of development
+(dev, dev_steps), training after it (lr, batch, gain, explore).
+**Logic of reward = part of the shared policy:** RA/RB/RC (global dopamine from 9 numbers), LA (dopamine as one HN sees it, from its own part and vote). Starts at 0 in no genome: random starts draw it.
+**Messages:** what is said is decided by the shared policy (MA); backward messages make a backprop-like rule possible, nothing builds it in.
+**Spiking HNs:** a type per HN, set at birth by a gene and changed by the policy's action TYPE. A synapse costs 1 op per spike, 2 per step from a graded HN.
+
+**Still fixed, with the reason.** Size of the policy (4/8 hidden units), what an HN can observe, 2 message kinds: they set the length of the genome (to be opened next, see below). Limits on step size 10,
+bias 5, leak 6, messages 5, dopamine 10: against number overflow only. Offsets -2 of the gate and of the spread of new weights, observation scales 0.2/0.3: the policy's own evolved bias and weights take their
+place. The cap shrinks synapses in proportion: one form only. Trainer after development (Adam, clipping 1, for agents Q(lambda), 16 copies, 20 steps, gamma 0.99): the same for our nets and the GRU.
+
+**Fitness on a task:** score averaged over three TOTAL costs: development + reward + learning + training. Unit: one training batch of a GRU with 16 units on that task; budgets 5, 15, 50 units. No limit on the number of
+batches. A net whose development alone costs more scores a guess (random actions) there. Standard tasks: accuracy. Moving agents: return of the best actions, 0 = random actions, after training by Q(lambda).
+Tasks are weighted by how repeatable the differences between genomes are.
+**Reported apart:** score before training (raw), every budget, N, N/P, learning cost; CONTROLS at the end: wrong dopamine, shuffled wiring. **Bar:** GRU at the same budgets, size, lr and exploration tuned per task
+(`scripts/budget_bar.py`; the cost of that tuning is not charged to the GRU; the cost of the ES is reported beside our score).
+**Held out:** the 8 old ones and 4 new tasks no genome of ours was selected on: std_most, std_ends, env_catch, env_repeat. Only the last 4 count as clean. Two old genomes and one random policy were run once on std_most, one life pair of the same
+on env_catch, to test the code; nothing was chosen from it.
+Known tension: a score at fixed cost favours small nets. If N stays small the budgets grow in the next run.
