@@ -37,23 +37,50 @@ A new action = a new mix of elementary changes. The P-net picks the kind per HN;
 Every choice (op, place, on/off) is read from a few real numbers: each option has a fixed random 3-number code, the nearest code wins. ES perturbs the numbers, so choices flip.
 No separate mutation, no topology search on the hypernet, no crossover.
 
+## Also in the genome (was missing in the first draft)
+Start N, clips / steps of development, net steps per input, which HNs and synapses are called (a value the programs write, read as a chance), how a kind is picked
+(sampled or largest), P-net curve (from the same ops), order of the four programs inside a learning step, which places are cleared between clips or episodes (one choice per place),
+writer of global places 4-11 (the REWARD program), how votes add up (sum divided by voters^power, as version 7), number -> option (round and wrap, or largest of several places).
+
+## Cost: one reference, nothing can hide
+R = 2 E' + 7 N' ops per net step, counted only over HNs and synapses on a path from an input to a voter. ALL other ops, wherever they run (STEP extras, collect ops, REWARD, idle HNs,
+P-nets, edits, wiring), are learning cost. Learning <= 1x R during development, hard. Goal < 0.1x. A richer HN model is therefore possible but paid for.
+
 ## Still fixed, and why
 - the alphabet: elementary ops, elementary body changes (evolution combines them, it cannot run without an alphabet)
-- locality: an HN touches only itself, its synapses, what collect ops bring and global places
-- the interface: input values, reward, answer = option with the largest summed vote
-- limits: numbers of places, slots, kinds, P-net size (USER: "within limits"); overflow clips; learning <= 1x forward
-- no limit on N or synapses except a machine safety stop, reported whenever it is hit
+- locality: an HN touches only itself, its synapses, what collect ops bring and global places. No program can read an index, a position or an ID.
+- the interface: input values, reward, answer = option with the largest vote. Reward is off for clips at test and in training after development.
+- limits: numbers of places, slots, kinds, P-net size (USER: "within limits"); overflow clips; learning <= 1x R
+- copying synapses to a child is not in the alphabet (inherited wiring is forbidden). Copying HN places is, off at the start.
+- no limit on N or synapses except the machine safety stop: a life ends when its ops pass a limit, and the net is scored as it is then; every hit is counted in the log.
+  Estimate: N 15,000 with 10 synapses each, 16 steps per clip, 50 training batches of 32 clips: 2.5e10 ops, about 0.5 min per life; memory is no problem. To be measured on the real engine.
 
-## Score
-- Training after development: the SAME method as the GRU control: same optimiser, loss, batches, number of steps, clipping, and the same grid and trials for learning rate and batch. No genes for it.
-- Net scored at training steps 0, 5, 15, 50, so short training wins. Learning cost relative to the net's own forward pass is subtracted. Size itself is not charged.
-- Reported next to it: a GRU with the same steps, and a GRU with the same total compute. A win needs both, on TEST, clean held-out tasks included, ES cost shown.
-- Score at step 0 reported separately. P = numbers in use (slots and hidden units that are on). N/P reported.
+## Score (fitness), in the order of CLAUDE.md
+Per task, ranks among the genomes of this iteration, weights fixed before launch: score 1, cost 0.1, N/P 0.05.
+- score: mean accuracy / return after 0, 5, 15, 50 training steps
+- cost: learning cost / R, plus development ops / ops of the 50 training batches
+- N/P: only HNs on a path from an input to a voter count (N'), so idle HNs bring nothing and cost ops
+Every genome gets the same largest development allowance: 640 clips (20 batches), or 6,400 steps for an agent. Using less lowers cost.
+USER order "score, then cost, then N/P" is the reason for the last two terms; it rewards the goal, not a way to reach it.
+
+## Training after development = the control's method
+Same for the grown net and the GRU: backprop through time, Adam, clip 1, same loss, batches and steps. Trained: weights and the constants / HN places STEP reads (the GRU also trains everything).
+Gradient of step (a > b): the usual smooth stand-in; min / max: the larger side; noise: none; fixed for all genomes.
+Inside the ES one shared learning rate and batch for all genomes (no gene). Final results: same grid, same number of trials, chosen on validation, reported on TEST.
+
+## Comparison, both directions
+GRU size, learning rate and batch tuned on validation, sizes up to our ops per batch. Points 0, 5, 15, 50 and 500 steps. Two bars: same steps, same total compute (development included).
+Where our agent sees the reward as input at test, the GRU does too. A win needs both bars, TEST, clean held-out tasks included, ES cost shown. Step 0 reported separately.
+P in use and full genome length both reported with N, N', N/P.
+
+## Controls (declared, final genomes only)
+wrong dopamine; shuffled wiring; idle HNs removed (score must stay the same, shows N' is honest).
 
 ## Start
-STEP starts as weighted sum -> tanh -> output, one action kind each that wires / divides / votes; everything else random and mostly off. No learning rule is given.
+Half of the start genomes: STEP = weighted sum -> tanh -> output, and simple kinds that wire / divide / vote, rest random and mostly off. Other half: everything random. All of it can evolve away.
+No learning rule is given.
 
 ## Open risks
-1. About 1,500-2,500 numbers under ES with 12 pairs: slow. Needs more pairs or more starts.
-2. Random programs mostly do nothing. First cheap check: share of random genomes that beat a guess on the easy pattern tasks, against version 7 starts.
-3. Dividing without use is free if size is not charged: watch whether removing HNs lowers the score (declared CONTROL).
+1. 1,500-2,500 numbers under ES with 12 pairs: slow. N >> P then needs N' far above 15,000.
+2. Random programs mostly do nothing. First cheap check (does not gate the design): share of random genomes above a guess on the pattern tasks, next to version 7 starts.
+3. Choices may flip too rarely or too often under sigma: flips per iteration are logged.
