@@ -1,0 +1,6 @@
+match      C  2 chance 0.513 | WORD4_s1_final 0.491 (N 64 learn 1.16) | WORD2_s0_final 0.479 (N 69 learn 1.35) | rule N300 0.542 | GRU backprop 0.514 | 29s
+recall     C  4 chance 0.256 | WORD4_s1_final 0.318 (N 64 learn 1.61) | WORD2_s0_final 0.503 (N 67 learn 1.04) | rule N300 0.848 | GRU backprop 1.000 | 27s
+order      C  2 chance 0.504 | WORD4_s1_final 0.500 (N 64 learn 1.07) | WORD2_s0_final 0.501 (N 66 learn 1.07) | rule N300 0.867 | GRU backprop 1.000 | 27s
+tmaze      C  2 chance 0.509 | WORD4_s1_final 0.772 (N 64 learn 0.99) | WORD2_s0_final 0.737 (N 67 learn 1.24) | rule N300 1.000 | GRU backprop 1.000 | 37s
+appliance  C 10 chance 0.100 | WORD4_s1_final 0.107 (N 63 learn 1.77) | WORD2_s0_final 0.140 (N 66 learn 0.42) | rule N300 0.483 | GRU backprop 0.560 | 32s
+mnist      C 10 chance 0.115 | WORD4_s1_final 0.096 (N 64 learn 0.58) | WORD2_s0_final 0.148 (N 68 learn 0.29) | rule N300 0.589 | GRU backprop 0.889 | 49s
