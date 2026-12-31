@@ -16,7 +16,7 @@ from . import genome as G
 
 p = argparse.ArgumentParser()
 for n, t, d, h in (("tasks", str, "", "std_x, env_x"), ("points", str, "0,5,15,50", "training steps after which a net is scored"), ("lr_train", float, 1e-2, "training after development: same for all genomes"),
-                   ("iters", int, 300, ""), ("pairs", int, 12, "antithetic pairs"), ("sigma", float, 0.05, ""), ("lr", float, 0.02, "of the ES (Adam)"), ("size", float, 0.35, "length of the choice numbers: smaller = more flips"), ("sample", int, 10, "tasks per iteration"), ("lives", int, 2, "per genome and task"),
+                   ("iters", int, 300, ""), ("pairs", int, 12, "antithetic pairs"), ("sigma", float, 0.012, "start size of the changes; evolves"), ("contest", int, 2, "fresh lives per task when a new genome is compared with its parent"), ("size", float, 0.35, "length of the choice numbers: smaller = more flips"), ("sample", int, 10, "tasks per iteration"), ("lives", int, 2, "per genome and task"),
                    ("n_starts", int, 64, "random start genomes, half with the declared start programs"), ("n_val", int, 300, ""), ("w_cost", float, 0.1, ""), ("w_np", float, 0.05, ""), ("max_ops", float, 2e10, "safety stop, ops per life"),
                    ("n_test_dev", int, 5, ""), ("workers", int, 2, ""), ("seed", int, 0, ""), ("full_every", int, 25, ""), ("out", str, "", "")):
     p.add_argument("--" + n.replace("_", "-"), type=t, default=d, help=h)
@@ -127,6 +127,24 @@ def fitness(q, P, w_cost, w_np):
     return f
 
 
+def change(rng, sigma, n, dim):
+    """n random changes of the genome. Size: sigma x a random factor (so that the size can evolve). Same length whether spread over all numbers, a tenth or a fiftieth of them."""
+    size = sigma * np.exp(0.5 * rng.normal(size=n))
+    share = rng.choice([1.0, 0.1, 0.02], n)
+    return size, np.stack([a * rng.normal(size=dim) * (rng.random(dim) < b) / np.sqrt(b) for a, b in zip(size, share)])
+
+
+def better(R, P, spread, w_cost, w_np):
+    """R[task][genome]; genome 0 is the parent. Mean gain over the parent per task, in units of the spread of the start genomes on that task, and its standard error over tasks. -> gains, errors."""
+    d = np.zeros((len(R), len(P)))
+    for k, q in enumerate(R):
+        for i, r in enumerate(q):
+            d[k, i] = np.clip((r["val"] - q[0]["val"]) / spread[k], -2, 2)
+            if r["above"] > 0 and q[0]["above"] > 0:
+                d[k, i] += w_cost * np.clip(q[0]["cost"] - r["cost"], -1, 1) + w_np * np.clip(np.log2(max(r["eff"], 1) / P[i]) - np.log2(max(q[0]["eff"], 1) / P[0]), -1, 1)
+    return d.mean(0), d.std(0, ddof=1) / np.sqrt(len(R))
+
+
 def main():
     global POINTS, LR
     a = p.parse_args()
@@ -143,13 +161,18 @@ def main():
 
     def run(f, js):
         R = list(pool.map(f, js))
-        k = a.lives if f is lives else 1
-        tot[:] += np.sum([[r["ops"] * k, r["ops_learn"] * k, r["ops_train"] * k] for r in R], 0)
+        k = [j[3] if f is lives else 1 for j in js]
+        tot[:] += np.sum([[r["ops"] * q, r["ops_learn"] * q, r["ops_train"] * q] for q, r in zip(k, R)], 0)
         return R
+
+    def contest(x, it):
+        """All tasks, fresh lives, the same for all genomes in x. -> R[task][genome]"""
+        R = run(lives, [(y, t, sd(it, 1000 + k), a.contest, a.n_val, a.max_ops) for k, t in enumerate(T) for y in x])
+        return [R[k * len(x):(k + 1) * len(x)] for k in range(len(T))]
     with ProcessPoolExecutor(a.workers, mp_context=mp.get_context("fork")) as pool:
         if os.path.exists(ck):
             z = np.load(ck)
-            th, th0, m, v, it0 = z["th"], z["th0"], z["m"], z["v"], int(z["it"]) + 1
+            th, th0, sigma, spread, wins, it0 = z["th"], z["th0"], float(z["sigma"]), z["spread"], int(z["wins"]), int(z["it"]) + 1
             tot[:] = z["tot"]
             say(f"resumed at iteration {it0}")
         else:
@@ -161,29 +184,43 @@ def main():
             ok = [np.mean([x[i]["over"] == 0 for x in q]) for i in range(len(c))]
             say("start weights " + " ".join(f"{t} {x:.2f}" for t, x in zip(T, w)))
             say(f"start: {len(c)} genomes, within the bound: with start programs {np.mean(ok[::2]):.2f}, all random {np.mean(ok[1::2]):.2f}; best with start programs {np.max(s[::2]):.2f}, best all random {np.max(s[1::2]):.2f}; chosen {int(np.argmax(s))} | {time.time() - t0:.0f}s")
-            th = th0 = c[int(np.argmax(s))]
-            m, v, it0 = np.zeros(G.DIM), np.zeros(G.DIM), 0
+            spread = np.array([max(np.std([r["val"] for r in x if r["over"] == 0]), 0.02) for x in q])
+            top = [c[i] for i in np.argsort(-s)[:4]]             # the best four again on fresh lives
+            d, _ = better(contest(top, -1), [G.in_use(G.decode(x)) for x in top], spread, 0, 0)
+            th = th0 = top[int(np.argmax(d))]
+            say("spread " + " ".join(f"{t} {x:.2f}" for t, x in zip(T, spread)) + f" | second look at the best four {np.round(d, 2).tolist()} -> genome {int(np.argsort(-s)[np.argmax(d)])}")
+            sigma, wins, it0 = a.sigma, 0, 0
         for it in range(it0, a.iters):
-            e = np.random.default_rng([a.seed, it, 5]).normal(size=(a.pairs, G.DIM))
-            pop = [th] + [th + s * a.sigma * x for x in e for s in (1, -1)]
+            rng = np.random.default_rng([a.seed, it, 5])
+            size, e = change(rng, sigma, a.pairs, G.DIM)
+            pop = [th] + [th + s * x for x in e for s in (1, -1)]
             dec = [G.decode(x) for x in pop]
             P, base = [G.in_use(r) for r in dec], G.show(dec[0]).replace("\n", ";").split(";")
             flips = np.mean([sum(x.split("(")[0] != y.split("(")[0] for x, y in zip(base, G.show(r).replace("\n", ";").split(";"))) for r in dec[1:]])
-            now = [T[k] for k in np.sort(np.random.default_rng([a.seed, it, 9]).permutation(len(T))[:a.sample or len(T)])]
-            R = run(lives, [(x, t, sd(it, k), a.lives, a.n_val, a.max_ops) for k, t in enumerate(now) for x in pop])     # one queue for all tasks: no waiting between them
-            R = [R[k * len(pop):(k + 1) * len(pop)] for k in range(len(now))]
+            kk = np.sort(np.random.default_rng([a.seed, it, 9]).permutation(len(T))[:a.sample or len(T)])
+            R = run(lives, [(x, T[k], sd(it, k), a.lives, a.n_val, a.max_ops) for k in kk for x in pop])     # one queue for all tasks: no waiting between them
+            R = [R[k * len(pop):(k + 1) * len(pop)] for k in range(len(kk))]
             w = np.array([signal(q[1:]) for q in R])
             f = np.sum([c * fitness(q[1:], P[1:], a.w_cost, a.w_np) for c, q in zip(w, R)], 0) / max(w.sum(), 1e-9)
-            g = ((f[::2] - f[1::2])[:, None] * e).mean(0) / a.sigma
-            m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
-            th = th + a.lr * (m / (1 - 0.9 ** (it + 1))) / (np.sqrt(v / (1 - 0.99 ** (it + 1))) + 1e-8)
-            th = G.rescale(th, a.size)
-            np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, m=m, v=v, it=it, tot=tot)
+            h = f[::2] - f[1::2]
+            step = (h[:, None] * e).sum(0) / max(np.abs(h).sum(), 1e-9)      # changes weighted by the returns
+            best = int(np.argmax(f))
+            new = [th, th + step, th + 3 * step, pop[1 + best]] + ([th0] if (it + 1) % 10 == 0 else [])
+            new = [G.rescale(x, a.size) for x in new]
+            Pn, Q = [G.in_use(G.decode(x)) for x in new], contest(new, it)
+            d, se = better(Q, Pn, spread, a.w_cost, a.w_np)
+            i = 1 + int(np.argmax(d[1:4]))
+            win = i if d[i] > se[i] and d[i] > 0 else 0          # the parent stays unless a new genome is better on fresh lives, on all tasks, by more than the error
+            th, wins = new[win], wins + (win > 0)
+            good = np.argsort(-f)[:max(1, a.pairs // 2)] // 2    # the size of the changes evolves: towards the sizes of the best quarter
+            sigma = float(np.clip(sigma * np.exp(0.5 * np.log(size[good] / sigma).mean()), 0.002, 0.05))
+            np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, sigma=sigma, spread=spread, wins=wins, it=it, tot=tot)
             os.replace(ck[:-4] + "_tmp.npz", ck)
-            z = [r for q in R for r in q]
-            say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(now, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R) + " weights " + "/".join(f"{x:.2f}" for x in w)
-                + " | centre N " + "/".join(f"{q[0]['N']:.0f}" for q in R) + " eff " + "/".join(f"{q[0]['eff']:.0f}" for q in R) + " E " + "/".join(f"{q[0]['E']:.0f}" for q in R) + " learn " + "/".join(f"{q[0]['learn']:.2f}" for q in R)
-                + f" P {P[0]} | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} flips {flips:.1f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
+            z, q = [r for q in R for r in q], [x[win] for x in Q]
+            say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best one {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best one')[win]}, {wins} wins"
+                + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
+                + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
+            say(f"   genome {it} P {Pn[win]} task score(at0,at last)/N/learn " + " ".join(f"{t} {r['val']:.2f}({r['at0']:.2f},{r['at' + str(len(POINTS) - 1)]:.2f})/{r['N']:.0f}/{r['learn']:.2f}" for t, r in zip(T, q)))
             if (it + 1) % a.full_every == 0:
                 say(f"rules after it {it}:\n" + G.show(G.decode(th)))
         for who, x, ctl in (("start", th0, ""), ("final", th, ""), ("CONTROL wrong dopamine, final", th, "wrong"), ("CONTROL shuffled wiring, final", th, "shuffled"), ("CONTROL idle HNs removed, final", th, "idle")):

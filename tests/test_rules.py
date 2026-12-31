@@ -104,3 +104,13 @@ def test_fast_sum_is_the_same_sum():
             assert torch.allclose(a, b, rtol=1e-4, atol=1e-4)
     x0[0, j[0]] = float("nan")
     assert torch.isnan(T.Sum.apply(x0, w0[k[0]], *k[1:])).any()
+
+
+def test_parent_stays_unless_better():
+    from evo_devo_net.rules import es, genome as Gn
+    size, e = es.change(np.random.default_rng(0), 0.01, 60, Gn.DIM)
+    L = np.linalg.norm(e, axis=1) / size / np.sqrt(Gn.DIM)
+    assert L.min() > 0.6 and L.max() < 1.4                    # same length, spread over many or few numbers
+    r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0)  # noqa: E731
+    d, se = es.better([[r(0.5), r(0.5 + x), r(0.5)] for x in (0.1, 0.12, 0.08, 0.1)], [100, 100, 100], [0.1] * 4, 0.1, 0.05)
+    assert d[0] == 0 and d[2] == 0 and abs(d[1] - 1) < 1e-6 and d[1] > se[1]

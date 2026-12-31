@@ -1,0 +1,22 @@
+0
+seed 0 centre {'iris': 0.7, 'cancer': 0.87, 'digits': 0.49, 'gunpoint': 0.75, 'tmaze': 0.49, 'cliff': 17.96, 'cartpole': 6.25, 'darkroom': 1.74, 'forage': 0.71}
+  sigma 0.05 share of numbers 1.0: length 2.99 mean change -1.23 best -0.59 better than centre 0/12 worse 12/12
+  sigma 0.02 share of numbers 1.0: length 1.19 mean change -0.54 best +0.57 better than centre 2/12 worse 10/12
+  sigma 0.01 share of numbers 1.0: length 0.60 mean change -0.09 best +0.42 better than centre 7/12 worse 5/12
+  sigma 0.005 share of numbers 1.0: length 0.30 mean change -0.04 best +0.53 better than centre 5/12 worse 6/12
+  sigma 0.05 share of numbers 0.1: length 0.94 mean change -0.37 best +0.23 better than centre 4/12 worse 7/12
+  sigma 0.05 share of numbers 0.02: length 0.42 mean change +0.20 best +0.63 better than centre 9/12 worse 3/12
+seed 1 centre {'iris': 0.77, 'cancer': 0.77, 'digits': 0.45, 'gunpoint': 0.7, 'tmaze': 0.77, 'cliff': 16.72, 'cartpole': 2.83, 'darkroom': 1.65, 'forage': 7.92}
+  sigma 0.05 share of numbers 1.0: length 2.99 mean change -1.09 best +0.08 better than centre 1/12 worse 11/12
+  sigma 0.02 share of numbers 1.0: length 1.19 mean change -0.32 best +0.21 better than centre 2/12 worse 9/12
+  sigma 0.01 share of numbers 1.0: length 0.60 mean change -0.17 best +0.31 better than centre 4/12 worse 7/12
+  sigma 0.005 share of numbers 1.0: length 0.30 mean change -0.12 best +0.22 better than centre 2/12 worse 8/12
+  sigma 0.05 share of numbers 0.1: length 0.94 mean change -0.27 best +0.65 better than centre 3/12 worse 9/12
+  sigma 0.05 share of numbers 0.02: length 0.42 mean change -0.26 best +0.12 better than centre 2/12 worse 8/12
+END
+
+real	21m3.338s
+user	83m1.753s
+sys	0m7.908s
+
+[exited with code 0]
