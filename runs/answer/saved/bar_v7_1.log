@@ -18,3 +18,7 @@ order GRU H 8 lr 0.1 val 0.995 TEST 0.996 at budgets [0.993, 0.997, 1.0] | 8s
 tmaze GRU H 8 lr 0.1 val 1.000 TEST 1.000 at budgets [1.0, 1.0, 1.0] | 8s
 most GRU H 8 lr 0.1 val 0.935 TEST 0.932 at budgets [0.919, 0.936, 0.942] | 8s
 ends GRU H 8 lr 0.01 val 0.511 TEST 0.500 at budgets [0.496, 0.503, 0.502] | 9s
+mnist GRU H 8 lr 0.1 val 0.601 TEST 0.604 at budgets [0.422, 0.673, 0.716] | 12s
+fashion GRU H 8 lr 0.03 val 0.625 TEST 0.603 at budgets [0.485, 0.613, 0.709] | 12s
+gsc GRU H 8 lr 0.03 val 0.190 TEST 0.111 at budgets [0.025, 0.112, 0.196] | 10s
+shd GRU H 8 lr 0.1 val 0.141 TEST 0.159 at budgets [0.091, 0.134, 0.25] | 24s

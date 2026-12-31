@@ -1,2 +1,7 @@
 env_doorkey6 GRU H 8 lr 0.003 explore 0.03 val -0.089 TEST -0.089 at budgets [-0.089, -0.089, -0.089] | 79s
 env_tmaze GRU H 8 lr 0.03 explore 0.03 val 0.729 TEST -0.381 at budgets [-0.349, -0.413, -0.38] | 63s
+env_darkroom GRU H 8 lr 0.1 explore 0.03 val 16.991 TEST 0.307 at budgets [-0.516, 0.39, 1.046] | 60s
+env_forage GRU H 8 lr 0.1 explore 0.03 val 26.912 TEST 0.728 at budgets [0.46, 1.387, 0.335] | 63s
+env_catch GRU H 8 lr 0.01 explore 0.03 val 0.928 TEST 0.012 at budgets [0.074, -0.03, -0.009] | 55s
+env_deepsea GRU H 8 lr 0.03 explore 0.3 val 0.992 TEST 0.164 at budgets [0.332, -0.001, 0.162] | 56s
+env_bandit GRU H 32 lr 0.01 explore 0.3 val 0.164 TEST 0.048 at budgets [0.098, 0.121, -0.076] | 61s
