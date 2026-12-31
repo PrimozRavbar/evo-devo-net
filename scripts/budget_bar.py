@@ -29,13 +29,13 @@ for t in sys.argv[3].split(","):
     d, t0, best = S.DATA["std_" + t], time.time(), None
     T, D = d["X"].shape[1:]
     B = S.costs(D, d["C"], T, 32)
-    for H in (8, 16, 32, 64):
-        for lr in (3e-3, 1e-2, 3e-2, 1e-1):
+    for H in (4, 8, 16, 32):
+        for lr, batch in [(lr, b) for lr in (1e-2, 3e-2, 1e-1, 3e-1) for b in (8, 32)]:
             q = []
             for s in range(seeds):
                 TR.torch.manual_seed(s)
-                q.append(TR.budget_curve(TR.GRU(D, d["C"], H), d, lr, s, 0.0, TR.gru_ops(D, H, d["C"], T), B, [(d["Xv"][:300], d["yv"][:300]), (d["Xt"][:1000], d["yt"][:1000])])[0])
+                q.append(TR.budget_curve(TR.GRU(D, d["C"], H), d, lr, s, 0.0, TR.gru_ops(D, H, d["C"], T), B, [(d["Xv"][:300], d["yv"][:300]), (d["Xt"][:1000], d["yt"][:1000])], batch)[0])
             q = np.mean(q, 0)
             if best is None or q[:, 0].mean() > best[0][:, 0].mean():
-                best = q, H, lr
-    print(f"{t} GRU H {best[1]} lr {best[2]} val {best[0][:, 0].mean():.3f} TEST {best[0][:, 1].mean():.3f} at budgets {np.round(best[0][:, 1], 3).tolist()} | {time.time() - t0:.0f}s", flush=True)
+                best = q, H, lr, batch
+    print(f"{t} GRU H {best[1]} lr {best[2]} batch {best[3]} val {best[0][:, 0].mean():.3f} TEST {best[0][:, 1].mean():.3f} at budgets {np.round(best[0][:, 1], 3).tolist()} | {time.time() - t0:.0f}s", flush=True)
