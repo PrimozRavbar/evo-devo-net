@@ -8,8 +8,8 @@ S.BUDGETS, seeds = [float(x) for x in sys.argv[1].split(",")], int(sys.argv[2])
 def agent_bar(t):
     e, D, A, _, div = V.ENVS[t]
     t0, best, B = time.time(), None, S.costs(D, A, 1, 320)
-    for H in (16, 32, 64):
-        for lr in (1e-3, 3e-3, 1e-2):
+    for H in (8, 16, 32, 64):
+        for lr in (3e-3, 1e-2, 3e-2, 1e-1):
             for ex in (0.03, 0.1, 0.3):
                 def go(s):
                     TR.torch.manual_seed(s)
@@ -29,8 +29,8 @@ for t in sys.argv[3].split(","):
     d, t0, best = S.DATA["std_" + t], time.time(), None
     T, D = d["X"].shape[1:]
     B = S.costs(D, d["C"], T, 32)
-    for H in (16, 32, 64):
-        for lr in (3e-3, 1e-2, 3e-2):
+    for H in (8, 16, 32, 64):
+        for lr in (3e-3, 1e-2, 3e-2, 1e-1):
             q = []
             for s in range(seeds):
                 TR.torch.manual_seed(s)
