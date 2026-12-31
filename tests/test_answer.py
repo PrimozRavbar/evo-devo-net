@@ -11,7 +11,7 @@ def life(**k):
 def test_repeatable_and_consistent():
     a, b = life()[2], life()[2]
     assert all(np.array_equal(p, q) for p, q in zip(a[0], b[0]))
-    src, tgt, w, _, vote, bb, _, _ = a[0]
+    src, tgt, w, _, vote, bb = a[0][:6]
     assert len(set(zip(src.tolist(), tgt.tolist()))) == len(w)
     assert len(w) and src.max() < 6 + len(bb) and tgt.max() < len(bb) and tgt.min() >= 0 and vote.max() < 3
 
@@ -29,15 +29,24 @@ def test_learn_bound():
 
 def test_frozen_matches_forward():
     X, y, (st, c, h) = life()
-    src, tgt, w, _, vote, b, la, _ = st
+    src, tgt, w, _, vote, b, la, _, _, va, mm = st
     a, D, N = 1 / (1 + np.exp(-la)), 6, len(b)
-    out = A.frozen(X, np.arange(10), st, 3, 1, 0.3)
+    g = np.r_[np.zeros(8), 0.3, 0.6, 0.8]
+    out = A.frozen(X, np.arange(10), st, 3, 1, g)
     W = np.zeros((N, D + N)); np.add.at(W, (tgt, src), w)          # noqa: E702
     for q in range(10):
         x, m = np.zeros(N), 0
         for u in X[q]:
-            x = x + a * (np.tanh(W @ np.r_[u, x] + b) - x)
+            x = x + a * (np.tanh(W @ ((np.r_[u, x] - 0.6 * mm) * (va + 1e-3) ** -0.4) + b) - x)
             m = m + x / len(X[q])
         x = 0.7 * x + 0.3 * m
         v = [x[vote == k].mean() if (vote == k).any() else -9 for k in range(3)]
         assert out[q] == int(np.argmax(v))
+
+
+def test_old_genome_is_padded():
+    old = A.DIM - 31                                             # one observation (4 + 4 + 3 weights), two genes and two outputs (18 weights) fewer
+    th = np.random.default_rng(1).normal(size=old)
+    W, g = A.unpack(A.pad(th))
+    assert np.array_equal(W[0][:, :14].ravel(), th[:56]) and (W[0][:, 14] == 0).all() and g[9] == g[10] == 0 and np.array_equal(A.pad(th)[A.P:A.P + 9], th[-9:])
+    assert W[6].shape == (12, 9) and W[6][11, 8] == -60 and np.array_equal(W[6][:10].ravel(), th[-99:-9])

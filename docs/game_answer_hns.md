@@ -106,3 +106,16 @@ LEARNS 2/2, PASS 0/2 (below bar (a) on words). Learn/fwd 1.3-2.0, N/P 0.17. gsc_
 patc_4_8 / word_2 / word_3: start 0.741 / 0.774 / 0.573, final 0.873 / 0.799 / 0.621 (N 64, learn/fwd 0.83-2.0), wrong dopamine word_2 0.493, bar (a) N 64 0.977 / 0.837 / 0.717 (learn/fwd 0.12-0.26). LEARNS, does not pass.
 GROW_s1 was STOPPED at iteration 3 (launch mistake): +4 on DIVIDE gave this genome no division (N 64-67), so growth could not be selected. N of six perturbed start genomes: +5 65-69, +6 69-76, +7 79-127, +8 168-80,945.
 Relaunched as GROW_s1b with --div-up 7.5, all else as declared. GROW_s1's log is kept.
+
+## GROW_s0 result: FAILED (TEST, 40 lives)
+pat_2_30 / pat_2_100 / word_3: start 0.870 / 0.675 / 0.626 (N 148-213), final 0.937 / 0.704 / 0.590 (N 88-107, 81-87 of them voting). word_3 fell and N shrank below P: neither LEARNS nor GROWS.
+Likely reason: nearly all HNs vote, so there are no silent feature HNs, and these tasks can be answered well enough by weighted sums of the inputs.
+
+## DEEP runs (version 5 rules, now in `evo_devo_net/answer/`): tasks that need silent HNs, from random policies
+New task `patl_<C>_<K>_<d>`: as pat_, but the K prototypes lie in d random directions of the 40 channels, so weighted sums of the inputs cannot answer.
+patl_2_30_4, 3,000 clips: genomes that let all HNs vote 0.634 (WORD4_s1, N 64), 0.613 (GROW_s0, N 94) (validation, 8 lives); hand-set policy (CONTROL) N 64 / 300 / 1000 0.663 / 0.684 / 0.726;
+bar (a) (CONTROL, TEST) 0.717 / 0.757 / 0.770.
+`python -m evo_devo_net.answer.es --tasks pat_2_8,patl_2_12_3,patl_2_30_4 --clips 2000 --max-ops 2e9 --pairs 16 --iters 100 --workers 2 --seed 60 (61) --out runs/answer/DEEP_s0 (_s1)`
+Random policies at the start (48, best by validation), 8 lives. Declared before launch, on TEST: LEARNS = above chance + 0.10 on all three tasks, and within 0.05 of chance with the wrong dopamine.
+GROWS = mean N above P + genes (413) on at least one task, and there better than itself with DIVIDE off (offset -60), same lives and budget.
+PASS = LEARNS, GROWS and above bar (a) (same lives, 2,000 clips) at N 64 and at its own N, in both seeds.

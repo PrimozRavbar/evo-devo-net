@@ -21,6 +21,8 @@ p.add_argument("--n-test-dev", type=int, default=10)
 p.add_argument("--workers", type=int, default=3)
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--init", default="", help="checkpoint of an earlier run: start from its final genome instead of random policies")
+p.add_argument("--div-up", type=float, default=0.0, help="added once to the start genome's DIVIDE offset (an ordinary evolvable weight)")
+p.add_argument("--lives", type=int, default=8, help="lives per genome on a pattern or word task")
 p.add_argument("--print-every", type=int, default=1)
 p.add_argument("--out", required=True, help="run path without extension")
 DATA, LIVES = {}, 8                                         # LIVES: lives per genome on a pattern task (cheap)
@@ -38,9 +40,11 @@ def load(t):
 def pattern_task(t, seed, clips, n_val, test):
     """pat_<C>_<K>: every life has its own K random prototypes (40 channels, 10 steps held) + noise, and its own random prototype -> answer table with C
     answers. Nothing can be known beforehand, so a net scores above 1 / C only by learning from the reward in its life."""
-    C, K = map(int, t.split("_")[1:])
+    C, K, *low = map(int, t.split("_")[1:])
     r = np.random.default_rng([seed, 3 + test])
     proto, lab = r.normal(size=(K, 40)), r.permutation(np.arange(K) % C)
+    if low:                                                  # patl_<C>_<K>_<d>: prototypes in d random directions: no weighted sum of the inputs can answer
+        proto = proto[:, :low[0]] @ np.random.default_rng([seed, 11]).normal(size=(low[0], 40)) / np.sqrt(low[0])
     common = np.random.default_rng([seed, 9]).uniform(0.5, 1.5, 40)
 
     def draw(n):
@@ -88,16 +92,16 @@ def np_mean(R):
 
 def life(th, t, seed, clips, n_val, test, kw, d):
     th = A.pad(th)
-    q_mean = A.unpack(th)[1][8]
+    genes = A.unpack(th)[1]
     n_val, t0, r = min(n_val, len(d["yv"])), time.time(), np.random.default_rng([seed, 1])
     st, c, h = A.develop(th, d["X"], d["y"], r.integers(0, len(d["y"]), clips), d["C"], seed & 0x7fffffff, **kw)
     out = dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]),
                skipped=int(c[2]), calls_s=c[3], live=float(h[-1, 0] / max(h[-1, 1], 1)), secs=time.time() - t0)
     i = r.permutation(len(d["yv"]))[:n_val]
-    out["val"] = float((A.frozen(d["Xv"], i, st, d["C"], 1, q_mean) == d["yv"][i]).mean())
-    out["ops_val"] = n_val * d["X"].shape[1] * (2.0 * out["E"] + 5.0 * out["N"])
+    out["val"] = float((A.frozen(d["Xv"], i, st, d["C"], 1, genes) == d["yv"][i]).mean())
+    out["ops_val"] = n_val * d["X"].shape[1] * (2.0 * out["E"] + 7.0 * out["N"] + 2.0 * d["X"].shape[2])
     if test:
-        out["test"] = float((A.frozen(d["Xt"], np.arange(len(d["yt"])), st, d["C"], 1, q_mean) == d["yt"]).mean())
+        out["test"] = float((A.frozen(d["Xt"], np.arange(len(d["yt"])), st, d["C"], 1, genes) == d["yt"]).mean())
     return out
 
 
@@ -106,13 +110,23 @@ def need(t):
         load(g)
 
 
+def begin(path, div_up):
+    """Start genome from an earlier run: genes and outputs it did not have get their start value 0; DIVIDE offset raised by div_up."""
+    x = A.pad(np.load(path)["th"])
+    x = np.where(x > -50, x, 0.0)
+    x[A.P - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
+    return x
+
+
 def ranks(v):
     v = np.asarray(v)
     return np.array([(v < x).mean() + (v == x).mean() / 2 for x in v]) - 0.5       # ties share a rank
 
 
 def main():
+    global LIVES
     a = p.parse_args()
+    LIVES = a.lives
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
     assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
@@ -136,7 +150,7 @@ def main():
             say(f"resumed at iteration {it0}")
         else:
             say("config " + json.dumps(vars(a)) + f" P {A.P} genes {len(A.GENES)}")
-            c = [np.where(np.arange(A.DIM) < A.P + 8, A.pad(np.load(a.init)["th"]), 0.0)] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
+            c = [begin(a.init, a.div_up)] if a.init else [A.start([a.seed, q]) for q in range(a.n_starts)]
             s = np.mean([[r["val"] for r in run([(x, t, sd(-1, k), a.clips, a.n_val, False, KW) for x in c])] for k, t in enumerate(T)], 0)
             if a.init:
                 q = np.load(a.init)
