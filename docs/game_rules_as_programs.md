@@ -97,9 +97,13 @@ No learning rule is given.
 ## Built 2026-12-31: evo_devo_net/rules/ (genome.py, engine.py, train.py, es.py), tests/test_rules.py (27 pass)
 Differences from the page above: genome length 3,538, P in use about 1,200 at the start. Extra op `copy`. `sum` ops bring their value unscaled.
 - An action, child or new synapse that the learning allowance cannot pay for does not happen (from a random HN on). This also stops runaway growth inside one step.
-- A net over the bound (learning / R > 1.01) scores below every net within it, worse the further it is over; in TEST it scores a guess.
+- A net over the bound (learning / R > 1.01) scores below every net within it, worse the further it is over; in TEST it scores a guess (1 / options; worst return for agents).
 - Option voted for = place 2 rounded down, wrapped at the number of options, < 0 none (fixed interface, not a choice of the genome). HN place 3 (read only): was my option answered.
 - Start credit: 32 clips / 640 agent steps of a GRU-16 forward pass, fading to 0 at half of the development.
 - Vote gain at the start of training 5, exploration in training 0.1, learning rate 0.01, batch 32: same for all genomes. Slope of `step`: smooth stand-in.
-- In the ES only: a net whose answer depends on no HN's output is scored once, untrained.
+- In the ES only: a net whose answer depends on no HN's output is scored once, untrained; logged as `dead`.
 - Safety stop 2e10 ops per life.
+- Choice numbers are rescaled to length 0.35 after every ES update (only their direction matters), so new instructions can always still switch on.
+- Kinds: writing a place can be off; it writes value + spread x noise, all in the genome.
+- Fixed with reasons: HN place 3 (its option was answered or not: local outcome, part of the interface, may be ignored); start credit (an empty net has no forward pass to pay from);
+  4 P-net outputs, 4 curves, 4 source types (alphabet and limits; kinds and programs combine them).

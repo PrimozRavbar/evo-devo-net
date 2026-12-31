@@ -13,7 +13,7 @@ ALLOWED = dict(STEP=COMMON + [OP[x] for x in ("in", "out", "near", "all", "glob"
 SLOTS = dict(STEP=10, REWARD=16, HN=24, SYN=12)
 OWN = dict(STEP=HP, HN=HP, REWARD=GP, SYN=SP)                # places a program writes
 ROW = 3 * 4 + 2                                              # op, place written, two places read, two constants
-KROW = 1 + 1 + HP + 1 + 1 + 4 + 2 + 5 + 5                    # one action kind, see decode
+KROW = 1 + 1 + HP + 1 + 1 + 4 + 2 + 5 + 7                    # one action kind, see decode
 MISC = ("n0", "dev", "dev_steps", "ticks", "call_a", "call_b", "tgt_a", "tgt_b", "src_a", "src_b", "sampled", "vote_pow", "near", "noise", "cut_b")
 SHAPES = [(n, (k, ROW)) for n, k in SLOTS.items()] + [("KINDS", (KINDS, KROW)), ("order", (4,)), ("misc", (len(MISC),)), ("call_p", (3,)), ("tgt_p", (3,)), ("src_p", (3,)), ("curve", (3,)),
           ("reset", (HP,)), ("birth", (HP,)), ("sbirth", (SP,)),
@@ -59,7 +59,7 @@ def decode(th):
     k = part(th, "KINDS")
     e = np.exp(k[:, 20:24] - k[:, 20:24].max(1, keepdims=True))
     out["kinds"] = np.c_[k[:, 0], np.floor(np.exp(np.clip(k[:, 1], -5, 6))), k[:, 2:18] > 0, k[:, 18] > 0, np.floor(np.exp(np.clip(k[:, 19], -5, 8))), np.cumsum(e / e.sum(1, keepdims=True), 1),
-                         k[:, 24], np.exp(np.clip(k[:, 25], -20, 3)), [pick(r[26:29], "S") for r in k], k[:, 29], k[:, 30] > 0, [pick(r[31:34], "H") for r in k], k[:, 34], k[:, 35] > 0]
+                         k[:, 24], np.exp(np.clip(k[:, 25], -20, 3)), [pick(r[26:29], "S") for r in k], k[:, 29], k[:, 30] > 0, [pick(r[31:34], "H") for r in k], k[:, 34], k[:, 35] > 0, k[:, 36] > 0, np.exp(np.clip(k[:, 37], -20, 4))]
     out["order"] = np.argsort(part(th, "order"), kind="stable")
     m = dict(zip(MISC, part(th, "misc")))
     big = lambda v, lo, hi: float(np.clip(np.round(np.exp(min(v, 25.0))), lo, hi))  # noqa: E731
@@ -112,9 +112,9 @@ def start(seed, plain=False):
         part(th, n)[:] = np.where(np.arange(KHID) < 4, 0.3, -0.3)
     k = part(th, "KINDS")
     k[:, 1], k[:, 18], k[:, 19], k[:, 30], k[:, 25] = -0.5, -0.5, -0.5, -0.5, -1.0     # kinds do little at first
-    k[:, 2:18] = -0.5
+    k[:, 2:18], k[:, 36], k[:, 37] = -0.5, -0.5, -3.0
     if plain:
-        k[:, 1] += r.normal(size=KINDS); k[:, 18] += 0.3 * r.normal(size=KINDS); k[:, 19] += 2.5 * r.normal(size=KINDS)  # noqa: E702
+        k[:, 1] += r.normal(size=KINDS); k[:, 18] += 0.3 * r.normal(size=KINDS); k[:, 36] += r.normal(size=KINDS); k[:, 37] += 2 * r.normal(size=KINDS); k[:, 19] += 2.5 * r.normal(size=KINDS)  # noqa: E702
         return th
     part(th, "birth")[2] = -1.0                              # a new HN does not vote
     put(th, "STEP", 0, "in", 5, 0, 0)
@@ -123,6 +123,23 @@ def start(seed, plain=False):
     part(th, "STEP")[3:, :3] = CODES["op"][0]
     k[0, 19], k[0, 0] = 2.4, 1.5                             # wires 11
     k[1, 1], k[1, 0] = 0.2, -1.5                             # divides
-    for q in (2, 3, 4, 5):                                   # votes: writes a random number into the option place
-        k[q, 30], k[q, 31:34], k[q, 34], k[q, 35], k[q, 0] = 0.5, CODES["H"][2], q - 2 + 0.5, -0.5, 0.0
+    for q in (2, 3, 4, 5):                                   # votes: writes a random number into the option place (wrapped at the number of options)
+        k[q, 31:34], k[q, 34], k[q, 35], k[q, 36], k[q, 37], k[q, 0] = CODES["H"][2], 25.0, -0.5, 0.5, 2.0, 0.0
+    return th
+
+
+def _choices():
+    """Where the 3-number choices sit in the vector."""
+    i = [AT[n][0] + q * ROW + 3 * k for n in SLOTS for q in range(SLOTS[n]) for k in range(4)] + [AT["KINDS"][0] + q * KROW + k for q in range(KINDS) for k in (26, 31)]
+    i += [AT[n][0] for n in ("call_p", "tgt_p", "src_p", "curve")] + [AT[n][0] + 3 * q for n in ("Hin", "Hto", "Sin", "Sto") for q in range(AT[n][2][0])]
+    return np.array(i)[:, None] + np.arange(3)
+
+
+CH = _choices()
+
+
+def rescale(th, size):
+    """Only the direction of a choice matters, so its length is free: kept at `size`, so ES steps can always still flip it. Changes no rule."""
+    th = th.copy()
+    th[CH] *= size / np.maximum(np.linalg.norm(th[CH], axis=1, keepdims=True), 1e-9)
     return th

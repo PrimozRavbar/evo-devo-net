@@ -15,7 +15,7 @@ from . import genome as G
 
 p = argparse.ArgumentParser()
 for n, t, d, h in (("tasks", str, "", "std_x, env_x"), ("points", str, "0,5,15,50", "training steps after which a net is scored"), ("lr_train", float, 1e-2, "training after development: same for all genomes"),
-                   ("iters", int, 300, ""), ("pairs", int, 12, "antithetic pairs"), ("sigma", float, 0.05, ""), ("lr", float, 0.02, "of the ES (Adam)"), ("sample", int, 10, "tasks per iteration"), ("lives", int, 2, "per genome and task"),
+                   ("iters", int, 300, ""), ("pairs", int, 12, "antithetic pairs"), ("sigma", float, 0.05, ""), ("lr", float, 0.02, "of the ES (Adam)"), ("size", float, 0.35, "length of the choice numbers: smaller = more flips"), ("sample", int, 10, "tasks per iteration"), ("lives", int, 2, "per genome and task"),
                    ("n_starts", int, 64, "random start genomes, half with the declared start programs"), ("n_val", int, 300, ""), ("w_cost", float, 0.1, ""), ("w_np", float, 0.05, ""), ("max_ops", float, 2e10, "safety stop, ops per life"),
                    ("n_test_dev", int, 5, ""), ("workers", int, 2, ""), ("seed", int, 0, ""), ("full_every", int, 25, ""), ("out", str, "", "")):
     p.add_argument("--" + n.replace("_", "-"), type=t, default=d, help=h)
@@ -47,15 +47,25 @@ def life(th, t, seed, n_val, max_ops, test=False, control=""):
             src[k] = q.permutation(len(H))[:len(k)]
         o = (H, S[q.permutation(len(S))], src, tgt, *o[4:])
     ratio = c[1] / max(c[0], 1.0)
-    out = dict(N=len(H) - D, path=int(c[6]), E=len(src), voters=int((H[D:, 2] >= 0).sum()), learn=ratio, ops=c[0], ops_learn=c[1], stopped=c[7], clips=c[5], eff=0.0, cost=ratio, ops_train=0.0, above=0.0, over=float(ratio > 1.01))
+    out = dict(N=len(H) - D, path=int(c[6]), E=len(src), voters=int((H[D:, 2] >= 0).sum()), learn=ratio, ops=c[0], ops_learn=c[1], stopped=c[7], clips=c[5], eff=0.0, dead=0.0, removed=0, cost=ratio, ops_train=0.0, above=0.0, over=float(ratio > 1.01))
     if out["over"] and not test:
         out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, secs=time.time() - t0)
         return out
     net = T.Net(o, r, C, D)
+    if control == "idle":                                    # the HNs that together give the last 1% of all pull on the answers are cut off and lose their vote
+        e = T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:64],)), each=True)
+        z = np.argsort(e)
+        out_ = np.zeros(len(H), bool)
+        out_[D + z[np.cumsum(e[z]) <= 0.01 * e.sum()]] = True
+        keep = ~(out_[src] | out_[D + tgt])
+        H = H.copy()
+        H[out_, 2] = -1
+        src, tgt, o = src[keep], tgt[keep], (H, S[keep], src[keep], tgt[keep], *o[4:])
+        net, out["removed"] = T.Net(o, r, C, D), int(out_.sum())
     e_ops = (2.0 * len(src) + sum(E.COST[q[0]] for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
     pts = POINTS
     if not test and T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:64],))) == 0:
-        pts = [0]                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
+        pts, out["dead"] = [0], 1.0                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
     if env:
         L = V.life_numbers(seed)
         q, b, tests = T.agent_curve(net, name, LR, seed, L, 0, 1, [x * 61 * 16 for x in pts], 0.1, 1)
@@ -70,7 +80,7 @@ def life(th, t, seed, n_val, max_ops, test=False, control=""):
     out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=ratio + (c[0] + c[1]) / max(50 * batch * e_ops, 1.0), secs=time.time() - t0)
     out["above"] = float(out["val"] > chance)
     if test:
-        out["test"] = low if out["over"] else q[:, -1].mean()     # over the bound: a guess, in the test as well
+        out["test"] = (low if env else 1 / C) if out["over"] else q[:, -1].mean()     # over the bound: a guess, in the test as well
     return out
 
 
@@ -131,7 +141,7 @@ def main():
             say(f"resumed at iteration {it0}")
         else:
             say("config " + json.dumps(vars(a)) + f" genome {G.DIM}")
-            c = [G.start([a.seed, q], q % 2 == 1) for q in range(a.n_starts)]
+            c = [G.rescale(G.start([a.seed, q], q % 2 == 1), a.size) for q in range(a.n_starts)]
             q = [run(lives, [(x, t, sd(-1, k), a.lives, a.n_val, a.max_ops) for x in c]) for k, t in enumerate(T)]
             w = np.array([signal(x) for x in q])
             s = np.sum([y * ranks([r["val"] for r in x]) for x, y in zip(q, w)], 0)
@@ -154,20 +164,21 @@ def main():
             g = ((f[::2] - f[1::2])[:, None] * e).mean(0) / a.sigma
             m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
             th = th + a.lr * (m / (1 - 0.9 ** (it + 1))) / (np.sqrt(v / (1 - 0.99 ** (it + 1))) + 1e-8)
+            th = G.rescale(th, a.size)
             np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, m=m, v=v, it=it, tot=tot)
             os.replace(ck[:-4] + "_tmp.npz", ck)
             z = [r for q in R for r in q]
             say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(now, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R) + " weights " + "/".join(f"{x:.2f}" for x in w)
                 + " | centre N " + "/".join(f"{q[0]['N']:.0f}" for q in R) + " eff " + "/".join(f"{q[0]['eff']:.0f}" for q in R) + " E " + "/".join(f"{q[0]['E']:.0f}" for q in R) + " learn " + "/".join(f"{q[0]['learn']:.2f}" for q in R)
-                + f" P {P[0]} | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} flips {flips:.1f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
+                + f" P {P[0]} | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} flips {flips:.1f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
             if (it + 1) % a.full_every == 0:
                 say(f"rules after it {it}:\n" + G.show(G.decode(th)))
-        for who, x, ctl in (("start", th0, ""), ("final", th, ""), ("CONTROL wrong dopamine, final", th, "wrong"), ("CONTROL shuffled wiring, final", th, "shuffled")):
+        for who, x, ctl in (("start", th0, ""), ("final", th, ""), ("CONTROL wrong dopamine, final", th, "wrong"), ("CONTROL shuffled wiring, final", th, "shuffled"), ("CONTROL idle HNs removed, final", th, "idle")):
             P = G.in_use(G.decode(x))
             for t in T:
                 q = run(tested, [(x, t, 10_000_000 + 1000 * a.seed + s, a.n_val, a.max_ops, ctl) for s in range(a.n_test_dev)])
                 mu = lambda k: np.mean([r[k] for r in q])  # noqa: E731
-                say(f"{who} {t} TEST {mu('test'):.3f} each {[round(r['test'], 3) for r in q]} at steps {POINTS} {[round(mu(f'at{k}'), 3) for k in range(len(POINTS))]} N {mu('N'):.0f} eff {mu('eff'):.0f} E {mu('E'):.0f} P {P} N/P {mu('N') / P:.2f} eff/P {mu('eff') / P:.2f} learn/fwd {mu('learn'):.2f} over bound {mu('over'):.1f} stopped {mu('stopped'):.1f}")
+                say(f"{who} {t} TEST {mu('test'):.3f} each {[round(float(r['test']), 3) for r in q]} at steps {POINTS} {[round(float(mu(f'at{k}')), 3) for k in range(len(POINTS))]} N {mu('N'):.0f} eff {mu('eff'):.0f} E {mu('E'):.0f} P {P} N/P {mu('N') / P:.2f} eff/P {mu('eff') / P:.2f} learn/fwd {mu('learn'):.2f} over bound {mu('over'):.1f} stopped {mu('stopped'):.1f} removed {mu('removed'):.0f}")
         say("DONE")
 
 

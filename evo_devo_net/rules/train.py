@@ -124,7 +124,7 @@ class Net(torch.nn.Module):
         return self.votes(H), tuple(x - h for x, h in zip(H, self.H0))
 
 
-def effective(net, X=None, name=None, life=None, seed=0):
+def effective(net, X=None, name=None, life=None, seed=0, each=False):
     """Effective number of HNs, (sum c)^2 / sum c^2; c: how much the pull of an HN on the given answer varies over clips (output x its effect). Scoring only."""
     B = len(X) if X is not None else 16
     net.mask = torch.ones(B, net.N, requires_grad=True)
@@ -142,8 +142,10 @@ def effective(net, X=None, name=None, life=None, seed=0):
             V.step_all(e, S, G, U, rng.integers(0, A, B), limit, life, r, end)
     if not v.requires_grad:
         net.mask = None
-        return 0.0
+        return np.zeros(net.N) if each else 0.0
     g = torch.autograd.grad(v, net.mask, allow_unused=True)[0]
     net.mask = None
-    c = np.nan_to_num(g.numpy().std(0)) if g is not None else np.zeros(1)
+    c = np.nan_to_num(g.numpy().std(0)) if g is not None else np.zeros(net.N)
+    if each:
+        return c
     return float(c.sum() ** 2 / (c ** 2).sum()) if c.max() > 1e-6 else 0.0

@@ -58,3 +58,10 @@ def test_genome():
     assert sum(int(np.prod(s)) for _, s in g.SHAPES) == g.DIM
     a, b = g.decode(g.start(3)), g.decode(g.start(3))
     assert g.show(a) == g.show(b) and g.in_use(a) < g.DIM
+
+
+def test_rescale_changes_no_rule():
+    for s in range(4):
+        th = g.start(s, s % 2 == 1)
+        a, b = g.decode(th), g.decode(g.rescale(th, 0.2))
+        assert g.show(a) == g.show(b) and (a["misc"] == b["misc"]).all() and (a["kinds"] == b["kinds"]).all() and all((x == y).all() for n in ("Hnet", "Snet") for x, y in zip(a[n], b[n]))

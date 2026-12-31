@@ -348,10 +348,9 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
                         if v > best:
                             best, c = v, q
                     K = kinds[c]
-                    if K[31] > 0:
-                        H[D + i, int(K[29])] = min(max(H[D + i, int(K[29])] + K[30], -LIM), LIM) if int(K[29]) not in (3, 4) else H[D + i, int(K[29])]
-                    elif int(K[29]) not in (3, 4) and K[28 + 2] != 0:
-                        H[D + i, int(K[29])] = K[30]
+                    q = int(K[29])                           # writes a place: value + spread x noise, set or added; can be off
+                    if K[32] > 0 and q != 3 and q != 4:
+                        H[D + i, q] = min(max((H[D + i, q] if K[31] > 0 else 0.0) + K[30] + K[33] * np.random.normal(), -LIM), LIM)
                     learn += 4
                     for _ in range(int(K[1])):               # children: silent, without synapses; places copied only if the kind says so
                         if learn + c_h * n > allow:
