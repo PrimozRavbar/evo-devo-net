@@ -1,5 +1,6 @@
 """ES on the genome of the game RULES AS PROGRAMS (docs/game_rules_as_programs.md): antithetic +/- perturbations of one vector, scored over many tasks. Nothing else is learned."""
 import argparse
+import fcntl
 import json
 import multiprocessing as mp
 import os
@@ -20,9 +21,15 @@ for n, t, d, h in (("tasks", str, "", "std_x, env_x"), ("points", str, "0,5,15,5
                    ("n_test_dev", int, 5, ""), ("workers", int, 2, ""), ("seed", int, 0, ""), ("full_every", int, 25, ""), ("out", str, "", "")):
     p.add_argument("--" + n.replace("_", "-"), type=t, default=d, help=h)
 DATA, POINTS, LR = {}, [], 0.01
+HUGE, LOCK = 1_000_000, "/tmp/evo_rules_huge.lock"        # nets with more synapses are trained and tested one at a time on this machine (memory)
 
 
-def life(th, t, seed, n_val, max_ops, test=False, control=""):
+def life(*args):
+    with open(LOCK, "a") as f:                               # let go when the file closes, also after a crash
+        return _life(f, *args)
+
+
+def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
     """Development, then short training. val = mean score at the training steps of POINTS. A net over the learning bound scores below every net within it, worse the further it is over."""
     from . import train as T
     r, t0, seed = G.decode(th), time.time(), seed & 0x7fffffff
@@ -51,6 +58,8 @@ def life(th, t, seed, n_val, max_ops, test=False, control=""):
     if out["over"] and not test:
         out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, secs=time.time() - t0)
         return out
+    if len(src) > HUGE:
+        fcntl.flock(lock, fcntl.LOCK_EX)
     net = T.Net(o, r, C, D)
     if control == "idle":                                    # the HNs that together give the last 1% of all pull on the answers are cut off and lose their vote
         e = T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:64],)), each=True)
@@ -64,22 +73,23 @@ def life(th, t, seed, n_val, max_ops, test=False, control=""):
         net, out["removed"] = T.Net(o, r, C, D), int(out_.sum())
     e_ops = (2.0 * len(src) + sum(E.COST[q[0]] for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
     pts = POINTS
-    if not test and T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:64],))) == 0:
+    if not test and T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:16 if len(src) > HUGE else 64],))) == 0:
         pts, out["dead"] = [0], 1.0                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
     if env:
         L = V.life_numbers(seed)
-        if 16 * 20 * T.piece(net, 1)[1] > 4 * T.MEM or 50 * e_ops * 61 * 16 > 2 * max_ops:     # safety stop: too large to train here
-            pts, out["stopped"] = [0], 1.0
+        fit = 16 * 20 * T.piece(net, 1)[1] <= 4 * T.MEM     # safety stop: only the training steps this machine can afford
+        can = [x for x in pts if x == 0 or fit and x * e_ops * 61 * 16 <= 2 * max_ops]
+        pts, out["stopped"] = can, max(out["stopped"], float(len(can) < len(pts)))
         q, b, tests = T.agent_curve(net, name, LR, seed, L, 0, 1, [x * 61 * 16 for x in pts], 0.1, 1)
         q = [[(x - RANDOM[name]) / div] for x in q]
-        out["eff"], out["ops_train"], chance, batch = T.effective(net, name=name, life=L), e_ops * (tests + b * 61 * 16), 0.05, 61 * 16
+        out["eff"], out["ops_train"], chance, batch = 0.0 if out["dead"] else T.effective(net, name=name, life=L), e_ops * (tests + b * 61 * 16), 0.05, 61 * 16
     else:
-        i = g.permutation(len(d["yv"]))[:n_val]
+        i = g.permutation(len(d["yv"]))[:64 if out["dead"] and len(src) > HUGE else n_val]
         q, b, stop = T.clips_curve(net, d, LR, seed, pts, [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []), most=2 * max_ops, ops=e_ops)
         out["stopped"] = max(out["stopped"], float(stop))
-        out["eff"], out["ops_train"], chance, batch = T.effective(net, d["Xv"][:64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
+        out["eff"], out["ops_train"], chance, batch = 0.0 if out["dead"] else T.effective(net, d["Xv"][:16 if len(src) > HUGE else 64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
     q = np.nan_to_num(np.array(q, float), nan=low)
-    q = np.repeat(q, len(POINTS), 0) if len(pts) < len(POINTS) else q
+    q = np.concatenate([q] + [q[-1:]] * (len(POINTS) - len(q)))      # points not reached keep the last score
     out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=ratio + (c[0] + c[1]) / max(50 * batch * e_ops, 1.0), secs=time.time() - t0)
     out["above"] = float(out["val"] > chance)
     if test:

@@ -155,7 +155,7 @@ def clips_curve(net, d, lr, seed, points, parts, batch=32, most=1e18, ops=0.0):
             fresh = True
         if fresh and not (stop and out and steps == last):
             with torch.no_grad():
-                h = max(1, min(300, 4 * k))
+                h = max(1, min(300, k))
                 out.append([float(np.mean(np.concatenate([net(torch.as_tensor(X[j:j + h])).argmax(1).numpy() for j in range(0, len(X), h)]) == y)) for X, y in parts])
             last = steps
         else:

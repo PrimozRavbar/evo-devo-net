@@ -109,3 +109,5 @@ Differences from the page above: genome length 3,538, P in use about 1,200 at th
   4 P-net outputs, 4 curves, 4 source types (alphabet and limits; kinds and programs combine them).
 - 2026-12-31 first launch crashed (out of memory: a random start genome grew 311,096 HNs, 1.6 million synapses). Now: a training batch goes through in pieces (same gradient, tested against the GRU control's trainer);
   safety stops, counted in the log as `stopped`: 4 million HNs, 8 million synapses, training ops 4e10 per life (later points keep the last score), agents whose batch does not fit in memory are scored untrained.
+- What the training stop means (auditor's arithmetic, 10 synapses per HN): the 50 training steps are cut short above about 11,000 HNs on mnist, 31,000 on iris, 39,000 on digits, 30,000 for agents. Not a cap on N,
+  but a real limit of this machine. Nets with more than 1 million synapses are trained one at a time (file lock).
