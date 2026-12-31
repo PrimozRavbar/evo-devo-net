@@ -6,7 +6,7 @@ import numpy as np, torch
 from evo_devo_net.answer import es as S
 from evo_devo_net.tasks2 import standard
 torch.set_num_threads(1)
-n, seeds, G = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3].split(",")
+n, seeds, G = int(sys.argv[1]), int(sys.argv[2]), [g for g in sys.argv[3].split(",") if g != "none"]
 T = sys.argv[4].split(",") if len(sys.argv) > 4 else standard.NAMES
 h = open("scripts/answer_bar_words.py").read()
 src = h[h.index("def net("):h.index("sd, sets = 777")]

@@ -1,0 +1,11 @@
+iris       C  3 chance 0.378 | rule n/a (fewer than 5 channels) | GRU backprop 0.930 | 5s
+wine       C  3 chance 0.386 | rule N300 0.950 | GRU backprop 0.936 | 7s
+cancer     C  2 chance 0.641 | rule N300 0.961 | GRU backprop 0.937 | 7s
+digits     C 10 chance 0.120 | rule N300 0.765 | GRU backprop 0.923 | 7s
+arrow      C  3 chance 0.394 | rule N300 0.606 | GRU backprop 0.601 | 11s
+gunpoint   C  2 chance 0.507 | rule N300 0.763 | GRU backprop 0.796 | 12s
+motions    C  4 chance 0.250 | rule N300 0.885 | GRU backprop 0.960 | 12s
+vowels     C  9 chance 0.238 | rule N300 0.977 | GRU backprop 0.964 | 12s
+leaf       C  6 chance 0.227 | rule N300 0.571 | GRU backprop 0.569 | 12s
+wiimote    C 10 chance 0.100 | rule N300 0.276 | GRU backprop 0.604 | 14s
+power      C  2 chance 0.501 | rule n/a (fewer than 5 channels) | GRU backprop 0.960 | 9s
