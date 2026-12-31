@@ -1,0 +1,13 @@
+iris       C  3 chance 0.378 | WORD4_s1_final 0.793 (N 64 learn 1.38) | WORD2_s0_final 0.622 (N 67 learn 2.00) | rule n/a (fewer than 5 channels) | GRU backprop 0.928 | 10s
+wine       C  3 chance 0.386 | WORD4_s1_final 0.932 (N 63 learn 1.20) | WORD2_s0_final 0.909 (N 67 learn 2.00) | rule N300 0.955 | GRU backprop 0.939 | 16s
+cancer     C  2 chance 0.641 | WORD4_s1_final 0.941 (N 63 learn 0.92) | WORD2_s0_final 0.923 (N 66 learn 2.00) | rule N300 0.953 | GRU backprop 0.953 | 15s
+digits     C 10 chance 0.120 | WORD4_s1_final 0.130 (N 64 learn 2.00) | WORD2_s0_final 0.202 (N 67 learn 1.76) | rule N300 0.812 | GRU backprop 0.949 | 15s
+arrow      C  3 chance 0.394 | WORD4_s1_final 0.267 (N 64 learn 1.82) | WORD2_s0_final 0.297 (N 69 learn 0.51) | rule N300 0.613 | GRU backprop 0.552 | 23s
+gunpoint   C  2 chance 0.507 | WORD4_s1_final 0.596 (N 64 learn 0.64) | WORD2_s0_final 0.444 (N 69 learn 0.51) | rule N300 0.842 | GRU backprop 0.984 | 29s
+motions    C  4 chance 0.250 | WORD4_s1_final 0.675 (N 64 learn 0.93) | WORD2_s0_final 0.617 (N 67 learn 0.95) | rule N300 0.875 | GRU backprop 0.950 | 31s
+vowels     C  9 chance 0.238 | WORD4_s1_final 0.341 (N 64 learn 1.02) | WORD2_s0_final 0.516 (N 65 learn 1.09) | rule N300 0.987 | GRU backprop 0.971 | 28s
+leaf       C  6 chance 0.227 | WORD4_s1_final 0.185 (N 64 learn 1.17) | WORD2_s0_final 0.147 (N 68 learn 0.84) | rule N300 0.539 | GRU backprop 0.623 | 25s
+wiimote    C 10 chance 0.100 | WORD4_s1_final 0.093 (N 64 learn 1.22) | WORD2_s0_final 0.167 (N 65 learn 0.73) | rule N300 0.327 | GRU backprop 0.613 | 32s
+power      C  2 chance 0.501 | WORD4_s1_final 0.528 (N 64 learn 0.88) | WORD2_s0_final 0.501 (N 69 learn 0.53) | rule n/a (fewer than 5 channels) | GRU backprop 0.967 | 19s
+xor        C  2 chance 0.507 | WORD4_s1_final 0.506 (N 64 learn 1.05) | WORD2_s0_final 0.491 (N 70 learn 1.14) | rule N300 0.566 | GRU backprop 1.000 | 35s
+parity3    C  2 chance 0.501 | WORD4_s1_final 0.555 (N 64 learn 1.06) | WORD2_s0_final 0.560 (N 68 learn 1.16) | rule N300 0.721 | GRU backprop 0.499 | 44s

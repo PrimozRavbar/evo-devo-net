@@ -21,11 +21,14 @@ p.add_argument("--n-test-dev", type=int, default=10)
 p.add_argument("--workers", type=int, default=3)
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--init", default="", help="checkpoint of an earlier run: start from its final genome instead of random policies")
+p.add_argument("--sample", type=int, default=0, help="tasks drawn anew each iteration (0: all of them), the same for every genome")
+p.add_argument("--full-every", type=int, default=25, help="with --sample: score the current genome on every task each so many iterations")
+p.add_argument("--steps", type=int, default=6000, help="environment steps of a moving agent's life")
 p.add_argument("--div-up", type=float, default=0.0, help="added once to the start genome's DIVIDE offset (an ordinary evolvable weight)")
 p.add_argument("--lives", type=int, default=8, help="lives per genome on a pattern or word task")
 p.add_argument("--print-every", type=int, default=1)
 p.add_argument("--out", required=True, help="run path without extension")
-DATA, LIVES = {}, 8                                         # LIVES: lives per genome on a pattern task (cheap)
+DATA, LIVES, STEPS = {}, 8, 6000                                         # LIVES: lives per genome on a pattern task (cheap)
 
 
 def load(t):
@@ -80,10 +83,28 @@ def words_task(t, seed, clips, n_val, test):
 def job(j):
     """(theta, task, seed, clips, n_val, test, kw) -> dict. The seed sets the clip stream, all game draws and the validation subset."""
     th, t, seed, clips, n_val, test, kw = j
+    if t.startswith("env_"):                                 # moving agent: the score is the return with learning on; TEST = other seeds
+        return np_mean([agent_life(th, t[4:], seed + 7919 * q, STEPS, kw) for q in range(LIVES)])
+    if t.startswith("std_"):
+        return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, DATA[t]) for q in range(LIVES)])
     if t.startswith(("pat", "word")):
         make = pattern_task if t.startswith("pat") else words_task
         return np_mean([life(th, t, seed + 7919 * q, clips, n_val, test, kw, make(t, seed + 7919 * q, clips, min(n_val, 200), test)) for q in range(LIVES)])
     return life(th, t, seed, clips, n_val, test, kw, DATA[t])
+
+
+def agent_life(th, name, seed, steps, kw):
+    """val = return per episode, 0 = random actions, in units of the task's reward divisor."""
+    t0 = time.time()
+    st, c, h, ret = A.agent(A.pad(th), name, steps, seed & 0x7fffffff, **kw)
+    v = (ret - RANDOM[name]) / A.V.ENVS[name][4]
+    return dict(N=len(st[5]), E=len(st[2]), voters=int((st[4] >= 0).sum()), groups=len(set(st[4][st[4] >= 0].tolist())), learn=c[1] / c[0], ops=c[0], clips=int(c[5]),
+                skipped=int(c[2]), calls_s=c[3], live=v, secs=time.time() - t0, val=v, test=v, ret=ret, ops_val=0.0)
+
+
+# mean return per episode of random actions (200,000 steps)
+RANDOM = dict(lake=0.014, cliff=-2045.5, taxi=-773.5, cartpole=22.25, mountaincar=-200.0, acrobot=-498.7, empty8=0.284, fourrooms=0.038, doorkey6=0.089, tmaze=-2.075,
+              darkroom=0.641, forage=-0.252)
 
 
 def np_mean(R):
@@ -118,6 +139,7 @@ def begin(path, div_up):
     """Start genome from an earlier run: genes and outputs it did not have get their start value 0; DIVIDE offset raised by div_up."""
     x = A.pad(np.load(path)["th"])
     x = np.where(x > -50, x, 0.0)
+    x[A.P + 12] = min(x[A.P + 12], 3.0)                       # source gate: 95% open, free to evolve
     x[A.P - (A.NACT + 4) * (A.HH + 1) + A.A_DIV * (A.HH + 1) + A.HH] += div_up
     return x
 
@@ -128,12 +150,12 @@ def ranks(v):
 
 
 def main():
-    global LIVES
+    global LIVES, STEPS
     a = p.parse_args()
-    LIVES = a.lives
+    LIVES, STEPS = a.lives, a.steps
     KW = dict(max_ops=a.max_ops)
     T, t0 = a.tasks.split(","), time.time()
-    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word", "std_")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
+    assert all(t in ("gsc_g1", "gsc_g2", "gsc_g3", "gsc_g4") or t.startswith(("pat", "word", "std_", "env_")) for t in T), "gsc_g5 is held out; plain gsc contains its words"
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     for t in T:
@@ -165,7 +187,8 @@ def main():
         for it in range(it0, a.iters):
             e = np.random.default_rng([a.seed, it, 5]).normal(size=(a.pairs, A.DIM))
             pop = [th] + [th + s * a.sigma * x for x in e for s in (1, -1)]
-            R = [run([(x, t, sd(it, k), a.clips, a.n_val, False, KW) for x in pop]) for k, t in enumerate(T)]
+            now = T if not a.sample else [T[k] for k in np.sort(np.random.default_rng([a.seed, it, 9]).permutation(len(T))[:a.sample])]
+            R = [run([(x, t, sd(it, k), a.clips, a.n_val, False, KW) for x in pop]) for k, t in enumerate(now)]
             f = np.mean([ranks([r["val"] for r in q[1:]]) for q in R], 0)
             g = ((f[::2] - f[1::2])[:, None] * e).mean(0) / a.sigma
             m, v = 0.9 * m + 0.1 * g, 0.99 * v + 0.01 * g * g
@@ -175,9 +198,12 @@ def main():
             os.replace(tmp, ck)
             if it % a.print_every and it < a.iters - 1:
                 continue
-            say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(T, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
+            say(f"it {it} centre " + " ".join(f"{t} {q[0]['val']:.3f}" for t, q in zip(now, R)) + " pop mean " + " ".join(f"{np.mean([r['val'] for r in q]):.3f}/{max(r['val'] for r in q):.3f}" for q in R)
                 + " | centre N " + "/".join(str(q[0]["N"]) for q in R) + " E " + "/".join(str(q[0]["E"]) for q in R) + " voters " + "/".join(f"{q[0]['voters']}({q[0]['groups']})" for q in R)
                 + f" learn/fwd {np.mean([q[0]['learn'] for q in R]):.2f} max {max(r['learn'] for q in R for r in q):.2f} over bound {sum(r['learn'] > 2 for q in R for r in q)} clips centre {"/".join(str(q[0]['clips']) for q in R)} min {min(r['clips'] for q in R for r in q)} N max {max(r['N'] for q in R for r in q)} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} val {tot[2]:.2e} | {time.time() - t0:.0f}s")
+            if a.sample and (it + 1) % a.full_every == 0:
+                q = run([(th, t, sd(10 ** 6, k), a.clips, a.n_val, False, KW) for k, t in enumerate(T)])
+                say(f"all tasks after it {it}: " + " ".join(f"{t} {r['val']:.3f}(N{r['N']:.0f})" for t, r in zip(T, q)))
         for who, x in (("start", th0), ("final", th)):
             for t in T:
                 q = run([(x, t, 10_000_000 + 1000 * a.seed + s, a.clips, 100000, True, KW) for s in range(a.n_test_dev)])

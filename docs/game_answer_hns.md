@@ -121,3 +121,49 @@ above the weighted sum + 0.03 on both patl tasks, and within 0.05 of chance with
 GROWS = mean N above P + genes (413) on at least one task, and there better by 0.03 than itself with DIVIDE off (offset -60), same lives and budget. Reported too: voters and silent HNs, score with silent HNs cut.
 PASS = LEARNS, GROWS and above bar (a) (same lives, 2,000 clips) at N 64 and at its own N, in both seeds. That silent HNs are needed is not proven (all-voting nets reach 0.63 on patl_2_30_4).
 Audit: PASS. The 48 random starts have N 18-212.
+
+## STOPPED, UNFINISHED (user direction 2026-12-31: many more tasks, standard ones, and moving agents)
+DEEP_s0 at it 19: validation 0.805 / 0.679 / 0.528, N ran up to ~14,600 (voters ~6,500) without a gain on patl_2_30_4 (0.528). GROW_s1b at it 34: 0.993 / 0.755 / 0.607 (N 120-145). Both have no TEST and support no claim.
+
+## MANY: one genome evolved on many standard tasks (version 6)
+Tasks: 22 standard ones (`tasks2/standard.py`) and 12 moving-agent ones (`answer/envs.py`, compiled, checked step by step against gymnasium / minigrid in tests/test_envs.py;
+FrozenLake, T-maze, DarkRoom and foraging have no such check).
+First scores, genomes unchanged, 3,000 clips, 3 seeds, TEST. GRU H 64: backprop with the right answers, the same clips once. Rule: CONTROL, random net N 300 + hand-written reward rule.
+
+| task | answers | most frequent | WORD4_s1 | WORD2_s0 | rule | GRU backprop |
+|---|---|---|---|---|---|---|
+| iris | 3 | 0.378 | 0.793 | 0.622 | n/a | 0.928 |
+| wine | 3 | 0.386 | 0.932 | 0.909 | 0.955 | 0.939 |
+| cancer | 2 | 0.641 | 0.941 | 0.923 | 0.953 | 0.953 |
+| digits | 10 | 0.120 | 0.130 | 0.202 | 0.812 | 0.949 |
+| arrow | 3 | 0.394 | 0.267 | 0.297 | 0.613 | 0.552 |
+| gunpoint | 2 | 0.507 | 0.596 | 0.444 | 0.842 | 0.984 |
+| motions | 4 | 0.250 | 0.675 | 0.617 | 0.875 | 0.950 |
+| vowels | 9 | 0.238 | 0.341 | 0.516 | 0.987 | 0.971 |
+| leaf | 6 | 0.227 | 0.185 | 0.147 | 0.539 | 0.623 |
+| wiimote | 10 | 0.100 | 0.093 | 0.167 | 0.327 | 0.613 |
+| power | 2 | 0.501 | 0.528 | 0.501 | n/a | 0.967 |
+| xor | 2 | 0.507 | 0.506 | 0.491 | 0.566 | 1.000 |
+| parity3 | 2 | 0.501 | 0.555 | 0.560 | 0.721 | 0.499 |
+| match | 2 | 0.513 | 0.491 | 0.479 | 0.542 | 0.514 |
+| recall | 4 | 0.256 | 0.318 | 0.503 | 0.848 | 1.000 |
+| order | 2 | 0.504 | 0.500 | 0.501 | 0.867 | 1.000 |
+| tmaze | 2 | 0.509 | 0.772 | 0.737 | 1.000 | 1.000 |
+| appliance | 10 | 0.100 | 0.107 | 0.140 | 0.483 | 0.560 |
+| mnist | 10 | 0.115 | 0.096 | 0.148 | 0.589 | 0.889 |
+| fashion | 10 | 0.107 | 0.080 | 0.335 | 0.641 | 0.765 |
+| gsc | 35 | 0.043 | 0.031 | 0.033 | 0.094 | 0.442 |
+| shd | 20 | 0.054 | 0.045 | 0.080 | 0.270 | 0.587 |
+
+Version 6 changes to the game:
+1. Moving agents: the voted answer is the action. State kept within an episode, 2 net steps per environment step. The reward a step learns from = reward + gamma x mean vote of the next chosen action
+   (0 at the end of an episode), gamma a gene; dopamine = that minus its running mean, as before. It arrives one step later and is broadcast; nothing flows back through the net.
+2. A source gate: the policy (3 genes: offset, |state now|, |clip mean|) decides which sources let their synapses be called.
+3. A synapse call is computed as HN part + source part + synapse part: identical nets (checked, 4 cases), learning cost about halved.
+4. Over the learning bound a step does no learning and no bookkeeping (before: slow averages still ran and could use up the whole bound on nets with many inputs).
+Runs: `python -m evo_devo_net.answer.es --tasks <26 training tasks> --sample 8 --clips 1500 --steps 6000 --lives 2 --n-val 300 --max-ops 2e9 --pairs 16 --iters 200 --workers 2`
+MANY_s0: --seed 70 --init WORD4_s1_final --div-up 6; MANY_s1: --seed 71, from random policies. Every iteration draws 8 of the training tasks; ranks per task, averaged.
+Training: iris cancer digits arrow gunpoint motions leaf wiimote power appliance mnist gsc xor match recall tmaze | lake cliff cartpole mountaincar acrobot empty8 fourrooms tmaze darkroom forage.
+Held out, scored once at the end: fashion vowels wine order parity3 shd | taxi doorkey6.
+Declared before launch, TEST, final genome: LEARNS = above start on at least 20 of 26 training tasks and at least 6 of 8 held-out ones, by 2 standard errors on at least half of each.
+PASS = on more than half of all 34 tasks at or above backprop with the same experience (GRU for the 22 standard tasks; for agents a backprop actor-critic with the same 6,000 steps, to be run). Seeds reported separately.

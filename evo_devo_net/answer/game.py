@@ -165,20 +165,21 @@ def live(X, y, order, C, SA, SB, SC, SD, GA, HA, HB, genes, seed, n0, max_learn,
         if shuffle_d:                                        # CONTROL: the reward of the clip before, no relation to this answer
             d, d_old = d_old, d
         fwd += T * (2.0 * E + 7.0 * N + 2.0 * D)
-        learn += 14.0 * (D + N) + T * (D + N) + 4 * N + 3 * C + 4     # slow traces, sent-signal offsets and gains, clip means, votes, reward mean
+        learn += 4.0 + 3 * C + N                             # votes, reward mean
+        if fwd > max_ops:
+            break
+        if learn > max_learn * fwd or (env >= 0 and first):
+            skipped += 1                                     # over the bound: no learning and no bookkeeping in this step
+            if env >= 0:
+                z[:D + N] = zc[:D + N]; m[:D + N] = mc[:D + N]
+            continue
+        learn += 14.0 * (D + N) + T * (D + N) + 4 * N     # slow traces, sent-signal offsets and gains, clip means,
         s = max(slow, 1.0 / (k0 + k + 1))
         for i in range(D + N):
             q = zc[i] - mu[i]
             mu[i] += s * q
             va[i] += s * (q * q - va[i])
             mm[i] += s * (mc[i] - mm[i])
-        if fwd > max_ops:
-            break
-        if learn > max_learn * fwd or (env >= 0 and first):
-            skipped += 1
-            if env >= 0:
-                z[:D + N] = zc[:D + N]; m[:D + N] = mc[:D + N]
-            continue
         # which HNs let their synapses change now (policy)
         gate = np.zeros(N, np.bool_)
         for i in range(N):
