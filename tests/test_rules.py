@@ -84,3 +84,23 @@ def test_training_in_pieces_is_the_same_training(monkeypatch):
     n = T.Net(o, r, C, D)
     b = TR.budget_curve(n, d, 0.01, 1, 0, 1, [0, 480], [(d["Xv"][:50], d["yv"][:50])])[0]
     np.testing.assert_allclose(b, q[0][0])
+
+
+def test_fast_sum_is_the_same_sum():
+    """The compiled sum over synapses and its gradient equal index_add, in both directions, and NaN stays NaN."""
+    g = np.random.default_rng(0)
+    N, D, E, B = 50, 4, 300, 7
+    e = g.permutation(N * (D + N))[:E]
+    tgt, src = e // (D + N), e % (D + N)
+    for i, j, n, m in ((tgt, src, N, D + N), (src, tgt, D + N, N)):
+        x0, w0 = torch.as_tensor(g.normal(size=(B, m)), dtype=torch.float32), torch.as_tensor(g.normal(size=E), dtype=torch.float32)
+        k, out = T.by(i, j, n), []
+        for fast in (0, 1):
+            x, w = x0.clone().requires_grad_(), w0.clone().requires_grad_()
+            y = T.Sum.apply(x, w[k[0]], *k[1:]) if fast else torch.zeros(B, n).index_add(1, torch.as_tensor(i), x[:, torch.as_tensor(j)] * w)
+            (y ** 3).sum().backward()
+            out.append((y.detach(), x.grad, w.grad))
+        for a, b in zip(*out):
+            assert torch.allclose(a, b, rtol=1e-4, atol=1e-4)
+    x0[0, j[0]] = float("nan")
+    assert torch.isnan(T.Sum.apply(x0, w0[k[0]], *k[1:])).any()

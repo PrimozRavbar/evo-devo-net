@@ -1,5 +1,6 @@
 """Training after development: the grown net runs its own evolved STEP program; backprop through time on what the GRU control also trains (all its numbers): synapse places STEP reads, HN start states,
 constants of STEP, one gain. Same optimiser, loss, clipping, batches and steps as the GRU (answer/train.py: budget_curve, agent_curve)."""
+import numba as nb
 import numpy as np
 import torch
 
@@ -8,6 +9,57 @@ from ..answer.train import GRU, Spike, agent_curve, gru_ops  # noqa: F401
 from .genome import HP, OPS
 
 LIM, GAIN = 50.0, 5.0
+
+
+FM = {"reassoc", "contract", "nsz"}                          # may reorder sums; NaN and inf stay what they are
+
+
+@nb.njit(fastmath=FM)
+def _sum(ptr, col, v, X, Y):
+    B = X.shape[1]
+    for i in range(len(ptr) - 1):
+        y = Y[i]
+        for e in range(ptr[i], ptr[i + 1]):
+            x, a = X[col[e]], v[e]
+            for b in range(B):
+                y[b] += a * x[b]
+
+
+@nb.njit(fastmath=FM)
+def _sum_back(ptr, col, v, X, G, R, gv):
+    B = X.shape[1]
+    for i in range(len(ptr) - 1):
+        g = G[i]
+        for e in range(ptr[i], ptr[i + 1]):
+            x, r, a, s = X[col[e]], R[col[e]], v[e], np.float32(0)
+            for b in range(B):
+                s += x[b] * g[b]
+            for b in range(B):
+                r[b] += a * g[b]
+            gv[e] = s
+
+
+class Sum(torch.autograd.Function):
+    """y[clip, i] = sum over the synapses e of i of v[e] * x[clip, col[e]], and its exact gradient. Only faster than index_add; the maths is the same."""
+    @staticmethod
+    def forward(c, x, v, ptr, col):
+        X, c.v, c.ptr, c.col = np.ascontiguousarray(x.detach().numpy().T), v.detach().numpy(), ptr, col
+        Y = np.zeros((len(ptr) - 1, X.shape[1]), np.float32)
+        _sum(ptr, col, c.v, X, Y)
+        c.X = X
+        return torch.from_numpy(np.ascontiguousarray(Y.T))
+
+    @staticmethod
+    def backward(c, g):
+        r, gv = np.zeros_like(c.X), np.zeros(len(c.col), np.float32)
+        _sum_back(c.ptr, c.col, c.v, c.X, np.ascontiguousarray(g.numpy().T), r, gv)
+        return torch.from_numpy(np.ascontiguousarray(r.T)), torch.from_numpy(gv), None, None
+
+
+def by(i, j, n):
+    """Synapses sorted by end i of n: order, where each i starts, their other end j."""
+    o = np.argsort(i, kind="stable")
+    return torch.as_tensor(o), np.r_[0, np.cumsum(np.bincount(i, minlength=n))].astype(np.int64), j[o].astype(np.int64)
 
 
 class Net(torch.nn.Module):
@@ -31,16 +83,16 @@ class Net(torch.nn.Module):
         self.H0 = torch.nn.ParameterList([torch.nn.Parameter(t(H0[:, q]), requires_grad=q not in (2, 3, 4)) for q in range(HP)])
         self.G = t(np.r_[G[0], 0, 0, 0, G[4:]])
         self.mask = None
+        self.dense = self.N * (self.D + self.N) <= 4 * len(src)
+        self.lists = {} if self.dense else {"in": by(np.array(tgt), np.array(src), self.N), "out": by(np.array(src), np.array(tgt), self.D + self.N)}
 
     def collect(self, op, x, b, W):
         M, D, N = self.D + self.N, self.D, self.N
         if op == "in":
-            y = x @ W[b].T if W[b] is not None else torch.zeros(len(x), N).index_add(1, self.tgt, x[:, self.src] * self.w(b))
+            y = x @ W[op, b].T if self.dense else Sum.apply(x, W[op, b], *self.lists[op][1:])
             return torch.cat([torch.zeros(len(x), D), y], 1)
         if op == "out":
-            if W[b] is not None:
-                return x[:, D:] @ W[b]
-            return torch.zeros(len(x), M).index_add(1, self.src, x[:, D + self.tgt] * self.w(b))
+            return x[:, D:] @ W[op, b] if self.dense else Sum.apply(x[:, D:], W[op, b], *self.lists[op][1:])
         if op == "all":
             return x[:, D:].mean(1, keepdim=True).expand(-1, M)
         h = min(self.near, (N - 1) // 2)                     # near
@@ -54,8 +106,11 @@ class Net(torch.nn.Module):
         return self.S[str(b)] if b != 1 else torch.ones(len(self.src))
 
     def begin(self, n):
-        dense = self.N * (self.D + self.N) <= max(2e5, 20 * len(self.src))
-        W = {int(q[3]): (torch.zeros(self.N, self.D + self.N).index_put((self.tgt, self.src), self.w(int(q[3]))) if dense else None) for q in self.I if OPS[q[0]] in ("in", "out")}
+        W = {}
+        for q in self.I:
+            op, b = OPS[q[0]], int(q[3])
+            if op in ("in", "out"):
+                W[op, b] = torch.zeros(self.N, self.D + self.N).index_put((self.tgt, self.src), self.w(b)) if self.dense else self.w(b)[self.lists[op][0]]
         return W, tuple(torch.zeros(n, self.D + self.N) for _ in range(HP))     # the state is kept as the distance from the start state
 
     def step(self, u, W, H):
