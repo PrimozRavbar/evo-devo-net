@@ -234,7 +234,7 @@ def effective(net, X=None, name=None, life=None, seed=0, each=False):
         if X is None:
             B = max(2, k)
         else:
-            c = np.concatenate([effective(net, X[j:j + k], each=None) for j in range(0, B, k)]).std(0)
+            c = np.nan_to_num(np.concatenate([effective(net, X[j:j + k], each=None) for j in range(0, B, k)]).std(0))
             return c if each else share(c)
     net.mask = torch.ones(B, net.N, requires_grad=True)
     if X is not None:
