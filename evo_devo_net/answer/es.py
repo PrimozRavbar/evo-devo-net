@@ -43,7 +43,7 @@ def pattern_task(t, seed, clips, n_val, test):
     C, K, *low = map(int, t.split("_")[1:])
     r = np.random.default_rng([seed, 3 + test])
     proto, lab = r.normal(size=(K, 40)), r.permutation(np.arange(K) % C)
-    if low:                                                  # patl_<C>_<K>_<d>: prototypes in d random directions: no weighted sum of the inputs can answer
+    if low:                                                  # patl_<C>_<K>_<d>: prototypes in d random directions: weighted sums of the inputs do badly
         proto = proto[:, :low[0]] @ np.random.default_rng([seed, 11]).normal(size=(low[0], 40)) / np.sqrt(low[0])
     common = np.random.default_rng([seed, 9]).uniform(0.5, 1.5, 40)
 
