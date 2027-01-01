@@ -10,11 +10,12 @@ Why: in version 8 a learning rule is possible (CONTROL hand3.log: iris .72, canc
 2. **One table of readable places, the same for every line:** own places, places of the receiving HN, places of the sender, global places, the constant 1. HN lines: receiver = sender = itself. Net lines: only global places.
    It replaces read_s / read_t / glob. All ops read from this table.
 3. **One more general op, `prod`:** place written += c1 x A x B x C; A, B, C each drawn from the whole table, no preference, same op for every kind of line. Cost: its real ops. How often random lists contain reward x receiver x sender is logged. CONTROL: the same search without `prod`.
+   Codes of the options are spread evenly on the sphere (fixed once, blind to what an option does), so every kind of line and every place is about equally likely.
 4. **Cost follows what is on.** A synapse is charged for the lines and P-net units that are on.
 5. **ES.** Changes of numbers as in V8b, sigma evolves, floor 0.005. New: in half of the pairs also m choices get a change as long as the choice vector itself (sd 0.35). These are mutations of choices, scored like every other change; m = 1 + Poisson(rate), the rate evolves in 0.5-10 (start 2).
    In V8b sigma fell to 0.003 and no rule flipped any more; the rate may sink to its floor in the same way, so it is logged every round. Third new genome: softmax of the returns over the best quarter; the best one has about half of the weight.
    Parent stays unless beaten twice, as in V8b.
-6. **Start.** Half with the declared start programs (STEP, action kinds), NO learning rule. Plus a sieve: 20,000 random LEARN lists, drawn blind, a separate sieve for each seed, validation clips only, no held-out tasks: iris -> iris, cancer, digits -> full score.
+6. **Start.** Half with the declared start programs (STEP, action kinds), NO learning rule. Plus a sieve: 1.5M random LEARN lists per seed, drawn blind (call chances tgt_b, src_b too, ~ N(0, 2)), a separate sieve for each seed, validation clips only, no held-out tasks: iris -> iris, cancer, digits -> full score.
    Survivors enter the normal start selection on fresh lives. All its ops count in the ES cost, those of earlier runs too if their genomes are reused.
 
 Diagnosis, never a gate (USER: pre-checks never gate a task):

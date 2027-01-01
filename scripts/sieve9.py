@@ -1,6 +1,7 @@
 """Version 9 sieve (docs/game_one_list.md, 6): blind random LEARN lists, untrained score, validation clips. Each seed has its own sieve. No learning rule is given.
 Stage 1: small quick nets on iris (1 life, 320 clips). Stage 2: 4 new lives iris, 2 cancer. Stage 3: 12 new lives on iris, cancer with the true and with a wrong reward (CONTROL, reported, not used to choose).
-Survivors of stage 2 are written to a file as proposals for the start selection. All ops are counted."""
+Survivors of stage 2 are written to a file as proposals for the start selection. All ops are counted (test clips at the net's ops per development clip).
+Drawn blind besides the list: the call chances tgt_b, src_b ~ N(0, 2): with the start values (-3.5, 2) only ~3% of the synapses are called."""
 import argparse
 import os
 import sys
@@ -45,7 +46,7 @@ def score(r, t, s, clips, wrong=False):
     o = E.develop(r, d["X"], d["y"], np.random.default_rng(s).integers(0, len(d["y"]), clips), C, s, 32 * gru_ops(D, 16, C, L), 2e8, wrong)
     R, learn = o[5][0], o[5][1]
     v = -1.0 if learn > 1.01 * max(R, 1) else float((E.test(r, o, d["Xv"][:120], C) == d["yv"][:120]).mean())
-    return v, R + learn
+    return v, R + learn + (0 if learn > 1.01 * max(R, 1) else R / max(o[5][5], 1) * min(120, len(d["yv"])))
 
 
 def one(i):
@@ -60,16 +61,16 @@ def one(i):
         q = [score(r, "iris", 10 * i + 1 + z, 640) for z in range(4)] + [score(r, "cancer", 10 * i + 5 + z, 640) for z in range(2)]
         ops += sum(x[1] for x in q)
         out += [np.mean([x[0] for x in q[:4]]), np.mean([x[0] for x in q[4:]])]
-    return i, out, ops, form
+    return i, out, ops, form, np.bincount(I[:, 0], minlength=5)
 
 
 def check(j):
     i, t, s, w = j
-    return score(G.decode(genome(i)), t, 2_000_000_000 + 100 * (i % 10_000_000) + s, 640, w)[0]
+    return score(G.decode(genome(i)), t, 2_000_000_000 + 100 * (i % 10_000_000) + s, 640, w)
 
 
 if __name__ == "__main__":
-    fh, t0, n1, found, ops, forms, over = open(a.out + ".log", "a") if a.out else None, time.time(), 0, [], 0.0, 0, 0
+    fh, t0, n1, found, ops, forms, over, who = open(a.out + ".log", "a") if a.out else None, time.time(), 0, [], 0.0, 0, 0, np.zeros(5)
 
     def say(s):
         print(s, flush=True)
@@ -83,13 +84,15 @@ if __name__ == "__main__":
             b0, found, ops = int(z["n"]), z["found"].tolist(), float(z["ops"])
             say(f"resumed at {b0} (counts in the lines below start again, except ops and past stage 2)")
         for b in range(b0, a.n, 20000):
-            for i, v, o, f in pool.map(one, range(b, min(a.n, b + 20000)), chunksize=100):
-                ops += o; forms += f; over += v[0] < 0; n1 += len(v) > 1  # noqa: E702
+            for i, v, o, f, k in pool.map(one, range(b, min(a.n, b + 20000)), chunksize=100):
+                ops += o; forms += f; who += k; over += v[0] < 0; n1 += len(v) > 1  # noqa: E702
                 if len(v) > 1 and v[1] >= 0.55 and v[2] >= 0.8:
                     w = [np.array(list(pool.map(check, [(i, t, s, x) for s in range(12)]))) for t in ("iris", "cancer") for x in (False, True)]
+                    ops += sum(x[:, 1].sum() for x in w)
+                    w = [x[:, 0] for x in w]
                     found.append(i)
                     say(f"list {i}: iris {v[1]:.2f} cancer {v[2]:.2f} | 12 new lives true/wrong reward: iris {w[0].mean():.2f}/{w[1].mean():.2f} ({np.hypot(w[0].std(), w[1].std()) / 3.3:.2f}) cancer {w[2].mean():.2f}/{w[3].mean():.2f} ({np.hypot(w[2].std(), w[3].std()) / 3.3:.2f}) | " + G.show(G.decode(genome(i))).split("LEARN: ")[1][:700])
-            say(f"-- {min(a.n, b + 20000)} lists: over bound {over}, past stage 1 {n1}, past stage 2 {len(found)}, lists with reward x receiver x sender {forms} | ops {ops:.2e} | {time.time() - t0:.0f}s")
+            say(f"-- {min(a.n, b + 20000)} lists: over bound {over}, past stage 1 {n1}, past stage 2 {len(found)}, lists with reward x receiver x sender {forms}, lines net/hn/syn/cut/act {np.round(who / who.sum(), 2).tolist()} | ops {ops:.2e} | {time.time() - t0:.0f}s")
             if a.out:
                 np.savez(a.out + ".npz", found=found, th=np.array([genome(i) for i in found]), ops=ops, n=min(a.n, b + 20000))
     say("DONE")

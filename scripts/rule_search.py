@@ -1,4 +1,4 @@
-"""PRE-CHECK: do random rule programs exist that LEARN during development? A genome keeps its growth numbers; its REWARD, HN and SYN programs are redrawn at random from the whole alphabet.
+"""VERSION 8 ONLY (runs in runs/code_v8_f2fdbbb, not with the version 9 genome). PRE-CHECK: do random rule programs exist that LEARN during development? A genome keeps its growth numbers; its REWARD, HN and SYN programs are redrawn at random from the whole alphabet.
 Scored without any training (step 0), validation clips. Cheap sieve: iris 1 life -> iris 2 new lives + cancer + digits -> 6 tasks. Within the learning bound, as always."""
 import sys
 import time

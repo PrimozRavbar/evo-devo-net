@@ -23,9 +23,23 @@ SHAPES = [(n, (k, ROWS[n])) for n, k in SLOTS.items()] + [("KINDS", (KINDS, KROW
           ("Hin", (KIN, 3)), ("Hon", (KHID,)), ("HA", (KHID, KIN + 1)), ("HB", (KOUT + KINDS, KHID + 1)), ("Hto", (KOUT, 3)),
           ("Sin", (KIN, 3)), ("Son", (KHID,)), ("SA", (KHID, KIN + 1)), ("SB", (SOUT + 1, KHID + 1)), ("Sto", (SOUT, 3))]
 DIM = sum(int(np.prod(s)) for _, s in SHAPES)
+
+
+def _spread(k, r):
+    """k points spread evenly on a sphere (they push each other away), in random order: every option is about equally likely for a random choice. Blind to what the options are."""
+    v = r.normal(size=(k, 3))
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    for t in range(600):
+        d = v[:, None] - v[None]
+        f = (d / (np.sum(d ** 2, -1, keepdims=True) + 1e-9) ** 2).sum(1)
+        f -= (f * v).sum(1, keepdims=True) * v
+        v += 0.5 / np.sqrt(k) * (1 - t / 600) * f / np.maximum(np.linalg.norm(f, axis=1, keepdims=True), 1e-9).max()
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+    return v
+
+
 _c = np.random.default_rng(20261231)
-CODES = {n: _c.normal(size=(k, 3)) for n, k in dict(op=len(OPS), H=HP, S=SP, G=GP, HX=HP + GP + 1, SX=SP + 2 * HP + GP + 1, curve=4, who=len(WHO), R=READ).items()}
-CODES = {n: v / np.linalg.norm(v, axis=1, keepdims=True) for n, v in CODES.items()}
+CODES = {n: _spread(k, _c) for n, k in dict(op=len(OPS), H=HP, S=SP, G=GP, HX=HP + GP + 1, SX=SP + 2 * HP + GP + 1, curve=4, who=len(WHO), R=READ).items()}
 """HX / SX: what an input of the HN / synapse P-net may read: nothing, own place, (synapse: place of the receiving HN, of the sender), global place."""
 AT, _k = {}, 0
 for _n, _s in SHAPES:
