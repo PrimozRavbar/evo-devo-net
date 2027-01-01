@@ -130,7 +130,7 @@ refine newborn 0
 sq 2
 sq 3
 
-bash scripts/launch_v8.sh   # version 8 (rules as programs). Version 7 is PAUSED at its checkpoints: scripts/launch_v7.sh resumes it
+bash scripts/launch_v8.sh 9>&-   # (without the lock: its shells live as long as the runs) version 8 (rules as programs). Version 7 is PAUSED at its checkpoints: scripts/launch_v7.sh resumes it
 # commit only these run files (never other staged work), then push
 for f in runs/seqcls/CONTROL_*.log runs/trykeep/FIT_*.log runs/trykeep/CONTROL_sparse_*.log runs/seqcls/SQGG_*_size*.log runs/closed/CONTROL_*.log; do [ -e $f ] && RUNF+=($f); done
 # ANSWER HNs: live logs and checkpoints are not tracked; snapshots of them are
