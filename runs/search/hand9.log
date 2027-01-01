@@ -1,0 +1,7 @@
+STEP: 5=in(0,0,0.00,0.00); 0=tanh(5,0,1.00,0.00); 1=copy(0,0,0.00,0.00)
+LEARN: hn h14=lin(g1,g0,1.00,-0.40); hn h14=mul(h14,h3,1.00,0.00); syn s0=prod(g0,to14,from0,0.03,0.00); act
+version 9, rate 0.03 base 0.4 true  iris 0.60(0.02) cancer 0.93(0.01) | N 86 E 4212 learn 1.00
+version 9, rate 0.03 base 0.4 wrong iris 0.34(0.04) cancer 0.53(0.08) | N 85 E 4236 learn 1.00
+version 9, rate 0.03 base 0.0 true  iris 0.62(0.04) cancer 0.94(0.00) | N 88 E 4333 learn 1.00
+version 9, rate 0.03 base 0.0 wrong iris 0.35(0.03) cancer 0.73(0.07) | N 86 E 4290 learn 1.00
+DONE

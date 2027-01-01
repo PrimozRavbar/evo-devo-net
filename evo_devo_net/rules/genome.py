@@ -1,27 +1,30 @@
-"""Game RULES AS PROGRAMS (docs/game_rules_as_programs.md): one real vector, trained by ES, read as small programs (the rules) and two P-nets.
+"""Game RULES AS PROGRAMS, version 9: one learning list (docs/game_rules_as_programs.md, docs/game_one_list.md): one real vector, trained by ES, read as small programs (the rules) and two P-nets.
 Every choice is read from 3 numbers: each option has a fixed random code, the nearest one is taken."""
 import numpy as np
 
 HP, SP, GP = 16, 6, 12                                       # memory places of an HN, a synapse, the whole net
 KIN, KHID, KOUT, KINDS, SOUT = 16, 32, 4, 16, 2              # P-nets: inputs, hidden units, values written; action kinds
 OPS = ("off", "lin", "mul", "div", "min", "max", "abs", "tanh", "clip", "sin", "exp", "log", "step", "mix", "noise", "const",
-       "in", "out", "near", "all", "glob", "read_t", "read_s", "copy")
+       "in", "out", "near", "all", "glob", "copy", "prod")
 OP = {n: k for k, n in enumerate(OPS)}
-COMMON = list(range(16)) + [23]
-ALLOWED = dict(STEP=COMMON + [OP[x] for x in ("in", "out", "near", "all", "glob")], HN=COMMON + [OP[x] for x in ("in", "out", "near", "all", "glob")],
-               REWARD=COMMON + [OP["all"]], SYN=COMMON + [OP[x] for x in ("read_t", "read_s", "glob")])
-SLOTS = dict(STEP=10, REWARD=16, HN=24, SYN=12)
-OWN = dict(STEP=HP, HN=HP, REWARD=GP, SYN=SP)                # places a program writes
-ROW = 3 * 4 + 2                                              # op, place written, two places read, two constants
+COMMON = list(range(16)) + [OP["copy"]]
+COLLECT = [OP[x] for x in ("in", "out", "near", "all")]
+WHO = ("net", "hn", "syn", "cut", "act")                     # who runs a line of LEARN; cut: the synapse P-net (adds to places, may cut), act: the HN P-net and the action it picks
+ALLOWED = dict(STEP=COMMON + COLLECT + [OP["glob"]], net=COMMON + [OP["all"], OP["prod"]], hn=COMMON + COLLECT + [OP["prod"]], syn=COMMON + [OP["prod"]])
+ALLOWED["cut"] = ALLOWED["act"] = COMMON                     # for these only on / off counts
+SLOTS = dict(STEP=10, LEARN=48)
+READ = 3 * HP + GP                                           # the one table of readable places: own, receiving HN, sender, global (global place 0 = 1)
+ROW, LROW = 3 * 4 + 2, 3 * 6 + 2                             # STEP: op, place written, two places read, two constants; LEARN: who, op, place written, three places read, two constants
+ROWS = dict(STEP=ROW, LEARN=LROW)
 KROW = 1 + 1 + HP + 1 + 1 + 4 + 2 + 5 + 7                    # one action kind, see decode
 MISC = ("n0", "dev", "dev_steps", "ticks", "call_a", "call_b", "tgt_a", "tgt_b", "src_a", "src_b", "sampled", "vote_pow", "near", "noise", "cut_b")
-SHAPES = [(n, (k, ROW)) for n, k in SLOTS.items()] + [("KINDS", (KINDS, KROW)), ("order", (4,)), ("misc", (len(MISC),)), ("call_p", (3,)), ("tgt_p", (3,)), ("src_p", (3,)), ("curve", (3,)),
+SHAPES = [(n, (k, ROWS[n])) for n, k in SLOTS.items()] + [("KINDS", (KINDS, KROW)), ("misc", (len(MISC),)), ("call_p", (3,)), ("tgt_p", (3,)), ("src_p", (3,)), ("curve", (3,)),
           ("reset", (HP,)), ("birth", (HP,)), ("sbirth", (SP,)),
           ("Hin", (KIN, 3)), ("Hon", (KHID,)), ("HA", (KHID, KIN + 1)), ("HB", (KOUT + KINDS, KHID + 1)), ("Hto", (KOUT, 3)),
           ("Sin", (KIN, 3)), ("Son", (KHID,)), ("SA", (KHID, KIN + 1)), ("SB", (SOUT + 1, KHID + 1)), ("Sto", (SOUT, 3))]
 DIM = sum(int(np.prod(s)) for _, s in SHAPES)
 _c = np.random.default_rng(20261231)
-CODES = {n: _c.normal(size=(k, 3)) for n, k in dict(op=len(OPS), H=HP, S=SP, G=GP, HX=HP + GP + 1, SX=SP + 2 * HP + GP + 1, curve=4).items()}
+CODES = {n: _c.normal(size=(k, 3)) for n, k in dict(op=len(OPS), H=HP, S=SP, G=GP, HX=HP + GP + 1, SX=SP + 2 * HP + GP + 1, curve=4, who=len(WHO), R=READ).items()}
 CODES = {n: v / np.linalg.norm(v, axis=1, keepdims=True) for n, v in CODES.items()}
 """HX / SX: what an input of the HN / synapse P-net may read: nothing, own place, (synapse: place of the receiving HN, of the sender), global place."""
 AT, _k = {}, 0
@@ -46,21 +49,24 @@ def decode(th):
     """The vector -> the rules as plain arrays. Same for every HN."""
     sig = lambda v: 1 / (1 + np.exp(-np.clip(v, -50, 50)))  # noqa: E731
     out = {}
-    for n in SLOTS:
-        x, own = part(th, n), {"STEP": "H", "HN": "H", "REWARD": "G", "SYN": "S"}[n]
-        I, K = np.zeros((len(x), 4), np.int64), np.zeros((len(x), 2))
-        for q, r in enumerate(x):
-            op = pick(r[:3], "op", ALLOWED[n])
-            ta = {"glob": "G", "read_t": "H", "read_s": "H"}.get(OPS[op], "H" if n == "REWARD" and OPS[op] == "all" else own)
-            I[q] = op, pick(r[3:6], own), pick(r[6:9], ta), pick(r[9:12], "S" if OPS[op] in ("in", "out") else own)
-            K[q] = np.clip(r[12:], -20, 20)
-        keep = I[:, 0] > 0
-        out[n] = (I[keep], K[keep])
+    x = part(th, "STEP")
+    I, K = np.zeros((len(x), 4), np.int64), np.zeros((len(x), 2))
+    for q, r in enumerate(x):
+        op = pick(r[:3], "op", ALLOWED["STEP"])
+        I[q] = op, pick(r[3:6], "H"), pick(r[6:9], "G" if OPS[op] == "glob" else "H"), pick(r[9:12], "S" if OPS[op] in ("in", "out") else "H")
+        K[q] = np.clip(r[12:], -20, 20)
+    out["STEP"] = (I[I[:, 0] > 0], K[I[:, 0] > 0])
+    x = part(th, "LEARN")
+    I, K = np.zeros((len(x), 6), np.int64), np.zeros((len(x), 2))
+    for q, r in enumerate(x):
+        w = pick(r[:3], "who")
+        I[q] = w, pick(r[3:6], "op", ALLOWED[WHO[w]]), pick(r[6:9], "H") % (GP, HP, SP, 1, 1)[w], pick(r[9:12], "R"), pick(r[12:15], "R"), pick(r[15:18], "R")
+        K[q] = np.clip(r[18:], -20, 20)
+    out["LEARN"] = (I[I[:, 1] > 0], K[I[:, 1] > 0])
     k = part(th, "KINDS")
     e = np.exp(k[:, 20:24] - k[:, 20:24].max(1, keepdims=True))
     out["kinds"] = np.c_[k[:, 0], np.floor(np.exp(np.clip(k[:, 1], -5, 6))), k[:, 2:18] > 0, k[:, 18] > 0, np.floor(np.exp(np.clip(k[:, 19], -5, 8))), np.cumsum(e / e.sum(1, keepdims=True), 1),
                          k[:, 24], np.exp(np.clip(k[:, 25], -20, 3)), [pick(r[26:29], "S") for r in k], k[:, 29], k[:, 30] > 0, [pick(r[31:34], "H") for r in k], k[:, 34], k[:, 35] > 0, k[:, 36] > 0, np.exp(np.clip(k[:, 37], -20, 4))]
-    out["order"] = np.argsort(part(th, "order"), kind="stable")
     m = dict(zip(MISC, part(th, "misc")))
     big = lambda v, lo, hi: float(np.clip(np.round(np.exp(min(v, 25.0))), lo, hi))  # noqa: E731
     out["misc"] = np.array([big(m["n0"], 1, 1e7), big(m["dev"], 1, 640), big(m["dev_steps"], 20, 6400), big(m["ticks"], 1, 32), m["call_a"], m["call_b"], m["tgt_a"], m["tgt_b"], m["src_a"], m["src_b"],
@@ -77,36 +83,48 @@ def decode(th):
 
 def in_use(r):
     """P in use: numbers of instructions, action kinds and P-net weights that are on."""
-    return int(sum(6 * len(r[n][0]) for n in SLOTS) + r["kinds"].size + sum(r[n][1].size + r[n][2].size + len(r[n][0]) + len(r[n][3]) for n in ("Hnet", "Snet")) + len(r["misc"]) + 4 + 2 * HP + SP)
+    return int(6 * len(r["STEP"][0]) + 8 * len(r["LEARN"][0]) + r["kinds"].size + sum(r[n][1].size + r[n][2].size + len(r[n][0]) + len(r[n][3]) for n in ("Hnet", "Snet")) + len(r["misc"]) + 2 * HP + SP)
 
 
 def show(r):
     """The programs as text."""
-    s = []
-    for n in SLOTS:
-        s.append(n + ": " + "; ".join(f"{i[1]}={OPS[i[0]]}({i[2]},{i[3]},{k[0]:.2f},{k[1]:.2f})" for i, k in zip(*r[n])))
-    return "\n".join(s)
+    def at(k, w):
+        if k >= 3 * HP:
+            return f"g{k - 3 * HP}"
+        if w == "net":
+            return f"g{k % GP}"
+        return f"h{k % HP}" if w == "hn" else f"s{k % SP}" if k < HP else f"{'to' if k < 2 * HP else 'from'}{k % HP}"
+    s = ["STEP: " + "; ".join(f"{i[1]}={OPS[i[0]]}({i[2]},{i[3]},{k[0]:.2f},{k[1]:.2f})" for i, k in zip(*r["STEP"]))]
+    q = []
+    for i, k in zip(*r["LEARN"]):
+        w, op = WHO[i[0]], OPS[i[1]]
+        q.append(w if w in ("cut", "act") else f"{w} {dict(net='g', hn='h', syn='s')[w]}{i[2]}={op}({at(i[3], w)},{at(i[4], w)}{',' + at(i[5], w) if op == 'prod' else ''},{k[0]:.2f},{k[1]:.2f})")
+    return "\n".join(s + ["LEARN: " + "; ".join(q)])
 
 
 def put(th, prog, slot, op, to, a=0, b=0, c1=0.0, c2=0.0):
-    """Writes one instruction into a genome (start genomes and tests)."""
-    own = {"STEP": "H", "HN": "H", "REWARD": "G", "SYN": "S"}[prog]
-    ta = {"glob": "G", "read_t": "H", "read_s": "H"}.get(op, "H" if prog == "REWARD" and op == "all" else own)
-    part(th, prog)[slot] = np.r_[CODES["op"][OP[op]], CODES[own][to], CODES[ta][a], CODES["S" if op in ("in", "out") else own][b], c1, c2]
+    """Writes one instruction of STEP into a genome (start genomes and tests)."""
+    assert prog == "STEP"
+    part(th, prog)[slot] = np.r_[CODES["op"][OP[op]], CODES["H"][to], CODES["G" if op == "glob" else "H"][a], CODES["S" if op in ("in", "out") else "H"][b], c1, c2]
+
+
+def line(th, slot, who, op="copy", to=0, a=0, b=0, c=0, c1=0.0, c2=0.0):
+    """Writes one line of LEARN (start genomes: only the lines `cut` and `act`; tests; CONTROL). a, b, c: numbers in the table of readable places."""
+    part(th, "LEARN")[slot] = np.r_[CODES["who"][WHO.index(who)], CODES["op"][OP[op]], CODES["H"][to], CODES["R"][a], CODES["R"][b], CODES["R"][c], c1, c2]
 
 
 M0 = dict(n0=3.47, dev=6.6, dev_steps=8.0, ticks=0.0, call_a=0.0, call_b=-1.0, tgt_a=0.0, tgt_b=-3.5, src_a=0.0, src_b=2.0, sampled=1.0, vote_pow=3.0, near=2.1, noise=-2.0, cut_b=6.0)
 
 
 def start(seed, plain=False):
-    """Random genome. Not plain: the declared start programs (weighted sum -> tanh -> output -> vote; kinds that wire, divide, vote), all free to evolve away. No learning rule in either."""
+    """Random genome. Not plain: the declared start programs (weighted sum -> tanh -> output -> vote; kinds that wire, divide, vote), all free to evolve away. No learning rule in either. All random: no line is given."""
     r = np.random.default_rng(seed)
     th = r.normal(size=DIM) * 0.3
     part(th, "misc")[:] = [M0[k] for k in MISC]
     for n in SLOTS:                                          # codes have length 1; most random slots are off
-        part(th, n)[:, :12] = r.normal(size=(SLOTS[n], 12)) * 0.6
-        off = r.random(SLOTS[n]) < 0.8
-        part(th, n)[off, :3] = CODES["op"][0]
+        part(th, n)[:, :-2] = r.normal(size=(SLOTS[n], ROWS[n] - 2)) * 0.6
+        off, o = r.random(SLOTS[n]) < 0.8, 0 if n == "STEP" else 3
+        part(th, n)[off, o:o + 3] = CODES["op"][0]
     part(th, "Hin")[:], part(th, "Sin")[:] = r.normal(size=(KIN, 3)) * 0.6, r.normal(size=(KIN, 3)) * 0.6
     for n in ("Hon", "Son"):
         part(th, n)[:] = np.where(np.arange(KHID) < 4, 0.3, -0.3)
@@ -116,6 +134,8 @@ def start(seed, plain=False):
     if plain:
         k[:, 1] += r.normal(size=KINDS); k[:, 18] += 0.3 * r.normal(size=KINDS); k[:, 36] += r.normal(size=KINDS); k[:, 37] += 2 * r.normal(size=KINDS); k[:, 19] += 2.5 * r.normal(size=KINDS)  # noqa: E702
         return th
+    for q, who in zip(r.permutation(SLOTS["LEARN"])[:2], ("cut", "act")):     # without an action line no net can grow; anywhere in the list
+        line(th, q, who)
     part(th, "birth")[2] = -1.0                              # a new HN does not vote
     put(th, "STEP", 0, "in", 5, 0, 0)
     put(th, "STEP", 1, "tanh", 0, 5, 0, 1.0, 0.0)
@@ -130,7 +150,7 @@ def start(seed, plain=False):
 
 def _choices():
     """Where the 3-number choices sit in the vector."""
-    i = [AT[n][0] + q * ROW + 3 * k for n in SLOTS for q in range(SLOTS[n]) for k in range(4)] + [AT["KINDS"][0] + q * KROW + k for q in range(KINDS) for k in (26, 31)]
+    i = [AT[n][0] + q * ROWS[n] + 3 * k for n in SLOTS for q in range(SLOTS[n]) for k in range((ROWS[n] - 2) // 3)] + [AT["KINDS"][0] + q * KROW + k for q in range(KINDS) for k in (26, 31)]
     i += [AT[n][0] for n in ("call_p", "tgt_p", "src_p", "curve")] + [AT[n][0] + 3 * q for n in ("Hin", "Hto", "Sin", "Sto") for q in range(AT[n][2][0])]
     return np.array(i)[:, None] + np.arange(3)
 

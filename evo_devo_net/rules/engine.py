@@ -8,10 +8,10 @@ from numba import njit
 from ..answer import envs as V
 from . import genome as GN
 
-HP, SP, GP = GN.HP, GN.SP, GN.GP
+HP, SP, GP, PROD = GN.HP, GN.SP, GN.GP, GN.OP["prod"]
 LIM = 50.0
 MOST_N, MOST_E = 4_000_000, 8_000_000                       # memory of this machine (safety stop, counted)
-COST = np.array([0, 3, 2, 4, 1, 1, 2, 5, 4, 5, 5, 5, 3, 3, 3, 0, 1, 1, 2, 1, 1, 1, 1, 1], np.float64)    # ops per entity; in / out / near / all add their own
+COST = np.array([0, 3, 2, 4, 1, 1, 2, 5, 4, 5, 5, 5, 3, 3, 3, 0, 1, 1, 2, 1, 1, 1, 5], np.float64)    # ops per entity; in / out / near / all add their own
 
 
 @njit(cache=True)
@@ -100,20 +100,50 @@ def nodes(I, K, H, S, G, src, tgt, E, N, D, near):
 
 
 @njit(cache=True)
-def reward_prog(I, K, G, H, D, N):
-    ops = 0.0
-    for q in range(len(I)):
-        op, to, a, b = I[q]
-        ops += COST[op]
-        v = 0.0
-        if op == 19:
-            for i in range(N):
-                v += H[D + i, a]
-            v /= N
-            ops += N
-        if to >= 4:
-            G[to] = calc(op, v if op == 19 else G[a], G[b], K[q, 0], K[q, 1], G[to])
+def hn_line(L, c1, c2, H, S, G, src, tgt, E, N, D, near):
+    """One line of LEARN run by every HN (inputs too). In and out of synapses, near, all: as in STEP. Places read: own or global. Returns its ops."""
+    op, to, M = L[1], L[2], D + N
+    if to == 3 or to == 4:
+        return 0.0
+    if 16 <= op <= 19:
+        I, K = np.zeros((1, 4), np.int64), np.zeros((1, 2))
+        I[0, 0], I[0, 1], I[0, 2], I[0, 3], K[0, 0], K[0, 1] = op, to, L[3] % HP, L[4] % SP, c1, c2
+        return nodes(I, K, H, S, G, src, tgt, E, N, D, near)
+    a, b, c = L[3], L[4], L[5]
+    for i in range(M):
+        if to or i >= D:
+            x = H[i, a % HP] if a < 3 * HP else G[a - 3 * HP]
+            y = H[i, b % HP] if b < 3 * HP else G[b - 3 * HP]
+            if op == PROD:
+                x, y = H[i, to] + c1 * x * y * (H[i, c % HP] if c < 3 * HP else G[c - 3 * HP]), 0.0
+            H[i, to] = calc(op, x, y, c1, c2, H[i, to])
+    return COST[op] * M
+
+
+@njit(cache=True)
+def net_line(L, c1, c2, G, H, D, N):
+    """One line of LEARN run once for the whole net. Places read: global (all: the mean of an HN place)."""
+    op, to, ops = L[1], L[2], COST[L[1]]
+    if to < 4:
+        return 0.0
+    a, b, c = L[3], L[4], L[5]
+    a, b, c = (a % GP if a < 3 * HP else a - 3 * HP), (b % GP if b < 3 * HP else b - 3 * HP), (c % GP if c < 3 * HP else c - 3 * HP)
+    x, y = G[a], G[b]
+    if op == 19:
+        x = 0.0
+        for i in range(N):
+            x += H[D + i, L[3] % HP]
+        x /= N
+        ops += N
+    elif op == PROD:
+        x = G[to] + c1 * x * y * G[c]
+    G[to] = calc(op, x, y, c1, c2, G[to])
     return ops
+
+
+@njit(cache=True)
+def place(k, s, H, G, i, j):
+    return s[k % SP] if k < HP else H[i, k - HP] if k < 2 * HP else H[j, k - 2 * HP] if k < 3 * HP else G[k - 3 * HP]
 
 
 @njit(cache=True)
@@ -218,7 +248,7 @@ def bigger1(x, n):
 
 
 @njit(cache=True)
-def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, reset, birth, sbirth, hin, hA, hB, hto, sin_, sA, sB, sto, seed, credit, max_ops, max_learn, shuffle_d, env, limit, div):
+def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin, hA, hB, hto, sin_, sA, sB, sto, seed, credit, max_ops, max_learn, shuffle_d, env, limit, div):
     """One development. env >= 0: a moving agent, `order` only gives the number of steps.
     Counters: 0 ops of the net on paths (R), 1 all other ops (learning), 2 steps without learning, 3 synapse calls, 4 HN calls, 5 steps lived, 6 N on paths, 7 stopped by the op limit."""
     np.random.seed(seed)
@@ -239,9 +269,7 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
     steps = (X.shape[1] if env < 0 else 64) * ticks
     xh, yh, xs, ys = np.zeros(len(hin)), np.zeros(len(hB)), np.zeros(len(sin_)), np.zeros(len(sB))
     c_h = 2.0 * hA.size + 5 * len(hA) + 2.0 * hB.size + 3 * len(kinds)
-    c_s = 2.0 * sA.size + 5 * len(sA) + 2.0 * sB.size + 12
-    for q in range(len(sI)):
-        c_s += COST[sI[q, 0]]
+    c_p = 2.0 * sA.size + 5 * len(sA) + 2.0 * sB.size + 3    # synapse P-net, per call
     s = np.zeros(SP)
     for k in range(len(order)):
         h = min(19, k * 20 // len(order))
@@ -287,12 +315,18 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
         for i in range(D, D + N):
             H[i, 3] = 0.0 if H[i, 2] < 0 else 1.0 if int(H[i, 2]) % C == ans else -1.0
         learn += 2.0 * N
-        for p in porder:
+        at, done = 0, 0
+        while at < len(L):                                   # the list, top to bottom
+            p = L[at, 0]
             if p == 0:
-                learn += reward_prog(rI, rK, G, H, D, N)
+                learn += net_line(L[at], LK[at, 0], LK[at, 1], G, H, D, N)
             elif p == 1:
-                learn += nodes(hI, hK, H, S, G, src, tgt, E, N, D, near)
-            elif p == 2:                                     # synapses: called if the receiving HN and the sender both are
+                learn += hn_line(L[at], LK[at, 0], LK[at, 1], H, S, G, src, tgt, E, N, D, near)
+            elif p <= 3:                                     # synapse lines in a row: one pass over the synapses (they write only their own places). Called if the receiving HN and the sender both are
+                done, c_s = at, 12.0
+                while done < len(L) and 2 <= L[done, 0] <= 3:
+                    c_s += COST[L[done, 1]] if L[done, 0] == 2 else c_p
+                    done += 1
                 og, op_ = np.zeros(N, np.bool_), np.zeros(D + N, np.bool_)
                 for i in range(N):
                     og[i] = np.random.random() < sigm(misc[6] * H[D + i, pt] + misc[7])
@@ -304,20 +338,24 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
                     if og[tgt[e]] and op_[j]:
                         n += 1
                         s[:] = S[e]
-                        for q in range(len(sI)):
-                            op, to, a, b = sI[q]
-                            v = H[i, a] if op == 21 else H[j, a] if op == 22 else G[a] if op == 20 else s[a]
-                            v = calc(op, v, s[b], sK[q, 0], sK[q, 1], s[to])
-                            if to != 1:
-                                s[to] = v
-                        for q in range(len(sin_)):
-                            a = sin_[q]
-                            xs[q] = s[a] if a < SP else H[i, a - SP] if a < SP + HP else H[j, a - SP - HP] if a < SP + 2 * HP else G[a - SP - 2 * HP]
-                        pnet(xs, sA, sB, crv, ys)
-                        for q in range(len(sto)):
-                            if sto[q] != 1:
-                                s[sto[q]] = min(max(s[sto[q]] + ys[q], -LIM), LIM)
-                        keep = np.random.random() >= sigm(ys[len(sto)] - misc[14])
+                        for z in range(at, done):
+                            if L[z, 0] == 2:
+                                op, to = L[z, 1], L[z, 2]
+                                v, w = place(L[z, 3], s, H, G, i, j), place(L[z, 4], s, H, G, i, j)
+                                if op == PROD:
+                                    v = s[to] + LK[z, 0] * v * w * place(L[z, 5], s, H, G, i, j)
+                                v = calc(op, v, w, LK[z, 0], LK[z, 1], s[to])
+                                if to != 1:
+                                    s[to] = v
+                            else:
+                                for q in range(len(sin_)):
+                                    a = sin_[q]
+                                    xs[q] = s[a] if a < SP else H[i, a - SP] if a < SP + HP else H[j, a - SP - HP] if a < SP + 2 * HP else G[a - SP - 2 * HP]
+                                pnet(xs, sA, sB, crv, ys)
+                                for q in range(len(sto)):
+                                    if sto[q] != 1:
+                                        s[sto[q]] = min(max(s[sto[q]] + ys[q], -LIM), LIM)
+                                keep = keep and np.random.random() >= sigm(ys[len(sto)] - misc[14])
                         S[e] = s
                     if keep:
                         if q1 != e:
@@ -326,6 +364,7 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
                 learn += 9.0 * (D + 2 * N) + 2.0 * E + c_s * n + (SP + 2.0) * (E if q1 < E else 0)
                 E = q1
                 calls_s += n
+                at = done - 1
             else:                                            # actions of the HNs
                 N1, E0, dead, cut = N, E, np.zeros(N, np.bool_), 0
                 n, i0 = 0, np.random.randint(N1)
@@ -445,6 +484,7 @@ def live(X, y, order, C, stI, stK, rI, rK, hI, hK, sI, sK, kinds, porder, misc, 
                             q += 1
                     learn += (SP + 2.0) * E + (HP if nd else 0) * N
                     E = q
+            at += 1
     return H[:D + N].copy(), S[:E].copy(), src[:E].copy(), tgt[:E].copy(), G, np.array([R, learn, skipped, calls_s, calls_h, k + 1.0, np_, stopped]), hist
 
 
@@ -463,7 +503,7 @@ def frozen(X, H0, S, src, tgt, G0, C, I, K, near, ticks, reset, birth, power):
 
 
 def args(r):
-    return (*r["STEP"], *r["REWARD"], *r["HN"], *r["SYN"], r["kinds"], r["order"], r["misc"], r["reset"], r["birth"], r["sbirth"], *r["Hnet"], *r["Snet"])
+    return (*r["STEP"], *r["LEARN"], r["kinds"], r["misc"], r["reset"], r["birth"], r["sbirth"], *r["Hnet"], *r["Snet"])
 
 
 def develop(r, X, y, order, C, seed, credit, max_ops=2e11, shuffle_d=False):

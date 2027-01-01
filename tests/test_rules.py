@@ -18,7 +18,7 @@ def grown(th, s=0):
     return r, e.develop(r, d["X"], d["y"], np.random.default_rng(s).integers(0, len(d["y"]), 200), C, s, 32 * TR.gru_ops(D, 16, C, L), 2e9)
 
 
-@pytest.mark.parametrize("op", [x for x in g.OPS if x not in ("off", "noise", "read_t", "read_s")])
+@pytest.mark.parametrize("op", [x for x in g.OPS if x not in ("off", "noise", "prod")])
 def test_each_op_same_in_engine_and_trainer(op):
     r, o = grown(g.start(0))
     H, S, src, tgt, G = o[:5]
@@ -114,3 +114,39 @@ def test_parent_stays_unless_better():
     r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0)  # noqa: E731
     d, se = es.gain(es.better([[r(0.5), r(0.5 + x), r(0.5)] for x in (0.1, 0.12, 0.08, 0.1)], [100, 100, 100], [0.1] * 4, 0.1, 0.05))
     assert d[0] == 0 and d[2] == 0 and abs(d[1] - 1) < 1e-6 and d[1] > se[1]
+
+
+def test_learning_list():
+    """A written line reads back as written; HN, net and synapse lines compute what they say."""
+    th = g.rescale(g.start(0), 0.35)
+    g.part(th, "LEARN")[:, 3:6] = g.CODES["op"][0]
+    gl, to, fr = 3 * g.HP, g.HP, 2 * g.HP
+    g.line(th, 5, "syn", "prod", 0, gl + 1, to + 3, fr, 0.5)
+    g.line(th, 2, "hn", "lin", 7, gl + 2, 6, 0, 2.0, 3.0)
+    g.line(th, 9, "act")
+    r = g.decode(th)
+    I, K = r["LEARN"]
+    assert [g.WHO[i[0]] for i in I] == ["hn", "syn", "act"] and I[1].tolist()[2:] == [0, gl + 1, to + 3, fr]
+    H, G = np.random.default_rng(0).normal(size=(9, g.HP)), np.arange(g.GP) / 10.0
+    H0, z = H.copy(), np.zeros(0, np.int64)
+    e.hn_line(I[0], *K[0], H, np.zeros((0, g.SP)), G, z, z, 0, 7, 2, 1)
+    np.testing.assert_allclose(H[:, 7], 2 * G[2] + 3 * H0[:, 6])
+    assert e.place(to + 3, np.zeros(g.SP), H, G, 4, 1) == H[4, 3] and e.place(fr, np.zeros(g.SP), H, G, 4, 1) == H[1, 0] and e.place(gl + 1, np.zeros(g.SP), H, G, 4, 1) == G[1]
+    G2 = G.copy()
+    e.net_line(np.array([0, g.OP["prod"], 5, gl + 2, gl + 3, gl + 4]), 2.0, 0.0, G2, H, 2, 7)
+    assert abs(G2[5] - (G[5] + 2 * G[2] * G[3] * G[4])) < 1e-12 and (np.delete(G2, 5) == np.delete(G, 5)).all()
+
+
+def test_learning_from_reward_is_possible():
+    """CONTROL: with a hand-written rule the net learns iris from the reward alone; with a wrong reward it does not."""
+    th = g.start([0, 2])
+    g.part(th, "LEARN")[:, 3:6] = g.CODES["op"][0]
+    g.line(th, 0, "syn", "prod", 0, 3 * g.HP + 1, g.HP + 3, 2 * g.HP, 0.03)
+    g.line(th, 3, "act")
+    g.part(th, "misc")[g.MISC.index("tgt_b")] = 0.0
+    r, a = g.decode(g.rescale(th, 0.35)), []
+    i = standard.load("iris")
+    for wrong in (False, True):
+        q = [e.develop(r, i["X"], i["y"], np.random.default_rng(s).integers(0, len(i["y"]), 640), 3, s, 32 * TR.gru_ops(i["X"].shape[2], 16, 3, i["X"].shape[1]), 2e9, wrong) for s in range(12)]
+        a.append(np.mean([(e.test(r, o, i["Xv"], 3) == i["yv"]).mean() for o in q]))
+    assert a[0] > a[1] + 0.1
