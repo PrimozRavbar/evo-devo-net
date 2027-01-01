@@ -1,0 +1,24 @@
+pnet off rate 0.03 gate -1.0 true  iris 0.35(0.05) cancer 0.46(0.13) digits 0.08(0.02) | N 86 E 1320 learn 1.00
+pnet off rate 0.03 gate -1.0 wrong iris 0.51(0.07) cancer 0.43(0.14) digits 0.09(0.01) | N 81 E 1264 learn 1.00
+pnet off rate 0.03 gate 3.0 true  iris 0.48(0.07) cancer 0.62(0.09) digits 0.09(0.02) | N 46 E 213 learn 1.00
+pnet off rate 0.03 gate 3.0 wrong iris 0.25(0.06) cancer 0.40(0.13) digits 0.08(0.01) | N 46 E 213 learn 1.00
+pnet off rate 0.2 gate -1.0 true  iris 0.24(0.09) cancer 0.47(0.09) digits 0.08(0.01) | N 90 E 1415 learn 1.00
+pnet off rate 0.2 gate -1.0 wrong iris 0.21(0.05) cancer 0.51(0.10) digits 0.12(0.01) | N 83 E 1342 learn 1.00
+pnet off rate 0.2 gate 3.0 true  iris 0.41(0.05) cancer 0.43(0.07) digits 0.13(0.02) | N 47 E 205 learn 1.00
+pnet off rate 0.2 gate 3.0 wrong iris 0.33(0.05) cancer 0.53(0.06) digits 0.08(0.02) | N 45 E 212 learn 1.00
+pnet off, rare actions rate 0.03 gate -1.0 true  iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 33 E 42 learn 884629.63
+pnet off, rare actions rate 0.03 gate -1.0 wrong iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 32 E 36 learn 871169.16
+pnet off, rare actions rate 0.03 gate 3.0 true  iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 32 E 29 learn 835988.85
+pnet off, rare actions rate 0.03 gate 3.0 wrong iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 32 E 35 learn 1084372.33
+pnet off, rare actions rate 0.2 gate -1.0 true  iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 33 E 42 learn 884629.63
+pnet off, rare actions rate 0.2 gate -1.0 wrong iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 32 E 35 learn 858948.66
+pnet off, rare actions rate 0.2 gate 3.0 true  iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 32 E 29 learn 837454.69
+pnet off, rare actions rate 0.2 gate 3.0 wrong iris -1.00(0.00) cancer -1.00(0.00) digits -1.00(0.00) | N 32 E 35 learn 1084372.33
+pnet off, voters stop acting rate 0.03 gate -1.0 true  iris 0.04(0.21) cancer -1.00(0.00) digits -0.44(0.23) | N 37 E 201 learn 1.20
+pnet off, voters stop acting rate 0.03 gate -1.0 wrong iris 0.07(0.20) cancer -1.00(0.00) digits -0.60(0.23) | N 37 E 191 learn 1.24
+pnet off, voters stop acting rate 0.03 gate 3.0 true  iris -0.50(0.29) cancer -1.00(0.00) digits -0.82(0.16) | N 36 E 154 learn 1.44
+pnet off, voters stop acting rate 0.03 gate 3.0 wrong iris -0.50(0.29) cancer -1.00(0.00) digits -0.81(0.17) | N 36 E 166 learn 1.38
+pnet off, voters stop acting rate 0.2 gate -1.0 true  iris -0.10(0.27) cancer -1.00(0.00) digits -0.45(0.23) | N 37 E 201 learn 1.21
+pnet off, voters stop acting rate 0.2 gate -1.0 wrong iris 0.11(0.25) cancer -1.00(0.00) digits -0.64(0.21) | N 37 E 190 learn 1.24
+pnet off, voters stop acting rate 0.2 gate 3.0 true  iris -0.58(0.25) cancer -1.00(0.00) digits -0.82(0.17) | N 36 E 162 learn 1.41
+pnet off, voters stop acting rate 0.2 gate 3.0 wrong iris -0.52(0.28) cancer -1.00(0.00) digits -1.00(0.00) | N 37 E 160 learn 1.42
