@@ -227,6 +227,7 @@ def main():
             th = th0 = top[int(np.argmax(d))]
             say("spread " + " ".join(f"{t} {x:.2f}" for t, x in zip(T, spread)) + f" | second look at the best four {np.round(d, 2).tolist()} -> genome {int(np.argsort(-s)[np.argmax(d)])}")
             sigma, rate, wins, it0 = a.sigma, a.rate, 0, 0
+            np.savez(ck, th=th, th0=th0, sigma=sigma, rate=rate, spread=spread, wins=0, it=-1, tot=tot)     # the start selection takes hours
         for it in range(it0, a.iters):
             rng = np.random.default_rng([a.seed, it, 5])
             size, used, e = change(rng, sigma, a.pairs, G.DIM, rate, a.size)
