@@ -1,0 +1,14 @@
+genome 4575 true reward          iris 0.29(0.06) cancer 0.49(0.07) motions 0.32(0.04) digits 0.12(0.01) power 0.51(0.02) gunpoint 0.48(0.04) | N 2034 learn 0.85
+genome 4575 CONTROL wrong reward iris 0.31(0.07) cancer 0.59(0.08) motions 0.31(0.05) digits 0.10(0.01) power 0.48(0.02) gunpoint 0.55(0.04) | N 1970 learn 0.85
+genome 9669 true reward          iris 0.36(0.05) cancer 0.70(0.07) motions 0.12(0.04) digits 0.11(0.01) power 0.50(0.02) gunpoint 0.47(0.06) | N 1865 learn 0.85
+genome 9669 CONTROL wrong reward iris 0.38(0.05) cancer 0.46(0.08) motions 0.17(0.05) digits 0.09(0.01) power 0.50(0.03) gunpoint 0.53(0.05) | N 1856 learn 0.85
+genome 6635 true reward          iris 0.33(0.04) cancer 0.58(0.08) motions 0.26(0.05) digits 0.08(0.01) power 0.49(0.03) gunpoint 0.48(0.05) | N 1889 learn 0.86
+genome 6635 CONTROL wrong reward iris 0.35(0.03) cancer 0.54(0.10) motions 0.18(0.04) digits 0.09(0.02) power 0.49(0.02) gunpoint 0.53(0.04) | N 1881 learn 0.86
+genome 14230 true reward          iris 0.29(0.04) cancer 0.42(0.10) motions 0.21(0.03) digits 0.11(0.01) power 0.51(0.02) gunpoint 0.42(0.04) | N 158 learn 0.80
+genome 14230 CONTROL wrong reward iris 0.28(0.04) cancer 0.39(0.09) motions 0.23(0.03) digits 0.11(0.01) power 0.48(0.03) gunpoint 0.52(0.05) | N 164 learn 0.80
+genome 1415 true reward          iris 0.38(0.04) cancer 0.57(0.09) motions 0.27(0.03) digits 0.10(0.01) power 0.53(0.02) gunpoint 0.43(0.04) | N 1863 learn 0.85
+genome 1415 CONTROL wrong reward iris 0.34(0.04) cancer 0.59(0.11) motions 0.27(0.04) digits 0.10(0.01) power 0.49(0.04) gunpoint 0.55(0.04) | N 1887 learn 0.85
+genome 19136 true reward          iris 0.32(0.04) cancer 0.52(0.05) motions 0.19(0.04) digits 0.11(0.02) power 0.51(0.01) gunpoint 0.49(0.04) | N 867 learn 0.86
+genome 19136 CONTROL wrong reward iris 0.30(0.05) cancer 0.50(0.05) motions 0.25(0.03) digits 0.11(0.01) power 0.51(0.02) gunpoint 0.50(0.04) | N 878 learn 0.86
+genome 2 true reward          iris 0.37(0.08) cancer 0.57(0.07) motions 0.28(0.04) digits 0.09(0.01) power 0.43(0.04) gunpoint 0.48(0.03) | N 1245 learn 0.85
+genome 2 CONTROL wrong reward iris 0.34(0.06) cancer 0.45(0.08) motions 0.19(0.04) digits 0.11(0.01) power 0.50(0.03) gunpoint 0.51(0.04) | N 1234 learn 0.85
