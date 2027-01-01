@@ -179,13 +179,18 @@ class Net(torch.nn.Module):
         return self.votes(H), tuple(x - h for x, h in zip(H, self.H0))
 
 
-MEM = 6e8                                                    # numbers x 4 bytes one piece of a batch may hold for the backward pass
+MEM = 1.5e9                                                   # numbers x 4 bytes one piece of a batch may hold for the backward pass
 
 
 def piece(net, L):
-    """Clips of L inputs that fit in MEM at once."""
-    per = 4.0 * L * net.ticks * (2 * len(net.I) * (net.D + net.N) + len(net.src))
+    """Clips of L inputs that fit in MEM at once in training, bytes per clip. Synapses hold nothing per clip (their gradient is summed over the clips of a piece)."""
+    per = 4.0 * L * net.ticks * 8 * len(net.I) * (net.D + net.N)
     return int(max(1, MEM // per)), per
+
+
+def look(net):
+    """Clips scored at once without a gradient: only the places of the HNs are in memory."""
+    return int(max(1, min(300, MEM // (4.0 * 3 * HP * (net.D + net.N)))))
 
 
 def clips_curve(net, d, lr, seed, points, parts, batch=32, most=1e18, ops=0.0):
@@ -210,7 +215,7 @@ def clips_curve(net, d, lr, seed, points, parts, batch=32, most=1e18, ops=0.0):
             fresh = True
         if fresh and not (stop and out and steps == last):
             with torch.no_grad():
-                h = max(1, min(300, k))
+                h = look(net)
                 out.append([float(np.mean(np.concatenate([net(torch.as_tensor(X[j:j + h])).argmax(1).numpy() for j in range(0, len(X), h)]) == y)) for X, y in parts])
             last = steps
         else:

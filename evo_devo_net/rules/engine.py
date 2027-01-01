@@ -52,9 +52,36 @@ def calc(op, a, b, c1, c2, old):
 
 
 @njit(cache=True)
+def packed(I, S, src, tgt, E):
+    """Speed only: the synapse places that `in` / `out` read, one after the other in memory, and short copies of the ends. Same numbers."""
+    col, n = np.full(SP, -1), 0
+    for q in range(len(I)):
+        if 16 <= I[q, 0] <= 17 and col[I[q, 3]] < 0:
+            col[I[q, 3]] = n
+            n += 1
+    W, a, b = np.empty((n, E)), np.empty(E if n else 0, np.int32), np.empty(E if n else 0, np.int32)
+    for c in range(SP):
+        if col[c] >= 0:
+            w = W[col[c]]
+            for e in range(E):
+                w[e] = S[e, c]
+    if n:
+        for e in range(E):
+            a[e], b[e] = src[e], tgt[e]
+    return W, col, a, b
+
+
+@njit(cache=True)
 def nodes(I, K, H, S, G, src, tgt, E, N, D, near):
+    return nodes_(I, K, H, packed(I, S, src, tgt, E), G, E, N, D, near)
+
+
+@njit(cache=True)
+def nodes_(I, K, H, pack, G, E, N, D, near):
     """One run of STEP or HN: instruction by instruction, all HNs at once. Returns its ops."""
     M, ops, got = D + N, 0.0, np.zeros(D + N)
+    W, col, src, tgt = pack
+    h_ = np.empty(M)
     for q in range(len(I)):
         op, to, a, b = I[q]
         c1, c2 = K[q]
@@ -63,13 +90,17 @@ def nodes(I, K, H, S, G, src, tgt, E, N, D, near):
         ops += COST[op] * M
         if 16 <= op <= 20:
             got[:] = 0
+            if op <= 17:
+                for i in range(M):
+                    h_[i] = H[i, a]
+                w = W[col[b]]
             if op == 16:
                 for e in range(E):
-                    got[D + tgt[e]] += S[e, b] * H[src[e], a]
+                    got[D + tgt[e]] += w[e] * h_[src[e]]
                 ops += 2 * E
             elif op == 17:
                 for e in range(E):
-                    got[src[e]] += S[e, b] * H[D + tgt[e], a]
+                    got[src[e]] += w[e] * h_[D + tgt[e]]
                 ops += 2 * E
             elif op == 18:                                   # HNs born around the same time (running sum over birth order)
                 h = min(near, (N - 1) // 2)
@@ -226,10 +257,11 @@ def think(u, H, S, G, src, tgt, E, N, D, I, K, near, ticks, reset, birth, fresh)
         for q in range(HP):
             if reset[q] and q != 2 and q != 4:
                 H[:D + N, q] = birth[q]
+    pack = packed(I, S, src, tgt, E)                         # STEP never writes a synapse
     for t in range(len(u)):
         H[:D, 0] = u[t]
         for _ in range(ticks):
-            ops += nodes(I, K, H, S, G, src, tgt, E, N, D, near)
+            ops += nodes_(I, K, H, pack, G, E, N, D, near)
     return ops
 
 
@@ -454,17 +486,27 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                     dead[0] = False
                     nd -= 1
                 if E > E0:                                   # one synapse per pair: a second one fails
-                    wir, seen = np.zeros(N, np.bool_), set([np.int64(-1)])
+                    wir, at_ = np.zeros(N, np.bool_), np.zeros(N + 1, np.int64)
                     for e in range(E0, E):
                         wir[tgt[e]] = True
+                    for e in range(E):                       # sorted by receiving HN, in their old order; the first one of a pair stays
+                        if tgt[e] >= 0 and wir[tgt[e]]:
+                            at_[tgt[e] + 1] += 1
+                    for i in range(N):
+                        at_[i + 1] += at_[i]
+                    lst, last, pos = np.empty(at_[N], np.int64), np.full(D + N, -1), at_.copy()
                     for e in range(E):
                         if tgt[e] >= 0 and wir[tgt[e]]:
-                            key = np.int64(tgt[e]) * 100000000 + src[e]
-                            if key in seen:
+                            lst[pos[tgt[e]]] = e
+                            pos[tgt[e]] += 1
+                    for i in range(N):
+                        for q in range(at_[i], at_[i + 1]):
+                            e = lst[q]
+                            if last[src[e]] == i:
                                 tgt[e] = -1
                                 cut += 1
                             else:
-                                seen.add(key)
+                                last[src[e]] = i
                     learn += 6.0 * E
                 if nd or cut:
                     to_, q = np.full(D + N, -1), D
