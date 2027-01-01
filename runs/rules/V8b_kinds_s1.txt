@@ -1,0 +1,15 @@
+choices (322, 3)
+5 choices moved: lines of the rules changed 1.1
+15 choices moved: lines of the rules changed 5.7
+40 choices moved: lines of the rules changed 13.3
+120 choices moved: lines of the rules changed 32.1
+24751 24780 24781
+n.005: first look [0.2, -0.04, 0.04, 0.09, 0.09, 0.27, 0.19, 0.16, -0.03, 0.03] mean +0.10 sd 0.10 error 0.17 | best three again on new lives [0.17, -0.13, -0.08] (0.14) | rules differ 10/10
+n.015: first look [0.13, -0.31, 0.12, -0.33, 0.16, 0.03, 0.04, -0.38, -0.13, -0.27] mean -0.09 sd 0.20 error 0.19 | best three again on new lives [-0.07, -0.58, -0.33] (0.16) | rules differ 10/10
+s.05: first look [0.01, 0.18, 0.04, 0.04, -0.19, 0.16, 0.14, -0.02, 0.24, 0.02] mean +0.06 sd 0.12 error 0.16 | best three again on new lives [-0.2, -0.12, -0.07] (0.16) | rules differ 3/10
+s.15: first look [0.04, 0.01, 0.36, 0.13, 0.11, 0.21, 0.21, 0.19, 0.29, -0.34] mean +0.12 sd 0.18 error 0.15 | best three again on new lives [-0.19, -0.24, -0.59] (0.17) | rules differ 3/10
+c10: first look [-0.3, -1.45, -1.41, -0.98, -1.78, -0.08, -0.08, 0.36, 0.04, -0.31] mean -0.60 sd 0.70 error 0.17 | best three again on new lives [-0.22, -0.36, -0.1] (0.17) | rules differ 10/10
+c40: first look [-0.85, -1.25, -1.26, -1.47, -0.57, -1.72, 0.29, -1.21, -1.07, -1.39] mean -1.05 sd 0.54 error 0.17 | best three again on new lives [0.24, -0.82, -0.92] (0.17) | rules differ 10/10
+CONTINUED
+
+[exited with code 0]
