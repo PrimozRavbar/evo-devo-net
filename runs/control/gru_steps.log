@@ -1,3 +1,16 @@
 CONTROL GRU xor: mean of steps 0-50 0.63 (size 64 rate 0.01) | best at 50 0.99 at 150 1.00 at 500 1.00 | forward ops per clip, size 64: 4.52e+05
 CONTROL GRU match: mean of steps 0-50 0.51 (size 64 rate 0.01) | best at 50 0.50 at 150 0.53 at 500 0.78 | forward ops per clip, size 64: 4.52e+05
 CONTROL GRU recall: mean of steps 0-50 0.69 (size 128 rate 0.01) | best at 50 1.00 at 150 1.00 at 500 1.00 | forward ops per clip, size 64: 4.53e+05
+CONTROL GRU tmaze: mean of steps 0-50 0.87 (size 128 rate 0.01) | best at 50 1.00 at 150 1.00 at 500 1.00 | forward ops per clip, size 64: 4.52e+05
+CONTROL GRU iris: mean of steps 0-50 0.76 (size 128 rate 0.01) | best at 50 0.97 at 150 0.97 at 500 1.00 | forward ops per clip, size 64: 2.75e+05
+CONTROL GRU cancer: mean of steps 0-50 0.88 (size 64 rate 0.01) | best at 50 0.96 at 150 0.96 at 500 0.96 | forward ops per clip, size 64: 3.75e+05
+CONTROL GRU power: mean of steps 0-50 0.79 (size 128 rate 0.01) | best at 50 1.00 at 150 1.00 at 500 1.00 | forward ops per clip, size 64: 6.32e+05
+CONTROL GRU gunpoint: mean of steps 0-50 0.55 (size 128 rate 0.01) | best at 50 0.73 at 150 1.00 at 500 1.00 | forward ops per clip, size 64: 7.06e+05
+CONTROL GRU arrow: mean of steps 0-50 0.41 (size 128 rate 0.01) | best at 50 0.60 at 150 0.70 at 500 0.70 | forward ops per clip, size 64: 6.64e+05
+CONTROL GRU motions: mean of steps 0-50 0.57 (size 64 rate 0.01) | best at 50 0.97 at 150 0.97 at 500 0.87 | forward ops per clip, size 64: 7.07e+05
+CONTROL GRU digits: mean of steps 0-50 0.54 (size 128 rate 0.01) | best at 50 0.93 at 150 0.98 at 500 1.00 | forward ops per clip, size 64: 2.34e+05
+CONTROL GRU leaf: mean of steps 0-50 0.41 (size 128 rate 0.01) | best at 50 0.72 at 150 0.78 at 500 0.78 | forward ops per clip, size 64: 7.57e+05
+CONTROL GRU appliance: mean of steps 0-50 0.20 (size 64 rate 0.01) | best at 50 0.30 at 150 0.38 at 500 0.43 | forward ops per clip, size 64: 1.17e+06
+CONTROL GRU wiimote: mean of steps 0-50 0.26 (size 64 rate 0.01) | best at 50 0.53 at 150 0.60 at 500 0.63 | forward ops per clip, size 64: 7.63e+05
+CONTROL GRU mnist: mean of steps 0-50 0.46 (size 128 rate 0.01) | best at 50 0.82 at 150 0.93 at 500 0.95 | forward ops per clip, size 64: 1.03e+06
+CONTROL GRU gsc: mean of steps 0-50 0.14 (size 128 rate 0.01) | best at 50 0.33 at 150 0.58 at 500 0.76 | forward ops per clip, size 64: 9.98e+05
