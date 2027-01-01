@@ -108,7 +108,7 @@ def test_fast_sum_is_the_same_sum():
 
 def test_parent_stays_unless_better():
     from evo_devo_net.rules import es, genome as Gn
-    size, e = es.change(np.random.default_rng(0), 0.01, 60, Gn.DIM)
+    size, _, e = es.change(np.random.default_rng(0), 0.01, 60, Gn.DIM)
     L = np.linalg.norm(e, axis=1) / size / np.sqrt(Gn.DIM)
     assert L.min() > 0.6 and L.max() < 1.4                    # same length, spread over many or few numbers
     r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0)  # noqa: E731
@@ -150,3 +150,16 @@ def test_learning_from_reward_is_possible():
         q = [e.develop(r, i["X"], i["y"], np.random.default_rng(s).integers(0, len(i["y"]), 640), 3, s, 32 * TR.gru_ops(i["X"].shape[2], 16, 3, i["X"].shape[1]), 2e9, wrong) for s in range(12)]
         a.append(np.mean([(e.test(r, o, i["Xv"], 3) == i["yv"]).mean() for o in q]))
     assert a[0] > a[1] + 0.1
+
+
+def test_es_changes():
+    from evo_devo_net.rules import es
+    rng = np.random.default_rng(0)
+    size, used, x = es.change(rng, 0.005, 40, g.DIM, 2.0)
+    assert (used[::2] > 0).all() and (used[1::2] == 0).all() and x.shape == (40, g.DIM)
+    th = g.rescale(g.start(0), 0.35)
+    n = [len(es.rules(g.decode(th)) ^ es.rules(g.decode(g.rescale(th + y, 0.35)))) for y in x]
+    assert np.mean(n[::2]) > np.mean(n[1::2])
+    u = es.sharp(rng.normal(size=24))
+    assert abs(u.max() - 0.5) < 1e-3 and abs(u.sum() - 1) < 1e-9 and (u > 0).sum() <= 6
+    assert abs(es.sharp(np.zeros(24)).sum() - 1) < 1e-9
