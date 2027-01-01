@@ -27,5 +27,5 @@ Later, not in this version: development longer than 640 clips.
 
 ## Change during the run, both seeds (2027-01-01, seed 0 after 2-3 rounds, seed 1 after 4-5)
 - Training stop has its own limit, 2e11 ops per life (was 4e10, which gave a 70,000 HN net on mnist 3 of 50 steps; runs/search/v9_train_limit.log). Development stop unchanged (2e10). Set once.
-- Scores after 0, 5 and 15 training steps (was 0, 5, 15, 50), so that no net of the sizes seen so far is cut. The 50 and 500 step points stay in the final comparison with the GRU.
+- Scores after 0, 5 and 15 training steps (was 0, 5, 15, 50), so that fewer big nets are cut: 15 steps fit for up to about 85,000 HNs on mnist (seed 1 has already logged N 92,272, so some are still cut). Decided after the scores in that log were visible; step 0 now weighs 1/3 instead of 1/4. Last scoring change of these runs; another one means a fresh start. The 50 and 500 step points stay in the final comparison with the GRU.
 - Rounds before and after are not comparable; the start genomes were chosen under the old stop, which disfavoured huge N; ES cost = partial estimate. Faster engine, same developments bit for bit (scripts/same_engine.py).
