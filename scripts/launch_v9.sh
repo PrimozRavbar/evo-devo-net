@@ -10,6 +10,6 @@ for S in 0 1; do n=V9_s$S
   pgrep -f "rules.es .*--out $R/$n\$" >/dev/null && { echo "ALIVE     $n"; continue; }
   Z=$PWD/runs/search/sieve9_start_s$S.npz; [ -e $Z ] || { echo "NO SIEVE  $n"; continue; }   # frozen copy of the sieve file, made at the launch
   echo "LAUNCH    $n"
-  (cd $C && OMP_NUM_THREADS=1 setsid nohup python -m evo_devo_net.rules.es --tasks std_iris,std_cancer,std_digits,std_arrow,std_gunpoint,std_power,std_motions,std_leaf,std_appliance,std_wiimote,std_mnist,std_gsc,std_xor,std_match,std_recall,std_tmaze,env_lake,env_cliff,env_cartpole,env_mountaincar,env_acrobot,env_empty8,env_fourrooms,env_tmaze,env_darkroom,env_forage,env_deepsea,env_bandit --points 0,5,15,50 --sample 10 --lives 2 --pairs 12 --iters 400 --n-starts 64 --workers 2 --seed $S --sieve $Z --out $R/$n > /dev/null 2>> $R/$n.err 9>&- &)
+  (cd $C && OMP_NUM_THREADS=1 setsid nohup python -m evo_devo_net.rules.es --tasks std_iris,std_cancer,std_digits,std_arrow,std_gunpoint,std_power,std_motions,std_leaf,std_appliance,std_wiimote,std_mnist,std_gsc,std_xor,std_match,std_recall,std_tmaze,env_lake,env_cliff,env_cartpole,env_mountaincar,env_acrobot,env_empty8,env_fourrooms,env_tmaze,env_darkroom,env_forage,env_deepsea,env_bandit --points 0,5,15 --max-train 2e11 --sample 10 --lives 2 --pairs 12 --iters 400 --n-starts 64 --workers 2 --seed $S --sieve $Z --out $R/$n > /dev/null 2>> $R/$n.err 9>&- &)
 done
 cp -u $R/V9*.log $R/V9*_ck.npz $R/saved/ 2>/dev/null; true

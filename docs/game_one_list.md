@@ -24,3 +24,8 @@ Diagnosis, never a gate (USER: pre-checks never gate a task):
  C. From the hand rule: 200 one-choice and 200 number changes: how many keep half of the gain?
 For any result: wrong-reward and shuffled CONTROLs, step 0 separately, GRU at equal steps and equal compute, clean held-out TEST, N, P, N/P, ES cost.
 Later, not in this version: development longer than 640 clips.
+
+## Change during the run, both seeds (2027-01-01, seed 0 after 2-3 rounds, seed 1 after 4-5)
+- Training stop has its own limit, 2e11 ops per life (was 4e10, which gave a 70,000 HN net on mnist 3 of 50 steps; runs/search/v9_train_limit.log). Development stop unchanged (2e10). Set once.
+- Scores after 0, 5 and 15 training steps (was 0, 5, 15, 50), so that no net of the sizes seen so far is cut. The 50 and 500 step points stay in the final comparison with the GRU.
+- Rounds before and after are not comparable; the start genomes were chosen under the old stop, which disfavoured huge N; ES cost = partial estimate. Faster engine, same developments bit for bit (scripts/same_engine.py).

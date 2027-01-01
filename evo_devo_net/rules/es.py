@@ -208,7 +208,7 @@ def main():
             z = np.load(ck)
             th, th0, sigma, rate, spread, wins, it0 = z["th"], z["th0"], float(z["sigma"]), float(z["rate"]), z["spread"], int(z["wins"]), int(z["it"]) + 1
             tot[:] = z["tot"]
-            say(f"resumed at iteration {it0}")
+            say(f"resumed at iteration {it0} points {POINTS} max ops {a.max_ops:.0e} max train {MAX_TRAIN:.0e}")
         else:
             say("config " + json.dumps(vars(a)) + f" genome {G.DIM}")
             c = [G.rescale(G.start([a.seed, q], q % 2 == 1), a.size) for q in range(a.n_starts)]
