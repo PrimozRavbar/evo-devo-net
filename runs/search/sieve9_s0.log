@@ -1,0 +1,20 @@
+sieve {'seed': 0, 'n': 1500000, 'workers': 2, 'out': '/home/user/evo-devo-net/runs/search/sieve9_s0', 'no_prod': False}
+stopped by hand before any block was done, same lists again with --n 200000
+sieve {'seed': 0, 'n': 200000, 'workers': 2, 'out': '/home/user/evo-devo-net/runs/search/sieve9_s0', 'no_prod': False}
+-- 20000 lists: over bound 7293, past stage 1 611, past stage 2 0, lists with reward x receiver x sender 25, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 3.53e+11 | 267s
+list 26408: iris 0.56 cancer 0.85 | 12 new lives true/wrong reward: iris 0.31/0.29 (0.09) cancer 0.42/0.44 (0.11) | hn h12=noise(h15,h11,0.77,0.25); syn s3=mix(g1,to13,-0.43,0.28); cut; net g1=exp(g8,g5,0.30,-0.58); syn s3=max(g0,from10,-0.08,0.18); cut; act
+-- 40000 lists: over bound 14632, past stage 1 1201, past stage 2 1, lists with reward x receiver x sender 50, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 6.92e+11 | 565s
+-- 60000 lists: over bound 21870, past stage 1 1780, past stage 2 1, lists with reward x receiver x sender 73, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 1.03e+12 | 836s
+-- 80000 lists: over bound 29060, past stage 1 2418, past stage 2 1, lists with reward x receiver x sender 98, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 1.38e+12 | 1100s
+list 86318: iris 0.57 cancer 0.87 | 12 new lives true/wrong reward: iris 0.30/0.34 (0.08) cancer 0.55/0.50 (0.12) | syn s5=tanh(g5,s2,0.11,-0.16); act; act
+list 90317: iris 0.64 cancer 0.85 | 12 new lives true/wrong reward: iris 0.08/-0.01 (0.24) cancer 0.39/0.17 (0.23) | net g6=log(g0,g7,0.03,0.17); syn s3=const(s3,to8,0.08,-0.41); cut; syn s0=const(g7,from14,-0.15,0.19); net g8=mix(g5,g8,-0.15,-0.12); act; cut
+list 98414: iris 0.56 cancer 0.83 | 12 new lives true/wrong reward: iris 0.30/0.21 (0.07) cancer 0.35/0.63 (0.09) | hn h10=prod(h10,h8,h0,0.20,-0.38); cut; act; syn s1=tanh(s4,to14,0.10,-0.47); act; syn s3=tanh(g10,to4,0.05,0.68); hn h7=sin(h4,h9,-0.66,-0.08); act; net g8=clip(g9,g0,0.40,0.13)
+-- 100000 lists: over bound 36353, past stage 1 3075, past stage 2 4, lists with reward x receiver x sender 121, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 1.75e+12 | 1415s
+-- 120000 lists: over bound 43599, past stage 1 3649, past stage 2 4, lists with reward x receiver x sender 147, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 2.09e+12 | 1677s
+list 133131: iris 0.57 cancer 0.88 | 12 new lives true/wrong reward: iris 0.29/0.26 (0.09) cancer 0.54/0.55 (0.12) | hn h13=exp(g8,g7,-0.10,-0.17); syn s2=min(to5,g11,-0.28,-0.02); cut; act; cut; syn s1=abs(to7,from14,-0.04,-0.02); act
+-- 140000 lists: over bound 50843, past stage 1 4265, past stage 2 5, lists with reward x receiver x sender 171, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 2.46e+12 | 1970s
+list 153208: iris 0.58 cancer 0.89 | 12 new lives true/wrong reward: iris 0.54/0.52 (0.03) cancer 0.90/0.90 (0.00) | syn s4=clip(g7,s0,-0.29,0.29); net g9=noise(g1,g4,0.37,0.14); hn h10=step(h11,h3,-0.64,0.41); hn h2=out(g2,g2,0.06,0.01); act; act; syn s1=copy(s4,s3,0.47,-0.06); syn s1=abs(from14,to7,-0.18,0.06); hn h5=all(h4,h15,0.34,-0.36); act; act
+-- 160000 lists: over bound 58139, past stage 1 4865, past stage 2 6, lists with reward x receiver x sender 192, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 2.80e+12 | 2218s
+-- 180000 lists: over bound 65458, past stage 1 5480, past stage 2 6, lists with reward x receiver x sender 211, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 3.15e+12 | 2497s
+-- 200000 lists: over bound 72723, past stage 1 6107, past stage 2 6, lists with reward x receiver x sender 232, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 3.50e+12 | 2754s
+DONE

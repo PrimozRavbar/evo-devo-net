@@ -1,0 +1,21 @@
+sieve {'seed': 1, 'n': 1500000, 'workers': 2, 'out': '/home/user/evo-devo-net/runs/search/sieve9_s1', 'no_prod': False}
+stopped by hand before any block was done, same lists again with --n 200000
+sieve {'seed': 1, 'n': 200000, 'workers': 2, 'out': '/home/user/evo-devo-net/runs/search/sieve9_s1', 'no_prod': False}
+list 10783: iris 0.56 cancer 0.84 | 12 new lives true/wrong reward: iris 0.37/0.29 (0.07) cancer 0.40/0.47 (0.11) | net g1=const(g11,g6,0.69,-0.20); cut; net g2=mix(g9,g4,-0.32,0.38); act; net g5=prod(g11,g6,g11,0.51,0.56)
+-- 20000 lists: over bound 8134, past stage 1 579, past stage 2 1, lists with reward x receiver x sender 21, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 3.19e+11 | 233s
+-- 40000 lists: over bound 16189, past stage 1 1163, past stage 2 1, lists with reward x receiver x sender 52, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 6.35e+11 | 516s
+-- 60000 lists: over bound 24463, past stage 1 1766, past stage 2 1, lists with reward x receiver x sender 82, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 9.66e+11 | 826s
+-- 80000 lists: over bound 32615, past stage 1 2338, past stage 2 1, lists with reward x receiver x sender 103, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 1.28e+12 | 1062s
+list 87439: iris 0.59 cancer 0.88 | 12 new lives true/wrong reward: iris 0.41/0.43 (0.09) cancer 0.67/0.40 (0.14) | net g2=mix(g8,g4,0.19,0.29); hn h4=prod(h4,h6,h3,-0.15,-0.16); act
+list 95719: iris 0.59 cancer 0.91 | 12 new lives true/wrong reward: iris 0.39/0.37 (0.09) cancer 0.42/0.42 (0.18) | syn s5=abs(g2,to13,-0.02,-0.41); syn s0=sin(to6,g5,0.45,-0.18); net g10=const(g10,g1,0.22,0.14); net g9=all(g11,g11,-0.10,0.21); net g10=clip(g10,g8,0.30,-0.09); act
+-- 100000 lists: over bound 40826, past stage 1 2913, past stage 2 3, lists with reward x receiver x sender 118, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 1.60e+12 | 1324s
+list 115468: iris 0.58 cancer 0.81 | 12 new lives true/wrong reward: iris 0.34/0.28 (0.06) cancer 0.57/0.47 (0.11) | act; net g6=div(g5,g8,-0.51,-0.16); act; net g3=prod(g7,g8,g2,-0.16,-0.17); syn s1=log(s0,g5,0.36,0.18); cut; cut; cut; hn h12=tanh(h13,g5,-0.16,-0.01); act; syn s4=copy(to12,from3,0.21,0.31); net g2=step(g10,g7,-0.03,0.17); net g6=clip(g7,g0,-0.09,0.29); cut
+-- 120000 lists: over bound 48910, past stage 1 3498, past stage 2 4, lists with reward x receiver x sender 138, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 1.93e+12 | 1570s
+-- 140000 lists: over bound 56968, past stage 1 4048, past stage 2 4, lists with reward x receiver x sender 156, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 2.24e+12 | 1826s
+list 145760: iris 0.65 cancer 0.82 | 12 new lives true/wrong reward: iris 0.29/0.36 (0.06) cancer 0.33/0.46 (0.09) | hn h15=abs(h12,h15,-0.59,-0.26); hn h15=const(g8,h12,-0.08,0.42); cut; cut; net g3=mix(g11,g0,-0.25,0.38); net g1=mul(g9,g5,0.44,-0.16); act; cut; cut
+list 152423: iris 0.62 cancer 0.93 | 12 new lives true/wrong reward: iris 0.32/0.32 (0.08) cancer 0.56/0.41 (0.15) | cut; net g0=lin(g3,g9,-0.17,0.00); cut; net g5=max(g3,g5,-0.12,0.33); syn s1=mix(s3,to3,0.33,0.25); act
+-- 160000 lists: over bound 65072, past stage 1 4622, past stage 2 6, lists with reward x receiver x sender 187, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 2.55e+12 | 2056s
+list 164903: iris 0.56 cancer 0.91 | 12 new lives true/wrong reward: iris -0.11/0.27 (0.21) cancer 0.45/0.27 (0.26) | hn h12=step(h14,h2,-0.06,0.11); act; net g2=div(g0,g4,0.08,0.47); net g3=all(g11,g11,0.17,-0.07); syn s4=exp(s1,to6,0.25,0.20); net g4=mix(g4,g1,-0.11,-0.19); cut
+-- 180000 lists: over bound 73231, past stage 1 5180, past stage 2 7, lists with reward x receiver x sender 207, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 2.87e+12 | 2286s
+-- 200000 lists: over bound 81420, past stage 1 5726, past stage 2 7, lists with reward x receiver x sender 225, lines net/hn/syn/cut/act [0.17, 0.19, 0.17, 0.19, 0.28] | ops 3.18e+12 | 2538s
+DONE
