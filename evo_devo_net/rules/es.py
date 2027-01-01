@@ -23,8 +23,9 @@ for n, t, d, h in (("tasks", str, "", "std_x, env_x"), ("points", str, "0,5,15,5
     p.add_argument("--" + n.replace("_", "-"), type=t, default=d, help=h)
 p.add_argument("--rate", type=float, default=6.0, help="start value of the evolving number of moved choices")
 p.add_argument("--sieve", default="", help="npz of scripts/sieve9.py")
+p.add_argument("--max-train", type=float, default=0.0, help="safety stop of the training, ops per life; 0: 2 x max-ops")
 p.add_argument("--n-sieve", type=int, default=32)
-DATA, POINTS, LR = {}, [], 0.01
+DATA, POINTS, LR, MAX_TRAIN = {}, [], 0.01, 0.0              # MAX_TRAIN: safety stop of the training alone, ops per life; 0: 2 x max_ops
 HUGE, LOCK = 1_000_000, "/tmp/evo_rules_huge.lock"        # nets with more synapses are trained and tested one at a time on this machine (memory)
 
 
@@ -81,15 +82,15 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
         pts, out["dead"] = [0], 1.0                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
     if env:
         L = V.life_numbers(seed)
-        fit = 16 * 20 * T.piece(net, 1)[1] <= 4 * T.MEM     # safety stop: only the training steps this machine can afford
-        can = [x for x in pts if x == 0 or fit and x * e_ops * 61 * 16 <= 2 * max_ops]
+        fit = 16 * 20 * 4.0 * net.ticks * (2 * len(net.I) * (net.D + net.N) + len(src)) <= 2.4e9     # safety stop: only the training steps this machine can afford
+        can = [x for x in pts if x == 0 or fit and x * e_ops * 61 * 16 <= (MAX_TRAIN or 2 * max_ops)]
         pts, out["stopped"] = can, max(out["stopped"], float(len(can) < len(pts)))
         q, b, tests = T.agent_curve(net, name, LR, seed, L, 0, 1, [x * 61 * 16 for x in pts], 0.1, 1)
         q = [[(x - RANDOM[name]) / div] for x in q]
         out["eff"], out["ops_train"], chance, batch = 0.0 if out["dead"] else T.effective(net, name=name, life=L), e_ops * (tests + b * 61 * 16), 0.05, 61 * 16
     else:
         i = g.permutation(len(d["yv"]))[:64 if out["dead"] and len(src) > HUGE else n_val]
-        q, b, stop = T.clips_curve(net, d, LR, seed, pts, [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []), most=2 * max_ops, ops=e_ops)
+        q, b, stop = T.clips_curve(net, d, LR, seed, pts, [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []), most=MAX_TRAIN or 2 * max_ops, ops=e_ops)
         out["stopped"] = max(out["stopped"], float(stop))
         out["eff"], out["ops_train"], chance, batch = 0.0 if out["dead"] else T.effective(net, d["Xv"][:16 if len(src) > HUGE else 64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
     q = np.nan_to_num(np.array(q, float), nan=low)
@@ -178,9 +179,10 @@ def gain(d):
 
 
 def main():
-    global POINTS, LR
+    global POINTS, LR, MAX_TRAIN
     a = p.parse_args()
     POINTS, LR = [int(x) for x in a.points.split(",")], a.lr_train
+    MAX_TRAIN = a.max_train
     T, t0 = a.tasks.split(","), time.time()
     from ..tasks2.standard import HELD
     assert not set(T) & set(HELD), "held-out task"
