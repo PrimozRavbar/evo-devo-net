@@ -2,21 +2,24 @@
 
 Why: in version 8 a learning rule is possible (CONTROL hand3.log: iris .72, cancer .92 before any backprop) but needs the right order of four program blocks plus ~6 matching lines. Evolution cannot climb to that.
 
-1. **One list instead of REWARD / HN / SYN and the order gene.** LEARN: 40 lines, run top to bottom once per learning step. Each line holds choices: who runs it (off / whole net / every HN / called synapses), op, place written, places read, 2 numbers.
-   What a line wrote can be read by every later line of the same step. HN lines may also read global places, synapse lines also the receiving HN, the sender and global places, in place of the old read_s / read_t / glob ops.
-   After the list: synapse P-net (adds to places, may cut), then the HN P-net and its action kind, as now. STEP is unchanged.
-2. **One new op for synapse lines, `prod`:** place written += c1 x (a global place) x (a place of the receiving HN) x (a place of the sender). All three places are evolved choices; global place 0 is the constant 1.
-   For HN lines: place written += c1 x (global place) x (own place) x (own place). Cost: its real ops (6 per call) plus reading the synapse, charged to learning. The reward is one of 12 global places; nothing points the op to it.
-   No backward path is built in: a value of the sender / receiver is what these HNs hold themselves.
-3. **Cost follows the lines that are on.** A synapse is charged for the lines and the P-net units that are on, a P-net with no unit and no output on costs nothing and does nothing.
-4. **ES.** Changes of numbers as in V8b, sigma evolves, floor 0.005. New: in half of the pairs also m choices get a change as long as the choice vector itself (sd 0.35), so that rules keep flipping; m = 1 + Poisson(rate), the rate evolves in 0.5-10 (start 2).
-   Why: in V8b sigma fell to 0.003 and no rule flipped any more. Weights of the third new genome: softmax of the returns over the best quarter, sharp enough that the best has about half of the weight (averages of flipped choices do not flip).
-   Parent stays unless beaten twice, as in V8b.
-5. **Start genomes.** As before (half with the declared start programs for STEP and action kinds, NO learning rule), plus a sieve: 20,000 random LEARN lists on the best start genomes, scored untrained on small tasks (scripts/rule_search.py way: iris -> iris, cancer, digits -> all tasks with the full score).
-   The sieve only proposes start genomes; they enter the normal start selection. Its ops are counted in the ES cost.
+(After the design audit of 2027-01-01: general product instead of a receiver x sender x global one, position of P-nets and actions evolves, sieve per seed, checks are diagnosis, not gates.)
 
-Falsifying pre-checks, before any run:
- A. The hand-written rule (CONTROL) written in the new list scores like hand3.log (iris >= .65, cancer >= .85, true above wrong reward).
- B. Sieve: does any random list beat its own wrong-reward CONTROL by 3 standard errors on iris and cancer over 12 new lives? If none of 20,000: the list is not enough, no launch.
- C. From the hand rule (CONTROL): 200 one-choice and 200 number changes; if fewer than 10% keep half of the gain there is no path to climb.
+1. **One list instead of REWARD / HN / SYN and the order gene.** LEARN: 48 lines, run top to bottom once per learning step. Each line holds choices: who runs it (off / whole net / every HN / called synapses), op, place written, places read, 2 numbers.
+   What a line wrote can be read by every later line of the same step. `in`, `out`, `near`, `all` stay available to HN lines (so a backward signal can still be found, none is built in).
+   Two more kinds of line: "synapse P-net" (adds to places, may cut) and "HN P-net + its action". Their positions in the list evolve like those of any line. STEP is unchanged.
+2. **One table of readable places, the same for every line:** own places, places of the receiving HN, places of the sender, global places, the constant 1. HN lines: receiver = sender = itself. Net lines: only global places.
+   It replaces read_s / read_t / glob. All ops read from this table.
+3. **One more general op, `prod`:** place written += c1 x A x B x C; A, B, C each drawn from the whole table, no preference, same op for every kind of line. Cost: its real ops. How often random lists contain reward x receiver x sender is logged. CONTROL: the same search without `prod`.
+4. **Cost follows what is on.** A synapse is charged for the lines and P-net units that are on.
+5. **ES.** Changes of numbers as in V8b, sigma evolves, floor 0.005. New: in half of the pairs also m choices get a change as long as the choice vector itself (sd 0.35). These are mutations of choices, scored like every other change; m = 1 + Poisson(rate), the rate evolves in 0.5-10 (start 2).
+   In V8b sigma fell to 0.003 and no rule flipped any more; the rate may sink to its floor in the same way, so it is logged every round. Third new genome: softmax of the returns over the best quarter; the best one has about half of the weight.
+   Parent stays unless beaten twice, as in V8b.
+6. **Start.** Half with the declared start programs (STEP, action kinds), NO learning rule. Plus a sieve: 20,000 random LEARN lists, drawn blind, a separate sieve for each seed, validation clips only, no held-out tasks: iris -> iris, cancer, digits -> full score.
+   Survivors enter the normal start selection on fresh lives. All its ops count in the ES cost, those of earlier runs too if their genomes are reused.
+
+Diagnosis, never a gate (USER: pre-checks never gate a task):
+ A. The hand-written rule (CONTROL only; never a start, never used to tune the sieve or the alphabet) in the new list scores like in version 8 (hand3.log, true and wrong reward).
+ B. Sieve: does a random list beat its own wrong-reward CONTROL on 12 new lives, with the bar corrected for the number of lists retested?
+ C. From the hand rule: 200 one-choice and 200 number changes: how many keep half of the gain?
+For any result: wrong-reward and shuffled CONTROLs, step 0 separately, GRU at equal steps and equal compute, clean held-out TEST, N, P, N/P, ES cost.
 Later, not in this version: development longer than 640 clips.
