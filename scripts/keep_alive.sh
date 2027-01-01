@@ -131,13 +131,16 @@ sq 2
 sq 3
 
 # V7 (runs/answer) and V8b (runs/rules) are PAUSED at their checkpoints: scripts/launch_v7.sh, scripts/launch_v8.sh (needs scripts/v8_commit = f2fdbbb) resume them
-for S in 0 1; do o=$PWD/runs/search/sieve9_s$S   # version 9 sieve of start genomes
-  grep -q "^DONE" $o.log 2>/dev/null || pgrep -f "sieve9.py --seed $S " >/dev/null || { echo "LAUNCH sieve9 $S"; nohup setsid python scripts/sieve9.py --seed $S --n 1500000 --workers 2 --out $o > /dev/null 2>> $o.err 9>&- & }
+for S in 0 1; do o=$PWD/runs/search/sieve9_s$S   # version 9 sieve of start genomes, 200,000 lists per seed
+  [ -e runs/search/sieve9_start_s$S.npz ] || grep -q "^DONE" $o.log 2>/dev/null || pgrep -f "sieve9.py --seed $S " >/dev/null || { echo "LAUNCH sieve9 $S"; nohup setsid python scripts/sieve9.py --seed $S --n 200000 --workers 2 --out $o > /dev/null 2>> $o.err 9>&- & }
 done
+if [ ! -e runs/search/sieve9_start_s1.npz ] && grep -q "^DONE" runs/search/sieve9_s0.log 2>/dev/null && grep -q "^DONE" runs/search/sieve9_s1.log 2>/dev/null; then
+  for S in 0 1; do cp runs/search/sieve9_s$S.npz runs/search/sieve9_start_s$S.npz; done; fi
+[ -e runs/search/sieve9_start_s1.npz ] && bash scripts/launch_v9.sh 9>&-     # version 9 ES, both seeds together, only after both sieves
 # commit only these run files (never other staged work), then push
 for f in runs/seqcls/CONTROL_*.log runs/trykeep/FIT_*.log runs/trykeep/CONTROL_sparse_*.log runs/seqcls/SQGG_*_size*.log runs/closed/CONTROL_*.log; do [ -e $f ] && RUNF+=($f); done
 # ANSWER HNs: live logs and checkpoints are not tracked; snapshots of them are
-mkdir -p runs/answer/saved; cp -u runs/answer/*.log runs/answer/*_ck.npz runs/answer/saved/ 2>/dev/null; RUNF+=($(ls runs/answer/saved/* runs/rules/saved/* runs/search/sieve9_s?.npz 2>/dev/null))
+mkdir -p runs/answer/saved; cp -u runs/answer/*.log runs/answer/*_ck.npz runs/answer/saved/ 2>/dev/null; RUNF+=($(ls runs/answer/saved/* runs/rules/saved/* runs/search/sieve9_start_s?.npz 2>/dev/null))
 git add -f "${RUNF[@]}"
 if ! git diff --cached --quiet -- "${RUNF[@]}"; then git commit -q -m "Run logs and checkpoints" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01CzejypRDcymkmy4qEUasoN" -- "${RUNF[@]}"; fi
