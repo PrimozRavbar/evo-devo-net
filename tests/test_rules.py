@@ -244,3 +244,18 @@ def test_p_nets_can_grow():
     i = standard.load("iris")
     o = e.develop(b, i["X"], i["y"], np.arange(100), 3, 1, 1e7, 2e8)
     assert o[5][1] <= 1.01 * o[5][0] + 1e7 and np.isfinite(o[0]).all()
+
+
+def test_over_the_bound_is_as_far_below_the_gru_as_can_be(monkeypatch):
+    from evo_devo_net.rules import es
+    es.need("std_iris")
+    monkeypatch.setitem(es.BAR, "std_iris", dict(units=[0, 1, 10], score=[0.3, 0.9, 1.0]))
+    real = es.E.develop
+
+    def dear(*a):
+        o = real(*a)
+        o[5][1] = 5 * o[5][0]
+        return o
+    monkeypatch.setattr(es.E, "develop", dear)
+    r = es.life(g.start(0), "std_iris", 1, 20, 2e8)
+    assert r["over"] == 1 and abs(r["short"] - 1.0) < 1e-9

@@ -88,7 +88,7 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
     ratio = c[1] / max(c[0], 1.0)
     out = dict(N=len(H) - D, path=int(c[6]), E=len(src), voters=int((H[D:, 2] >= 0).sum()), learn=ratio, ops=c[0], ops_learn=c[1], stopped=c[7], clips=c[5], eff=0.0, dead=0.0, removed=0, cost=ratio, ops_train=0.0, above=0.0, over=float(ratio > 1.01), short=0.0)
     if out["over"] and not test:
-        out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, secs=time.time() - t0)
+        out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, short=max(0.0, bar(t, 1e9) - low), secs=time.time() - t0)
         return out
     if len(src) > HUGE:
         wait(lock, len(src))
@@ -325,7 +325,7 @@ def main():
             z, q = [r for q in R for r in q], [x[win] for x in Q]
             say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best quarter {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best quarter')[win]}, {wins} wins{again}"
                 + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} rate {rate:.2f} numbers {rate_n:.2f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
-                + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | level with the GRU at the same compute on {sum(r['short'] == 0 for r in q)} of {len(q)} tasks | {time.time() - t0:.0f}s")
+                + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | level with the GRU (same compute, or the most it was given) on {sum(r['short'] == 0 for r in q)} of {len(q)} tasks | {time.time() - t0:.0f}s")
             say(f"   genome {it} P {Pn[win]} task score(at0,at last)/N/learn/short of the GRU " + " ".join(f"{t} {r['val']:.2f}({r['at0']:.2f},{r['at' + str(len(POINTS) - 1)]:.2f})/{r['N']:.0f}/{r['learn']:.2f}/{r['short']:.2f}" for t, r in zip(T, q)))
             if (it + 1) % a.full_every == 0:
                 say(f"rules after it {it}:\n" + G.show(G.decode(th)))
