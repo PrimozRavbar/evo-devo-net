@@ -411,3 +411,6 @@ per worker of 15 GB), nets above 3e6 synapses still alone. Scores unchanged. Bot
 
 **2027-01-02 05:18 UTC.** s0 9 rounds, 3 wins; s1 23 rounds, 7 wins (no win in s0 rounds 7-8, s1 rounds 21-22). Rounds take 1-2 h: mnist lives (N 26,000-67,000) cost 70-370 s each, ~60-85% of the scoring time;
 alone, one of 48,262 HNs: development 38 s, training 109 s, effective-HN count 13 s. Batching is already near the best for the synapse sum. Real compute, nothing to fix.
+
+**2027-01-02, rules change (USER): reach local..global evolves; plain numbers mutate; total compute added to the cost; N/P per factor 10.** Commit a87478b, audit PASS. Each V9 seed switches after its running round
+(`scripts/switch_v9.sh a87478b`; SWITCH line in its log; old log and checkpoint kept as V9_s*_before_a87478b.*). Gains before and after are not comparable. Report both separately.

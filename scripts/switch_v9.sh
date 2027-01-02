@@ -9,5 +9,6 @@ while [ "${O[*]}" != "done done" ]; do
       kill -KILL $(pgrep -f "rules.es .*--out $L\$"); sleep 2
       cp $L.log ${L}_before_$H.log; cp ${L}_ck.npz ${L}_before_$H.npz
       echo "SWITCH to code $H (evolved reach, numbers mutate, total compute added to the cost): gains from here on are not comparable with those above" >> $L.log
-      V9_ONLY=$S V9_COMMIT=$H bash scripts/launch_v9.sh 9>&-; O[$S]=done; date -u; fi
+      V9_ONLY=$S V9_COMMIT=$H bash scripts/launch_v9.sh 9>&-; O[$S]=done; date -u
+      git add scripts/v9_switched && git commit -qm "V9_s$S switched to $H" -- scripts/v9_switched && git push -q origin claude/bold-ritchie-ledi8j; fi      # a new container must know
   done; sleep 5; done
