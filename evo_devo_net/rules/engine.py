@@ -427,12 +427,13 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, sp, reset, birth, sbir
     for j in range(D + N):                                   # places on the grid (columns after the places; then the last move): inputs on a ring, the first HNs at random inside a disc, same centre
         a, b = (2 * np.pi * j / D, sp[2]) if j < D else (2 * np.pi * np.random.random(), sp[1] * np.sqrt(np.random.random()))
         H[j, HP], H[j, HP + 1] = grid(sp[0] / 2 + b * np.cos(a), sp[0]), grid(sp[0] / 2 + b * np.sin(a), sp[0])
-    moved, mover, by_s, by_t, seen = False, False, False, False, False      # moved: axons may not have their length yet
+    moved, mover, by_s, by_t, by_n, seen = False, False, False, False, False, False      # moved: axons may not have their length yet
     use_len = sp[8] > 0 or sp[10] > 0 or sp[11] > 0 or g[5] != 0 or g[19] != 0
     ms, mt = np.zeros((1, 3)), np.zeros((1, 3))
     for q in range(len(kinds)):
         by_s, by_t = by_s or kinds[q, 40] != 0, by_t or kinds[q, 41] != 0
-        mover = mover or by_s or by_t or kinds[q, 42] != 0 or kinds[q, 43] != 0
+        by_n = by_n or kinds[q, 42] != 0
+        mover = mover or by_s or by_t or by_n or kinds[q, 43] != 0
     H[:D, 2] = -1
     H[:D + N, 3], H[:D + N, 4] = 0, 1
     G[0] = 1
@@ -556,8 +557,9 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, sp, reset, birth, sbir
             else:                                            # actions of the HNs
                 N1, E0, dead, cut = N, E, np.zeros(N, np.bool_), 0
                 n, i0 = 0, np.random.randint(N1)
-                table, no, of, at4, lst4 = squares(H, D, N1, sp[4])
-                learn += 20.0 * N1
+                built = by_n                                 # the squares of the grid: only worked out (and paid for) once an HN needs them
+                table, no, of, at4, lst4 = squares(H, D, N1 if built else 0, sp[4])
+                learn += 20.0 * N1 if built else 0.0
                 if mover:                                    # where the senders, the receivers and the neighbours of each HN are (mean)
                     mn, go = np.zeros((N1, 3)), np.zeros((D + N1, 2))
                     if not seen and (by_s or by_t):          # looked up once per learning step (again if HNs died since)
@@ -569,9 +571,9 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, sp, reset, birth, sbir
                             if by_t:
                                 mt[j, 0] += H[D + i, HP]; mt[j, 1] += H[D + i, HP + 1]; mt[j, 2] += 1
                         learn += 3.0 * E * (int(by_s) + int(by_t))
-                    for i in range(N1):
+                    for i in range(N1 if by_n else 0):
                         mn[of[i], 0] += H[D + i, HP]; mn[of[i], 1] += H[D + i, HP + 1]; mn[of[i], 2] += 1
-                    learn += 3.0 * N1
+                    learn += 3.0 * N1 if by_n else 0.0
                 for i_ in range(N1):                         # from a random HN on; what the allowance cannot pay for does not happen
                     i = (i0 + i_) % N1
                     if learn + c_h * n > allow:
@@ -654,6 +656,10 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, sp, reset, birth, sbir
                         elif q < K[21]:
                             far = reach(K[34], K[35] + K[36] * H[D + i, int(K[37])], sp[0])      # the kind's own distance; the HN may stretch it through a place
                             j = -1
+                            if not built:
+                                table, no, of, at4, lst4 = squares(H, D, N1, sp[4])
+                                built = True
+                                learn += 20.0 * N1
                             for _t in range(8):              # a point at a random distance and direction, then an HN of the square there; nobody there: another point
                                 a, d = 2 * np.pi * np.random.random(), far * np.random.random() ** (0.5 * K[38])      # shape 1: even over the disc, > 1: mostly close, a few far
                                 x, y_ = H[D + i, HP] + d * np.cos(a), H[D + i, HP + 1] + d * np.sin(a)
@@ -793,7 +799,7 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, sp, reset, birth, sbir
             at += 1
     if moved and not use_len:
         for e in range(E):
-            S[e, SP] = apart(H, src[e], D + tgt[e])
+            S[e, SP] += sp[5] * (apart(H, src[e], D + tgt[e]) - S[e, SP])
     return H[:D + N].copy(), S[:E].copy(), src[:E].copy(), tgt[:E].copy(), G, np.array([R, learn, skipped, calls_s, calls_h, k + 1.0, np_, stopped]), hist
 
 

@@ -414,3 +414,7 @@ alone, one of 48,262 HNs: development 38 s, training 109 s, effective-HN count 1
 
 **2027-01-02, rules change (USER): reach local..global evolves; plain numbers mutate; total compute added to the cost; N/P per factor 10.** Commit a87478b, audit PASS. Each V9 seed switches after its running round
 (`scripts/switch_v9.sh a87478b`; SWITCH line in its log; old log and checkpoint kept as V9_s*_before_a87478b.*). Gains before and after are not comparable. Report both separately.
+
+**2027-01-02 07:45 UTC.** Grid, moves, g-costs, p-costs, larger P-nets: audit PASS for ce5f91c (launch only with all 28 GRU bars; 14 in). Since then: squares of the grid only built when an HN uses them (needs a diff
+check). The switch costs size, old genomes, 8 nets each, N before grid / after: s0 iris 105/92, digits 66/59, recall 688/450; s1 422/299, 256/176, 1911/1393. Fixed by us, not evolved: inputs sit on a ring in index order.
+Report N and gains before and after the switch separately. Pictures: only evolved genomes (USER).
