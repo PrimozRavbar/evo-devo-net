@@ -93,7 +93,7 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
         H[out_, 2] = -1
         src, tgt, o = src[keep], tgt[keep], (H, S[keep], src[keep], tgt[keep], *o[4:])
         net, out["removed"] = T.Net(o, r, C, D), int(out_.sum())
-    e_ops = (2.0 * len(src) + sum(E.COST[q[0]] for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
+    e_ops = (2.0 * len(src) + sum(E.COST[q[0]] + {E.GN.OP["near"]: 5, E.GN.OP["all"]: 1}.get(int(q[0]), 0) for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
     pts = POINTS
     if not test and T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:16 if len(src) > HUGE else 64],))) == 0:
         pts, out["dead"] = [0], 1.0                                            # in the ES only: a net whose answer does not depend on any HN's output is scored once, untrained, for all points
@@ -110,10 +110,10 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
         q, b, stop = T.clips_curve(net, d, LR, seed, pts, [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []), most=MAX_TRAIN or 2 * max_ops, ops=e_ops)
         out["stopped"] = max(out["stopped"], float(stop))
         out["eff"], out["ops_train"], chance, batch = 0.0 if out["dead"] else T.effective(net, d["Xv"][:16 if len(src) > HUGE else 64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
-    # cost: all ops of the net (development, its learning, training to the last point), log10, in units of a GRU with 16 units trained as long: a net 10 x as expensive is 1 worse
+    # cost, a sum: learning / own forward + development / own training + all ops of the net (development, its learning, training to the last point), log10, in units of a GRU with 16 units trained as long: a net 10 x as expensive is 1 worse
     q = np.nan_to_num(np.array(q, float), nan=low)
     q = np.concatenate([q] + [q[-1:]] * (len(POINTS) - len(q)))      # points not reached keep the last score
-    out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=float(np.log10((c[0] + c[1] + POINTS[-1] * batch * e_ops) / (max(POINTS[-1], 1) * batch * T.gru_ops(D, 16, C, T_)))), secs=time.time() - t0)
+    out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=ratio + (c[0] + c[1]) / max(50 * batch * e_ops, 1.0) + float(np.log10((c[0] + c[1] + POINTS[-1] * batch * e_ops) / (max(POINTS[-1], 1) * batch * T.gru_ops(D, 16, C, T_)))), secs=time.time() - t0)
     out["above"] = float(out["val"] > chance)
     if test:
         out["test"] = (low if env else 1 / C) if out["over"] else q[:, -1].mean()     # over the bound: a guess, in the test as well
@@ -223,7 +223,9 @@ def main():
                 kept.update([json.loads(q)])
             except ValueError:                               # a line cut off by the restart
                 pass
-    name = lambda f, j: hashlib.sha1(repr((f.__name__, POINTS, LR, MAX_TRAIN, j[0].tobytes(), j[1:])).encode()).hexdigest()  # noqa: E731
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "HASH")      # lives scored by another version of the code are not reused
+    code = open(here).read() if os.path.exists(here) else ""
+    name = lambda f, j: hashlib.sha1(repr((code, f.__name__, POINTS, LR, MAX_TRAIN, j[0].tobytes(), j[1:])).encode()).hexdigest()  # noqa: E731
 
     def run(f, js):
         k = [name(f, j) for j in js]

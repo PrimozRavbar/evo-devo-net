@@ -41,5 +41,5 @@ Now, all evolved, no preference for local or global, only counted ops:
 Older genomes get zeros there, which is the old rule (bit-identical nets while the 12 ops are left out).
 
 ## Cost of a net (USER 2027-01-02: "There should be cost to that", on the huge, slow nets)
-Was: learning / own forward + development / own training, so size was free. Now: log10 of all ops of the net (development + its learning + training to the last point) in units of a GRU-16 trained as long.
+Was: learning / own forward + development / own training, so size was free. Added to those two (USER: "Add it to the other costs"): log10 of all ops of the net (development + its learning + training to the last point) in units of a GRU-16 trained as long.
 Weight unchanged (.1 per factor 10; N/P .05), same on every task, never ramped. The learning bound (<= 1x forward) stays. Score still counts most.
