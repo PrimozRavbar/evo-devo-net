@@ -39,3 +39,7 @@ Now, all evolved, no preference for local or global, only counted ops:
 - cost: +12 ops per partner looked up this way, 32 per hop as before.
 - ES: every fourth change also moves 1 + Poisson(rate_n) plain numbers of the game (log / logit scale) by sd .5; rate_n evolves (.5 to 40, start 6). Every second change moves choices as before, every fourth stays pure sigma.
 Older genomes get zeros there, which is the old rule (bit-identical nets while the 12 ops are left out).
+
+## Cost of a net (USER 2027-01-02: "There should be cost to that", on the huge, slow nets)
+Was: learning / own forward + development / own training, so size was free. Now: log10 of all ops of the net (development + its learning + training to the last point) in units of a GRU-16 trained as long.
+Weight unchanged (.1 per factor 10; N/P .05), same on every task, never ramped. The learning bound (<= 1x forward) stays. Score still counts most.

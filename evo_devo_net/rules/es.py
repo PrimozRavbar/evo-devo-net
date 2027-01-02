@@ -110,9 +110,10 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
         q, b, stop = T.clips_curve(net, d, LR, seed, pts, [(d["Xv"][i], d["yv"][i])] + ([(d["Xt"][:1000], d["yt"][:1000])] if test else []), most=MAX_TRAIN or 2 * max_ops, ops=e_ops)
         out["stopped"] = max(out["stopped"], float(stop))
         out["eff"], out["ops_train"], chance, batch = 0.0 if out["dead"] else T.effective(net, d["Xv"][:16 if len(src) > HUGE else 64]), e_ops * (b * 96 + len(i) * len(pts)), 1 / C + 0.05, 96
+    # cost: all ops of the net (development, its learning, training to the last point), log10, in units of a GRU with 16 units trained as long: a net 10 x as expensive is 1 worse
     q = np.nan_to_num(np.array(q, float), nan=low)
     q = np.concatenate([q] + [q[-1:]] * (len(POINTS) - len(q)))      # points not reached keep the last score
-    out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=ratio + (c[0] + c[1]) / max(50 * batch * e_ops, 1.0), secs=time.time() - t0)
+    out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=float(np.log10((c[0] + c[1] + POINTS[-1] * batch * e_ops) / (max(POINTS[-1], 1) * batch * T.gru_ops(D, 16, C, T_)))), secs=time.time() - t0)
     out["above"] = float(out["val"] > chance)
     if test:
         out["test"] = (low if env else 1 / C) if out["over"] else q[:, -1].mean()     # over the bound: a guess, in the test as well
