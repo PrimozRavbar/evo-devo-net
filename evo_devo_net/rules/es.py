@@ -1,6 +1,7 @@
 """ES on the genome of the game RULES AS PROGRAMS (docs/game_rules_as_programs.md): antithetic +/- perturbations of one vector, scored over many tasks. Nothing else is learned."""
 import argparse
 import fcntl
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -193,8 +194,26 @@ def main():
     ck, sd = a.out + "_ck.npz", lambda it, k: int(np.random.default_rng([a.seed, it + 1, k]).integers(1 << 30))
     tot = np.zeros(3)
 
+    done, kept = a.out + "_lives.jsonl", {}                  # finished lives of the running round: a restart of the machine does not lose them. Same numbers, nothing is scored differently
+    if os.path.exists(done):
+        for q in open(done):
+            try:
+                kept.update([json.loads(q)])
+            except ValueError:                               # a line cut off by the restart
+                pass
+    name = lambda f, j: hashlib.sha1(repr((f.__name__, POINTS, LR, MAX_TRAIN, j[0].tobytes(), j[1:])).encode()).hexdigest()  # noqa: E731
+
     def run(f, js):
-        R = list(pool.map(f, js))
+        k = [name(f, j) for j in js]
+        new = [q for q in range(len(js)) if k[q] not in kept]
+        if len(new) < len(js):
+            say(f"   {len(js) - len(new)} of {len(js)} lives read back after a restart")
+        with open(done, "a") as out:
+            for q, r in zip(new, pool.map(f, [js[q] for q in new])):
+                out.write("\n" * (q == new[0]) + json.dumps([k[q], r], default=float) + "\n")
+                out.flush()
+                kept[k[q]] = r
+        R = [kept[q] for q in k]
         k = [j[3] if f is lives else 1 for j in js]
         tot[:] += np.sum([[r["ops"] * q, r["ops_learn"] * q, r["ops_train"] * q] for q, r in zip(k, R)], 0)
         return R
@@ -264,6 +283,8 @@ def main():
             rate = float(np.clip(rate * np.exp(0.5 * np.log(z / rate).mean()), 0.5, 40)) if len(z) else rate
             np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, sigma=sigma, rate=rate, spread=spread, wins=wins, it=it, tot=tot)
             os.replace(ck[:-4] + "_tmp.npz", ck)
+            kept.clear()
+            open(done, "w").close()
             z, q = [r for q in R for r in q], [x[win] for x in Q]
             say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best quarter {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best quarter')[win]}, {wins} wins{again}"
                 + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} rate {rate:.2f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
