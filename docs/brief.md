@@ -421,3 +421,6 @@ Report N and gains before and after the switch separately. Pictures: only evolve
 
 **2027-01-02, audit PASS for a78667a** (cheaper grid): launch with `scripts/switch_v9.sh` once all 28 GRU bars are in, changing only gru_bar.json. Grid still shrinks nets (s1 iris, 40 lives: 549 before the grid, 397 now).
 The GRU never learned mountaincar (bar 0 everywhere): leave it out of "level with the GRU on X tasks" when reporting.
+
+**2027-01-02, all 28 GRU bars in; switch to b32e99f started** (`setsid nohup bash scripts/switch_v9.sh b32e99f "grid and movement, g-costs, GRU penalty, larger P-nets"`): each seed moves after its next finished round. If the container dies first, start it again
+for the seeds without a "b32e99f" line in scripts/v9_switched.
