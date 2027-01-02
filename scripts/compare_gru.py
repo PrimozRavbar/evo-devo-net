@@ -57,7 +57,7 @@ def grown(r, t, seed):
         o = E.develop(r, d["X"], d["y"], g.integers(0, len(d["y"]), int(r["misc"][1])), C, seed, 32 * T.gru_ops(D, 16, C, T_), a.max_ops, False)
         unit, low = 96, 1 / C
     H, src, c = o[0], o[2], o[5]
-    ops = (2.0 * len(src) + sum(E.COST[q[0]] for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
+    ops = (2.0 * len(src) + sum(E.COST[q[0]] + {E.GN.OP["near"]: 5, E.GN.OP["all"]: 1}.get(int(q[0]), 0) for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
     with open(S.LOCK, "a") as f, open(S.LOCK + "2", "a") as f2:
         if len(src) > S.HUGE:
             S.wait((f, f2), len(src))
