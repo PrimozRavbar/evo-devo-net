@@ -1,4 +1,4 @@
-"""Picture of grown nets on their grid. argv: <out.png> <ck.npz> <task> [<name>:<block>.<index>=<value>,...]...   one panel per setting; a setting is a hand-made change of the genome (say so in the caption)."""
+"""Picture of grown nets on their grid. argv: <out.png> <task> <name>:<ck.npz>:<th or th0>...   one panel per genome: th the evolved one, th0 its start. Genomes are drawn as they are, nothing is set by hand (USER)."""
 import sys
 
 import matplotlib
@@ -11,7 +11,7 @@ from matplotlib.collections import LineCollection  # noqa: E402
 sys.path.insert(0, ".")
 from evo_devo_net.rules import engine as E, es as S, genome as G, train as T  # noqa: E402
 
-out, ck, task, panels = *sys.argv[1:4], sys.argv[4:] or ["as evolved:"]
+out, task, panels = *sys.argv[1:3], sys.argv[3:]
 S.need(task)
 d = S.DATA[task]
 D = d["X"].shape[2]
@@ -22,12 +22,8 @@ fig, ax = plt.subplots((n + cols - 1) // cols, cols, figsize=(5.2 * cols, 5.6 * 
 for a in ax.flat[n:]:
     a.axis("off")
 for a, p in zip(ax.flat, panels):
-    name, ch = p.split(":", 1)
-    th = G.longer(np.load(ck)["th"])
-    for c in filter(None, ch.split(",")):
-        k, v = c.split("=")
-        b, i = k.split(".")
-        G.part(th, b)[(slice(None), int(i)) if b in ("MOVE", "REACH") else int(i)] = float(v)
+    name, ck, which = p.split(":")
+    th = G.longer(np.load(ck)[which])
     r, g = G.decode(th), np.random.default_rng([5, 1])
     H, Sy, src, tgt = E.develop(r, d["X"], d["y"], g.integers(0, len(d["y"]), int(r["misc"][1])), d["C"], 5, 32 * T.gru_ops(D, 16, d["C"], d["X"].shape[1]), 2e10, False)[:4]
     P, N = H[:, G.HP:G.HP + 2] + np.random.default_rng(0).uniform(-0.3, 0.3, (len(H), 2)), len(H) - D       # a little jitter: several HNs can share a cell
