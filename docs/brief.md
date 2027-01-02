@@ -429,3 +429,6 @@ for the seeds without a "b32e99f" line in scripts/v9_switched.
 s1 it 28: 10th win (large), first look +.435 (.228), second +.059 (.261), both +.247 (.209): weak. First evolved movement: action kind 3 got a random step (.33); ~28% of HNs moved at their last step, ~1 cell (4 nets each on iris,
 digits, recall). No sign yet that moving helps: the same step changed many other numbers. No g-cost in use, no movement senses, axon length unused. std_arrow: lives over the learning bound (score -1).
 s0 it 11, 12: no win, 3 wins. "Level with the GRU" 8 of 28 (s1), 6 of 28 (s0 it 12), mountaincar included, and on several agent tasks the GRU itself is still at its floor at that compute.
+
+**2027-01-02 13:10 UTC (validation, not audited).** s0 it 13: 4th win (small), first look +.350 (.235), second +.365 (.229), both +.357 (.134): the first clear win on b32e99f. Only small nudges to weights and numbers; no movement, no
+g-cost in use, net sizes unchanged. Round 12,109 s (N max 107,949). s1 still in it 29.
