@@ -52,6 +52,13 @@ def calc(op, a, b, c1, c2, old):
 
 
 @njit(cache=True)
+def reach(near, x, n):
+    """How many places away (in birth order) is still looked at in a net of n HNs: x = 0 the short distance `near`, x = 1 the whole net, between them evenly on a log scale."""
+    x, far = min(max(x, 0.0), 1.0), max((n - 1) // 2, 1)
+    return max(1, int(round(near ** (1 - x) * max(near, far) ** x)))
+
+
+@njit(cache=True)
 def packed(I, S, src, tgt, E):
     """Speed only: the synapse places that `in` / `out` read, one after the other in memory, and short copies of the ends. Same numbers."""
     col, n = np.full(SP, -1), 0
@@ -103,7 +110,7 @@ def nodes_(I, K, H, pack, G, E, N, D, near):
                     got[src[e]] += w[e] * h_[D + tgt[e]]
                 ops += 2 * E
             elif op == 18:                                   # HNs born around the same time (running sum over birth order)
-                h = min(near, (N - 1) // 2)
+                h = min(reach(near, c1, N), (N - 1) // 2)    # how far: a number of the line
                 if h > 0:
                     v = H[D, a]
                     for x in range(1, h + 1):
@@ -443,12 +450,15 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                         if q < K[20]:
                             j = np.random.randint(D)
                         elif q < K[21]:
-                            j = D + (i + np.random.randint(1, near + 1) * (1 if np.random.random() < 0.5 else -1)) % N1
+                            far = reach(K[34], K[35] + K[36] * H[D + i, int(K[37])], N1)      # the kind's own distance; the HN may stretch it through a place
+                            d = np.random.randint(1, far + 1) if K[38] == 1 else 1 + int(far * np.random.random() ** K[38])      # shape > 1: mostly close, a few far
+                            learn += 12.0
+                            j = D + (i + d * (1 if np.random.random() < 0.5 else -1)) % N1
                         elif q < K[22] or E0 == 0:
                             j = D + np.random.randint(N1)
-                        else:                                # a source of one of its own sources (found by trying a few synapses)
+                        else:                                # a source of its sources, as many hops away as the kind says (found by trying a few synapses)
                             j, x = -1, D + i
-                            for hop in range(2):
+                            for hop in range(int(K[39])):
                                 f = -1
                                 for _t in range(32):
                                     e = np.random.randint(E0)
@@ -459,7 +469,7 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                                 if f < 0:
                                     break
                                 x = f
-                                j = f if hop == 1 else -1
+                                j = f if hop == int(K[39]) - 1 else -1
                             if j < 0:
                                 continue
                         if E == len(src):

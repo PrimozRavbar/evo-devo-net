@@ -27,6 +27,7 @@ p.add_argument("--sieve", default="", help="npz of scripts/sieve9.py")
 p.add_argument("--max-train", type=float, default=0.0, help="safety stop of the training, ops per life; 0: 2 x max-ops")
 p.add_argument("--n-sieve", type=int, default=32)
 DATA, POINTS, LR, MAX_TRAIN = {}, [], 0.01, 0.0              # MAX_TRAIN: safety stop of the training alone, ops per life; 0: 2 x max_ops
+NUMBER = 0.5
 HUGE, LOCK = 1_000_000, "/tmp/evo_rules_huge.lock"        # of the nets with more synapses, two are trained and tested at a time on this machine, above 3 x HUGE one (memory; about 3 GB each at 2e6)
 
 
@@ -148,17 +149,22 @@ def fitness(q, P, w_cost, w_np):
     return f
 
 
-def change(rng, sigma, n, dim, rate=0.0, move=0.35):
+def change(rng, sigma, n, dim, rate=0.0, move=0.35, rate_n=0.0):
     """n random changes of the genome. Size: sigma x a random factor (so that the size can evolve). Same length whether spread over all numbers, a tenth or a fiftieth of them.
-    Every second change also moves 1 + Poisson(rate x a random factor) choices by about their own length, so that rules keep flipping. -> sizes, rates used (0: none), changes"""
+    Every second change also moves 1 + Poisson(rate x a random factor) choices by about their own length, so that rules keep flipping; every fourth one moves 1 + Poisson(rate_n x a factor) plain numbers of the
+    game (reach, mix of partners, children, costs of time, ...: log or logit scale) by about NUMBER, as sigma alone hardly moves them. -> sizes, rates used for choices, for numbers (0: none), changes"""
     size = sigma * np.exp(0.5 * rng.normal(size=n))
     share = rng.choice([1.0, 0.1, 0.02], n)
     e = np.stack([a * rng.normal(size=dim) * (rng.random(dim) < b) / np.sqrt(b) for a, b in zip(size, share)])
     r = np.where(np.arange(n) % 2 == 0, rate * np.exp(0.5 * rng.normal(size=n)), 0.0)
+    m = np.where(np.arange(n) % 4 == 1, rate_n * np.exp(0.5 * rng.normal(size=n)), 0.0)
+    for k in np.flatnonzero(m):
+        q = rng.choice(G.NUM, min(1 + rng.poisson(m[k]), len(G.NUM)), replace=False)
+        e[k, q] += NUMBER * rng.normal(size=len(q))
     for k in np.flatnonzero(r):
         q = rng.choice(len(G.CH), min(1 + rng.poisson(r[k]), len(G.CH)), replace=False)
         e[k, G.CH[q]] += move * rng.normal(size=(len(q), 3))
-    return size, r, e
+    return size, r, m, e
 
 
 def sharp(f):
@@ -240,15 +246,16 @@ def main():
     with ProcessPoolExecutor(a.workers, mp_context=mp.get_context("fork")) as pool:
         if os.path.exists(ck):
             z = np.load(ck)
-            th, th0, sigma, rate, spread, wins, it0 = z["th"], z["th0"], float(z["sigma"]), float(z["rate"]), z["spread"], int(z["wins"]), int(z["it"]) + 1
+            th, th0, sigma, rate, spread, wins, it0 = G.longer(z["th"]), G.longer(z["th0"]), float(z["sigma"]), float(z["rate"]), z["spread"], int(z["wins"]), int(z["it"]) + 1
             tot[:] = z["tot"]
+            rate_n = float(z["rate_n"]) if "rate_n" in z else a.rate
             say(f"resumed at iteration {it0} points {POINTS} max ops {a.max_ops:.0e} max train {MAX_TRAIN:.0e}")
         else:
             say("config " + json.dumps(vars(a)) + f" genome {G.DIM}")
             c = [G.rescale(G.start([a.seed, q], q % 2 == 1), a.size) for q in range(a.n_starts)]
             if a.sieve:                                          # proposals of this seed's own blind sieve; its ops count
                 z = np.load(a.sieve)
-                c += [x for x in z["th"][:a.n_sieve]]
+                c += [G.longer(x) for x in z["th"][:a.n_sieve]]
                 tot[1] += float(z["ops"])
                 say(f"sieve {a.sieve}: {int(z['n'])} lists tried, {len(c) - a.n_starts} proposals from genome {a.n_starts} on, ops {float(z['ops']):.2e} (counted under learn)")
             q = [run(lives, [(x, t, sd(-1, k), a.lives, a.n_val, a.max_ops) for x in c]) for k, t in enumerate(T)]
@@ -262,11 +269,11 @@ def main():
             d = better(contest(top, -1), [G.in_use(G.decode(x)) for x in top], spread, 0, 0).mean(0)
             th = th0 = top[int(np.argmax(d))]
             say("spread " + " ".join(f"{t} {x:.2f}" for t, x in zip(T, spread)) + f" | second look at the best four {np.round(d, 2).tolist()} -> genome {int(np.argsort(-s)[np.argmax(d)])}")
-            sigma, rate, wins, it0 = a.sigma, a.rate, 0, 0
-            np.savez(ck, th=th, th0=th0, sigma=sigma, rate=rate, spread=spread, wins=0, it=-1, tot=tot)     # the start selection takes hours
+            sigma, rate, rate_n, wins, it0 = a.sigma, a.rate, a.rate, 0, 0
+            np.savez(ck, th=th, th0=th0, sigma=sigma, rate=rate, rate_n=rate_n, spread=spread, wins=0, it=-1, tot=tot)     # the start selection takes hours
         for it in range(it0, a.iters):
             rng = np.random.default_rng([a.seed, it, 5])
-            size, used, e = change(rng, sigma, a.pairs, G.DIM, rate, a.size)
+            size, used, used_n, e = change(rng, sigma, a.pairs, G.DIM, rate, a.size, rate_n)
             pop = [th] + [th + s * x for x in e for s in (1, -1)]
             dec = [G.decode(x) for x in pop]
             P, base = [G.in_use(r) for r in dec], rules(dec[0])
@@ -294,15 +301,14 @@ def main():
             th, wins = new[win], wins + (win > 0)
             good = np.argsort(-f)[:max(1, a.pairs // 2)] // 2    # the size of the changes evolves: towards the sizes of the best quarter
             sigma = float(np.clip(sigma * np.exp(0.5 * np.log(size[good] / sigma).mean()), 0.005, 0.05))
-            z = used[good][used[good] > 0]                       # so does the number of moved choices
-            rate = float(np.clip(rate * np.exp(0.5 * np.log(z / rate).mean()), 0.5, 40)) if len(z) else rate
-            np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, sigma=sigma, rate=rate, spread=spread, wins=wins, it=it, tot=tot)
+            rate, rate_n = [float(np.clip(x * np.exp(0.5 * np.log(z / x).mean()), 0.5, 40)) if len(z) else x for x, z in ((rate, used[good][used[good] > 0]), (rate_n, used_n[good][used_n[good] > 0]))]     # so do the numbers of moved choices and plain numbers
+            np.savez(ck[:-4] + "_tmp.npz", th=th, th0=th0, sigma=sigma, rate=rate, rate_n=rate_n, spread=spread, wins=wins, it=it, tot=tot)
             os.replace(ck[:-4] + "_tmp.npz", ck)
             kept.clear()
             open(done, "w").close()
             z, q = [r for q in R for r in q], [x[win] for x in Q]
             say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best quarter {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best quarter')[win]}, {wins} wins{again}"
-                + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} rate {rate:.2f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
+                + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} rate {rate:.2f} numbers {rate_n:.2f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
                 + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
             say(f"   genome {it} P {Pn[win]} task score(at0,at last)/N/learn " + " ".join(f"{t} {r['val']:.2f}({r['at0']:.2f},{r['at' + str(len(POINTS) - 1)]:.2f})/{r['N']:.0f}/{r['learn']:.2f}" for t, r in zip(T, q)))
             if (it + 1) % a.full_every == 0:

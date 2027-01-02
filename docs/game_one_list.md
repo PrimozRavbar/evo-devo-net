@@ -29,3 +29,13 @@ Later, not in this version: development longer than 640 clips.
 - Training stop has its own limit, 2e11 ops per life (was 4e10, which gave a 70,000 HN net on mnist 3 of 50 steps; runs/search/v9_train_limit.log). Development stop unchanged (2e10). Set once.
 - Scores after 0, 5 and 15 training steps (was 0, 5, 15, 50), so that fewer big nets are cut: 15 steps fit for up to about 85,000 HNs on mnist (seed 1 has already logged N 92,272, so some are still cut). Decided after the scores in that log were visible; step 0 now weighs 1/3 instead of 1/4. Last scoring change of these runs; another one means a fresh start. The 50 and 500 step points stay in the final comparison with the GRU.
 - Rounds before and after are not comparable; the start genomes were chosen under the old stop, which disfavoured huge N; ES cost = partial estimate. Faster engine, same developments bit for bit (scripts/same_engine.py).
+
+## Reach: how local or global HNs interact evolves (USER 2027-01-02: "should also be evolved. Only the cost matters")
+Before: the mix input / near / any HN / a source of its sources evolved per action kind, but `near` was one number for all (still 8 in both seeds) and plain numbers hardly moved (sigma ~.007).
+Now, all evolved, no preference for local or global, only counted ops:
+- each action kind has its own short distance n, and a stretch x = a + b * (a place of the HN, which the HN P-net can write), cut to 0..1. It looks up to n^(1-x) * (N/2)^x places away: x = 1 is the whole net;
+- shape p of the distances (d = reach * u^p): even, or mostly close and a few far; number of hops (1 to 16) of "a source of its sources" (was 2);
+- a `near` line of STEP or LEARN: its first constant is x, so a signal goes from the next HNs to the whole net;
+- cost: +12 ops per partner looked up this way, 32 per hop as before.
+- ES: every fourth change also moves 1 + Poisson(rate_n) plain numbers of the game (log / logit scale) by sd .5; rate_n evolves (.5 to 40, start 6). Every second change moves choices as before, every fourth stays pure sigma.
+Older genomes get zeros there, which is the old rule (bit-identical nets while the 12 ops are left out).

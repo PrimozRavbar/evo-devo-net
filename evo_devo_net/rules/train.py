@@ -6,6 +6,7 @@ import torch
 
 from ..answer import envs as V
 from ..answer.train import GRU, Spike, agent_curve, gru_ops  # noqa: F401
+from .engine import reach
 from .genome import HP, OPS
 
 LIM, GAIN = 50.0, 5.0
@@ -70,7 +71,7 @@ class Net(torch.nn.Module):
         self.I, K = r["STEP"]
         m = r["misc"]
         self.D, self.N, self.C, self.ticks, self.power, self.near = D, len(H) - D, C, int(m[3]), float(m[11]), int(m[12])
-        self.K = torch.nn.Parameter(t(K))
+        self.K, self.far = torch.nn.Parameter(t(K)), [float(x) for x in K[:, 0]]     # how far `near` looks: a rule, training leaves it
         self.g = torch.nn.Parameter(t(np.log(GAIN)))
         self.src, self.tgt = torch.as_tensor(src.copy()), torch.as_tensor(tgt.copy())
         used = sorted({int(q[3]) for q in self.I if OPS[q[0]] in ("in", "out")} - {1})
@@ -86,7 +87,7 @@ class Net(torch.nn.Module):
         self.dense = self.N * (self.D + self.N) <= 4 * len(src)
         self.lists = {} if self.dense else {"in": by(np.array(tgt), np.array(src), self.N), "out": by(np.array(src), np.array(tgt), self.D + self.N)}
 
-    def collect(self, op, x, b, W):
+    def collect(self, op, x, b, W, far):
         M, D, N = self.D + self.N, self.D, self.N
         if op == "in":
             y = x @ W[op, b].T if self.dense else Sum.apply(x, W[op, b], *self.lists[op][1:])
@@ -95,7 +96,7 @@ class Net(torch.nn.Module):
             return x[:, D:] @ W[op, b] if self.dense else Sum.apply(x[:, D:], W[op, b], *self.lists[op][1:])
         if op == "all":
             return x[:, D:].mean(1, keepdim=True).expand(-1, M)
-        h = min(self.near, (N - 1) // 2)                     # near
+        h = min(reach(self.near, far, N), (N - 1) // 2)      # near
         if h <= 0:
             return torch.zeros(len(x), M)
         z = x[:, D:]
@@ -119,12 +120,12 @@ class Net(torch.nn.Module):
         put = lambda y, to: torch.cat([u, y[:, self.D:]], 1) if to == 0 else y  # noqa: E731
         H = list(H)
         H[0] = torch.cat([u, H[0][:, self.D:]], 1)
-        for (op, to, a, b), (c1, c2) in zip(self.I.tolist(), self.K):
+        for (op, to, a, b), (c1, c2), far in zip(self.I.tolist(), self.K, self.far):
             op = OPS[op]
             if to in (3, 4) or op == "off":
                 continue
             if op in ("in", "out", "near", "all"):
-                y = self.collect(op, H[a], b, W)
+                y = self.collect(op, H[a], b, W, far)
             elif op == "glob":
                 y = self.G[a].expand(n, self.D + self.N)
             else:

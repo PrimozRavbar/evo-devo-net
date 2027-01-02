@@ -21,7 +21,8 @@ MISC = ("n0", "dev", "dev_steps", "ticks", "call_a", "call_b", "tgt_a", "tgt_b",
 SHAPES = [(n, (k, ROWS[n])) for n, k in SLOTS.items()] + [("KINDS", (KINDS, KROW)), ("misc", (len(MISC),)), ("call_p", (3,)), ("tgt_p", (3,)), ("src_p", (3,)), ("curve", (3,)),
           ("reset", (HP,)), ("birth", (HP,)), ("sbirth", (SP,)),
           ("Hin", (KIN, 3)), ("Hon", (KHID,)), ("HA", (KHID, KIN + 1)), ("HB", (KOUT + KINDS, KHID + 1)), ("Hto", (KOUT, 3)),
-          ("Sin", (KIN, 3)), ("Son", (KHID,)), ("SA", (KHID, KIN + 1)), ("SB", (SOUT + 1, KHID + 1)), ("Sto", (SOUT, 3))]
+          ("Sin", (KIN, 3)), ("Son", (KHID,)), ("SA", (KHID, KIN + 1)), ("SB", (SOUT + 1, KHID + 1)), ("Sto", (SOUT, 3)),
+          ("REACH", (KINDS, 8))]                             # how far a kind looks for partners, see decode. Last, so that older genomes are read by adding zeros (the old rule)
 DIM = sum(int(np.prod(s)) for _, s in SHAPES)
 
 
@@ -81,6 +82,9 @@ def decode(th):
     e = np.exp(k[:, 20:24] - k[:, 20:24].max(1, keepdims=True))
     out["kinds"] = np.c_[k[:, 0], np.floor(np.exp(np.clip(k[:, 1], -5, 6))), k[:, 2:18] > 0, k[:, 18] > 0, np.floor(np.exp(np.clip(k[:, 19], -5, 8))), np.cumsum(e / e.sum(1, keepdims=True), 1),
                          k[:, 24], np.exp(np.clip(k[:, 25], -20, 3)), [pick(r[26:29], "S") for r in k], k[:, 29], k[:, 30] > 0, [pick(r[31:34], "H") for r in k], k[:, 34], k[:, 35] > 0, k[:, 36] > 0, np.exp(np.clip(k[:, 37], -20, 4))]
+    k = part(th, "REACH")                                    # own short distance, its stretch towards the whole net (fixed part + part read from a place of the HN), shape of the distances, hops
+    near = np.round(np.exp(np.clip(part(th, "misc")[MISC.index("near")] + k[:, 0], 0, np.log(1e7))))
+    out["kinds"] = np.c_[out["kinds"], near, np.clip(k[:, 1], -20, 20), np.clip(k[:, 2], -20, 20), [pick(r, "H") for r in k[:, 5:8]], np.exp(np.clip(k[:, 3], -3, 3)), np.clip(np.round(2 * np.exp(np.clip(k[:, 4], -9, 9))), 1, 16)]
     m = dict(zip(MISC, part(th, "misc")))
     big = lambda v, lo, hi: float(np.clip(np.round(np.exp(min(v, 25.0))), lo, hi))  # noqa: E731
     out["misc"] = np.array([big(m["n0"], 1, 1e7), big(m["dev"], 1, 640), big(m["dev_steps"], 20, 6400), big(m["ticks"], 1, 32), m["call_a"], m["call_b"], m["tgt_a"], m["tgt_b"], m["src_a"], m["src_b"],
@@ -165,15 +169,30 @@ def start(seed, plain=False):
 def _choices():
     """Where the 3-number choices sit in the vector."""
     i = [AT[n][0] + q * ROWS[n] + 3 * k for n in SLOTS for q in range(SLOTS[n]) for k in range((ROWS[n] - 2) // 3)] + [AT["KINDS"][0] + q * KROW + k for q in range(KINDS) for k in (26, 31)]
-    i += [AT[n][0] for n in ("call_p", "tgt_p", "src_p", "curve")] + [AT[n][0] + 3 * q for n in ("Hin", "Hto", "Sin", "Sto") for q in range(AT[n][2][0])]
+    i += [AT[n][0] for n in ("call_p", "tgt_p", "src_p", "curve")] + [AT[n][0] + 3 * q for n in ("Hin", "Hto", "Sin", "Sto") for q in range(AT[n][2][0])] + [AT["REACH"][0] + 8 * q + 5 for q in range(KINDS)]
     return np.array(i)[:, None] + np.arange(3)
 
 
 CH = _choices()
 
 
+def _numbers():
+    """The plain numbers of the game: everything but choices and the weights of the P-nets."""
+    i = np.concatenate([np.arange(*AT[n][:2]) for n in ("STEP", "LEARN", "KINDS", "misc", "reset", "birth", "sbirth", "REACH")])
+    return np.setdiff1d(i, CH)
+
+
+NUM = _numbers()
+
+
+def longer(th):
+    """A genome from before REACH: zeros behave as the rule it had."""
+    return th if len(th) == DIM else np.r_[th, np.zeros(DIM - len(th))]
+
+
 def rescale(th, size):
     """Only the direction of a choice matters, so its length is free: kept at `size`, so ES steps can always still flip it. Changes no rule."""
     th = th.copy()
-    th[CH] *= size / np.maximum(np.linalg.norm(th[CH], axis=1, keepdims=True), 1e-9)
+    n = np.linalg.norm(th[CH], axis=1, keepdims=True)
+    th[CH] *= np.where(n > 0, size / np.maximum(n, 1e-9), 1)
     return th

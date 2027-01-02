@@ -108,7 +108,7 @@ def test_fast_sum_is_the_same_sum():
 
 def test_parent_stays_unless_better():
     from evo_devo_net.rules import es, genome as Gn
-    size, _, e = es.change(np.random.default_rng(0), 0.01, 60, Gn.DIM)
+    size, _, _, e = es.change(np.random.default_rng(0), 0.01, 60, Gn.DIM)
     L = np.linalg.norm(e, axis=1) / size / np.sqrt(Gn.DIM)
     assert L.min() > 0.6 and L.max() < 1.4                    # same length, spread over many or few numbers
     r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0)  # noqa: E731
@@ -155,7 +155,9 @@ def test_learning_from_reward_is_possible():
 def test_es_changes():
     from evo_devo_net.rules import es
     rng = np.random.default_rng(0)
-    size, used, x = es.change(rng, 0.005, 40, g.DIM, 2.0)
+    size, used, used_n, x = es.change(rng, 0.005, 40, g.DIM, 2.0, 0.35, 3.0)
+    far = (np.abs(x[:, g.NUM]) > 0.15).sum(1)
+    assert (used_n[1::4] > 0).all() and (used_n[::2] == 0).all() and (used_n[3::4] == 0).all() and far[1::4].mean() > 1 > far[3::4].mean()
     assert (used[::2] > 0).all() and (used[1::2] == 0).all() and x.shape == (40, g.DIM)
     th = g.rescale(g.start(0), 0.35)
     n = [len(es.rules(g.decode(th)) ^ es.rules(g.decode(g.rescale(th + y, 0.35)))) for y in x]
@@ -163,3 +165,40 @@ def test_es_changes():
     u = es.sharp(rng.normal(size=24))
     assert abs(u.max() - 0.5) < 1e-3 and abs(u.sum() - 1) < 1e-9 and (u > 0).sum() <= 6
     assert abs(es.sharp(np.zeros(24)).sum() - 1) < 1e-9
+
+
+def _reach(far, spread=0.0, hn=0.0):
+    """Birth distances of synapses, as a share of N, when all kinds only wire to `near`."""
+    th = g.start(0)
+    g.part(th, "KINDS")[:, 20:24] = 0, 20, 0, 0
+    q = g.part(th, "REACH")
+    q[:, 1], q[:, 2], q[:, 3], q[:, 5:8] = far, hn, spread, g.CODES["H"][4]                 # place 4 is always 1
+    r, i = g.decode(th), standard.load("iris")
+    o = e.develop(r, i["X"], i["y"], np.arange(300) % len(i["y"]), 3, 1, 1e7, 2e8)
+    N, D = len(o[0]) - i["X"].shape[2], i["X"].shape[2]
+    d = np.abs(o[2] - D - o[3])[o[2] >= D]
+    return np.minimum(d, N - d) / N, N
+
+
+def test_reach_goes_from_next_door_to_the_whole_net():
+    (a, n), (b, _), (c, _), (s, _) = _reach(0), _reach(1), _reach(0, hn=1.0), _reach(1, spread=1.5)
+    assert n > 40 and np.median(a) < 0.15 and abs(np.median(b) - 0.25) < 0.06 and abs(np.median(c) - 0.25) < 0.06      # whole net: even up to half of the ring
+    assert np.median(s) < np.median(b) and s.max() > 0.3                      # more close ones, some far (one synapse per pair: in a small net the close places fill up)
+    assert e.reach(8, 0.0, 10001) == 8 and e.reach(8, 1.0, 10001) == 5000 and 190 < e.reach(8, 0.5, 10001) < 210
+
+
+def test_near_reaches_the_same_in_training():
+    H, z = np.random.default_rng(0).normal(size=(43, g.HP)), np.zeros(0, np.int64)
+    for far in (0.0, 0.6, 1.0):
+        I, K, X = np.array([[g.OP["near"], 5, 6, 0]]), np.array([[far, 0.0]]), H.copy()
+        e.nodes(I, K, X, np.zeros((0, g.SP)), np.zeros(g.GP), z, z, 0, 40, 3, 4)
+        net = type("o", (), dict(D=3, N=40, near=4))()
+        y = T.Net.collect(net, "near", torch.as_tensor(H[None, :, 6]), 0, None, far)[0].numpy()
+        np.testing.assert_allclose(X[:, 5], y, atol=1e-6)
+    np.testing.assert_allclose(X[3:, 5], [(H[3:, 6].sum() - H[3 + i, 6] - H[3 + (i + 20) % 40, 6]) / 38 for i in range(40)], atol=1e-6)
+
+
+def test_old_genomes_keep_their_rule():
+    th = g.longer(g.start(0)[:-128])
+    r = g.decode(th)
+    assert len(th) == g.DIM and (r["kinds"][:, 34] == r["misc"][12]).all() and (r["kinds"][:, 35:37] == 0).all() and (r["kinds"][:, 38] == 1).all() and (r["kinds"][:, 39] == 2).all()
