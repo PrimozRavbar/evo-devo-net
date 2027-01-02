@@ -5,7 +5,6 @@ The GRU is favoured: size and learning rate are chosen on validation per task AN
 Clips: chosen on validation clips, TEST on the test set. Agents: chosen on other lives than the ones reported. Every seed is printed. The ES cost is not charged here (report it separately).
 argv example: python scripts/compare_gru.py --ck runs/rules/V9_s1_ck.npz --tasks std_iris --seeds 3 --out runs/rules/cmp_s1"""
 import argparse
-import fcntl
 import os
 import sys
 import time
@@ -59,9 +58,9 @@ def grown(r, t, seed):
         unit, low = 96, 1 / C
     H, src, c = o[0], o[2], o[5]
     ops = (2.0 * len(src) + sum(E.COST[q[0]] for q in r["STEP"][0]) * len(H)) * T_ * r["misc"][3]
-    with open(S.LOCK, "a") as f:
+    with open(S.LOCK, "a") as f, open(S.LOCK + "2", "a") as f2:
         if len(src) > S.HUGE:
-            fcntl.flock(f, fcntl.LOCK_EX)
+            S.wait((f, f2), len(src))
         net = T.Net(o, r, C, D)
         can = [x for x in PTS if x * ops * unit <= a.max_train]
         if t.startswith("env_"):

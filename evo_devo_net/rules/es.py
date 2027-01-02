@@ -27,12 +27,27 @@ p.add_argument("--sieve", default="", help="npz of scripts/sieve9.py")
 p.add_argument("--max-train", type=float, default=0.0, help="safety stop of the training, ops per life; 0: 2 x max-ops")
 p.add_argument("--n-sieve", type=int, default=32)
 DATA, POINTS, LR, MAX_TRAIN = {}, [], 0.01, 0.0              # MAX_TRAIN: safety stop of the training alone, ops per life; 0: 2 x max_ops
-HUGE, LOCK = 1_000_000, "/tmp/evo_rules_huge.lock"        # nets with more synapses are trained and tested one at a time on this machine (memory)
+HUGE, LOCK = 1_000_000, "/tmp/evo_rules_huge.lock"        # of the nets with more synapses, two are trained and tested at a time on this machine, above 3 x HUGE one (memory; about 3 GB each at 2e6)
+
+
+def wait(files, n):
+    """Hold one of the two places for huge nets, or both for a net of more than 3 x HUGE synapses. Let go when the files close, also after a crash. Changes when a life runs, never its score."""
+    if n > 3 * HUGE:
+        for f in files:                                      # always in the same order, and the others hold only one: nobody waits in a circle
+            fcntl.flock(f, fcntl.LOCK_EX)
+        return
+    while True:
+        for f in files:
+            try:
+                return fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+        time.sleep(0.5)
 
 
 def life(*args):
-    with open(LOCK, "a") as f:                               # let go when the file closes, also after a crash
-        return _life(f, *args)
+    with open(LOCK, "a") as f, open(LOCK + "2", "a") as g:
+        return _life((f, g), *args)
 
 
 def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
@@ -65,7 +80,7 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
         out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, secs=time.time() - t0)
         return out
     if len(src) > HUGE:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        wait(lock, len(src))
     net = T.Net(o, r, C, D)
     if control == "idle":                                    # the HNs that together give the last 1% of all pull on the answers are cut off and lose their vote
         e = T.effective(net, *((None, name, V.life_numbers(seed)) if env else (d["Xv"][:64],)), each=True)
