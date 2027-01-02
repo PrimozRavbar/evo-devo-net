@@ -43,3 +43,15 @@ Older genomes get zeros there, which is the old rule (bit-identical nets while t
 ## Cost of a net (USER 2027-01-02: "There should be cost to that", on the huge, slow nets)
 Was: learning / own forward + development / own training, so size was free. Added to those two (USER: "Add it to the other costs"): log10 of all ops of the net (development + its learning + training to the last point) in units of a GRU-16 trained as long.
 Weight unchanged (.1 per factor 10; N/P .05, now also per factor 10 instead of per doubling, so that growth alone never pays: cost comes before N/P), same on every task, never ramped. The learning bound (<= 1x forward) stays. Score still counts most.
+
+## g-costs and p-costs (USER 2027-01-02: g-costs "fully evolve, e.g. cost per distance of a connection"; p-costs "which we set, e.g. cost of compute, beating backpropagation". "P-costs determine fitness. G-costs are evolved rules of games.")
+**g-costs** (GCOST, genome.PRICES): every HN has a purse, one of its places (which one evolves), so the shared policy and the LEARN lines can read and write it. 18 evolved numbers, any sign, all 0 (free) at first:
+a new synapse from an input / an HN; over distance (price and shape); keeping a synapse, by distance, keeping an HN; a division, what the parent hands to a child; a call of the HN P-net; the size of the own output;
+a signal (in / out / near / all line), by its reach; a cut; income per learning step, per reward, per own right vote; how deep debt may go (starts at 5). What has a price happens only if the HN can pay. Running costs may
+push an HN into debt; debt never kills or cuts: only the policy does. Values within .1 of 0 count as 0. Once anything has a price the purse is not reset between clips. Ops of the accounting count as learning cost.
+g-costs never enter the fitness.
+**p-costs** (es.py, ours, the same on every task, never ramped): learning / own forward; development / own training; total compute (log10, GRU-16 units): .1 together per unit; N/P .05 per factor 10;
+new: falling short of a GRU given the same total compute, .25 per spread (score itself: 1 per spread). Bar: gru_bar.json, CONTROL by scripts/gru_bar.py, validation, best of 2 sizes x 3 learning rates, scored on fresh seeds.
+**Also:** development length is no longer cut at 640 clips / 6,400 steps (the compute cost and the safety stop --max-ops remain). P-nets (USER: "Sizes of p-nets can increase if Ns are large. The ratio matters"): up to 128 hidden
+units (was 32), and the switches of the units mutate like plain numbers (both seeds still had the 4 they started with).
+Old genomes grow bit-identical nets while the 640 cut is kept in; without it both seeds develop over 735 clips at once.

@@ -208,6 +208,36 @@ def sigm(v):
 
 
 @njit(cache=True)
+def apart(i, j, N):
+    """Distance of two HNs in birth order (a ring), as a share of the largest one."""
+    d = abs(i - j)
+    return min(d, N - d) / max(N // 2, 1)
+
+
+@njit(cache=True)
+def upkeep(g, H, S, src, tgt, E, N, D, r):
+    """g-costs of one learning step that do not depend on an action: paid into debt if need be (an HN in debt can no longer buy what has a price; it is never killed by it). Returns the ops."""
+    p, ops = int(g[-1]), 0.0
+    if g[6] != 0 or g[10] != 0 or g[14] != 0 or g[15] != 0 or g[16] != 0:
+        for i in range(D, D + N):
+            H[i, p] = pay(H[i, p], g[6] + g[10] * abs(H[i, 0]) - g[14] - g[15] * r - g[16] * H[i, 3])
+        ops += 10.0 * N
+    if g[4] != 0 or g[5] != 0:
+        for e in range(E):
+            x = g[4]
+            if g[5] != 0 and src[e] >= D:
+                x += g[5] * apart(src[e] - D, tgt[e], N) ** g[3]
+            H[D + tgt[e], p] = pay(H[D + tgt[e], p], x)
+        ops += (3.0 if g[5] == 0 else 20.0) * E
+    return ops
+
+
+@njit(cache=True)
+def pay(cash, price):
+    return min(max(cash - price, -LIM), LIM)
+
+
+@njit(cache=True)
 def path(src, tgt, S, E, H, N, D, C, steps):
     """R of one net step: 2 per synapse + 7 per HN on a path from an input to a voter; weight 0 does not count, nor paths longer than the net steps available."""
     far = 1 << 30
@@ -287,7 +317,7 @@ def bigger1(x, n):
 
 
 @njit(cache=True)
-def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin, hA, hB, hto, sin_, sA, sB, sto, seed, credit, max_ops, max_learn, shuffle_d, env, limit, div):
+def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, hin, hA, hB, hto, sin_, sA, sB, sto, seed, credit, max_ops, max_learn, shuffle_d, env, limit, div):
     """One development. env >= 0: a moving agent, `order` only gives the number of steps.
     Counters: 0 ops of the net on paths (R), 1 all other ops (learning), 2 steps without learning, 3 synapse calls, 4 HN calls, 5 steps lived, 6 N on paths, 7 stopped by the op limit."""
     np.random.seed(seed)
@@ -310,6 +340,9 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
     c_h = 2.0 * hA.size + 5 * len(hA) + 2.0 * hB.size + 3 * len(kinds)
     c_p = 2.0 * sA.size + 5 * len(sA) + 2.0 * sB.size + 3    # synapse P-net, per call
     s = np.zeros(SP)
+    purse = int(g[-1])
+    if purse == 3 or purse == 4:                             # read-only places cannot be paid from: everything is free
+        g = np.zeros(len(g))
     for k in range(len(order)):
         h = min(19, k * 20 // len(order))
         if env < 0:
@@ -353,7 +386,7 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
             n_past += 1
         for i in range(D, D + N):
             H[i, 3] = 0.0 if H[i, 2] < 0 else 1.0 if int(H[i, 2]) % C == ans else -1.0
-        learn += 2.0 * N
+        learn += 2.0 * N + upkeep(g, H, S, src, tgt, E, N, D, G[1])
         at, done = 0, 0
         while at < len(L):                                   # the list, top to bottom
             p = L[at, 0]
@@ -361,6 +394,11 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                 learn += net_line(L[at], LK[at, 0], LK[at, 1], G, H, D, N)
             elif p == 1:
                 learn += hn_line(L[at], LK[at, 0], LK[at, 1], H, S, G, src, tgt, E, N, D, near)
+                if 16 <= L[at, 1] <= 19 and (g[11] != 0 or g[12] != 0):
+                    x = g[11] + (g[12] * min(1.0, reach(near, LK[at, 0], N) / max(N // 2, 1)) if L[at, 1] == 18 else g[12] if L[at, 1] == 19 else 0.0)
+                    for i in range(D, D + N):
+                        H[i, purse] = pay(H[i, purse], x)
+                    learn += 3.0 * N + 5
             elif p <= 3:                                     # synapse lines in a row: one pass over the synapses (they write only their own places). Called if the receiving HN and the sender both are
                 done, c_s = at, 12.0
                 while done < len(L) and 2 <= L[done, 0] <= 3:
@@ -413,6 +451,11 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                         break
                     if np.random.random() >= sigm(misc[4] * H[D + i, pc] + misc[5]):
                         continue
+                    if g[9] != 0:                            # g-costs: what has a price is only done by an HN that can pay it
+                        learn += 2
+                        if g[9] > 0 and H[D + i, purse] + g[17] < g[9]:
+                            continue
+                        H[D + i, purse] = pay(H[D + i, purse], g[9])
                     n += 1
                     for q in range(len(hin)):
                         a = hin[q]
@@ -434,6 +477,11 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                     for _ in range(int(K[1])):               # children: silent, without synapses; places copied only if the kind says so
                         if learn + c_h * n > allow or N > MOST_N:
                             break
+                        if g[7] != 0 or g[8] != 0:
+                            learn += 4
+                            if g[7] + g[8] > 0 and H[D + i, purse] + g[17] < g[7] + g[8]:
+                                break
+                            H[D + i, purse] = pay(H[D + i, purse], g[7] + g[8])
                         if D + N == len(H):
                             H = bigger(H, 2 * len(H))
                         H[D + N] = birth
@@ -441,6 +489,8 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                             if K[2 + q] > 0:
                                 H[D + N, q] = H[D + i, q]
                         H[D + N, 3], H[D + N, 4] = 0, 1
+                        if g[8] != 0:
+                            H[D + N, purse] = pay(H[D + N, purse], -g[8])
                         N += 1
                         learn += 2.0 * HP
                     for _ in range(int(K[19])):              # new synapses into itself
@@ -472,6 +522,15 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                                 j = f if hop == int(K[39]) - 1 else -1
                             if j < 0:
                                 continue
+                        x = g[0] if j < D else g[1]
+                        if j >= D and g[2] != 0:
+                            x += g[2] * apart(j - D, i, N1) ** g[3]
+                            learn += 15
+                        if x != 0:
+                            learn += 3
+                            if x > 0 and H[D + i, purse] + g[17] < x:
+                                continue
+                            H[D + i, purse] = pay(H[D + i, purse], x)
                         if E == len(src):
                             S, src, tgt = bigger(S, 2 * E), bigger1(src, 2 * E), bigger1(tgt, 2 * E)
                         S[E] = sbirth
@@ -482,8 +541,13 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, reset, birth, sbirth, hin
                     if K[28] > 0:                            # cuts its synapses whose place is under the kind's bound
                         for e in range(E0):
                             if tgt[e] == i and S[e, int(K[26])] < K[27]:
+                                if g[13] > 0 and H[D + i, purse] + g[17] < g[13]:
+                                    break
                                 tgt[e] = -1
                                 cut += 1
+                                if g[13] != 0:
+                                    H[D + i, purse] = pay(H[D + i, purse], g[13])
+                                    learn += 3
                         learn += 2.0 * E0
                     if K[18] > 0:
                         dead[i] = True
@@ -555,7 +619,7 @@ def frozen(X, H0, S, src, tgt, G0, C, I, K, near, ticks, reset, birth, power):
 
 
 def args(r):
-    return (*r["STEP"], *r["LEARN"], r["kinds"], r["misc"], r["reset"], r["birth"], r["sbirth"], *r["Hnet"], *r["Snet"])
+    return (*r["STEP"], *r["LEARN"], r["kinds"], r["misc"], r["gcost"], r["reset"], r["birth"], r["sbirth"], *r["Hnet"], *r["Snet"])
 
 
 def develop(r, X, y, order, C, seed, credit, max_ops=2e11, shuffle_d=False):

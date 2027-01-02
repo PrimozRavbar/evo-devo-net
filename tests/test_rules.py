@@ -111,7 +111,7 @@ def test_parent_stays_unless_better():
     size, _, _, e = es.change(np.random.default_rng(0), 0.01, 60, Gn.DIM)
     L = np.linalg.norm(e, axis=1) / size / np.sqrt(Gn.DIM)
     assert L.min() > 0.6 and L.max() < 1.4                    # same length, spread over many or few numbers
-    r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0)  # noqa: E731
+    r = lambda v: dict(val=v, above=1.0, cost=1.0, eff=10.0, short=0.0)  # noqa: E731
     d, se = es.gain(es.better([[r(0.5), r(0.5 + x), r(0.5)] for x in (0.1, 0.12, 0.08, 0.1)], [100, 100, 100], [0.1] * 4, 0.1, 0.05))
     assert d[0] == 0 and d[2] == 0 and abs(d[1] - 1) < 1e-6 and d[1] > se[1]
 
@@ -199,6 +199,48 @@ def test_near_reaches_the_same_in_training():
 
 
 def test_old_genomes_keep_their_rule():
-    th = g.longer(g.start(0)[:-128])
+    th = g.longer(g.start(0)[:g.BASE])
     r = g.decode(th)
-    assert len(th) == g.DIM and (r["kinds"][:, 34] == r["misc"][12]).all() and (r["kinds"][:, 35:37] == 0).all() and (r["kinds"][:, 38] == 1).all() and (r["kinds"][:, 39] == 2).all()
+    assert (th == g.start(0)).all() and len(r["Hnet"][1]) == 4 and (r["gcost"][:3] == 0).all() and (r["kinds"][:, 34] == r["misc"][12]).all() and (r["kinds"][:, 35:37] == 0).all() and (r["kinds"][:, 38] == 1).all() and (r["kinds"][:, 39] == 2).all()
+
+
+def _priced(**price):
+    th = g.start(0)
+    for n, v in price.items():
+        g.part(th, "GCOST")[g.PRICES.index(n)] = v
+    r, i = g.decode(th), standard.load("iris")
+    o = e.develop(r, i["X"], i["y"], np.arange(300) % len(i["y"]), 3, 1, 1e7, 2e8)
+    D = i["X"].shape[2]
+    N, far = len(o[0]) - D, o[2] >= D
+    return dict(N=N, E=len(o[2]), purse=o[0][D:, g.HP - 1], far=np.mean([e.apart(a - D, b, N) for a, b in zip(o[2][far], o[3][far])]) if far.any() else 0, learn=o[5][1])
+
+
+def test_g_costs_are_rules_of_the_game():
+    free, no_syn, no_child, far, rich = _priced(), _priced(input=9, syn=9), _priced(child=9), _priced(far=2.0, far_pow=1.0), _priced(income=5)
+    assert (free["purse"] == g.part(g.start(0), "birth")[-1]).all() and free["E"] > 0      # nobody pays anything
+    assert no_syn["E"] == 0 and no_child["N"] == int(g.decode(g.start(0))["misc"][0])       # who cannot pay does not get it
+    assert far["far"] < free["far"] and far["E"] > 0                          # a price on distance makes near links
+    assert rich["E"] > 0 and abs(rich["purse"]).max() <= e.LIM and rich["purse"].max() > 5
+    assert (_priced(keep_hn=1)["purse"] < 0).any() and _priced(keep_hn=1)["N"] > 1          # debt never kills
+
+
+def test_p_costs_are_the_fitness():
+    from evo_devo_net.rules import es
+    es.BAR["x"] = dict(units=[0, 1, 10], score=[0.1, 0.5, 0.9])
+    assert es.bar("x", 1) == 0.5 and abs(es.bar("x", 10 ** 0.5) - 0.7) < 1e-9 and es.bar("x", 1e9) == 0.9
+    a = dict(val=0.5, short=0.2, cost=3.0, above=1.0, eff=100.0)
+    one = lambda **k: es.better([[a, dict(a, **k)]], [1000, 1000], np.array([0.1]), 0.1, 0.05, 0.25)[0, 1]  # noqa: E731
+    assert abs(one(short=0.1) - 0.25) < 1e-9 and abs(one(cost=2.0) - 0.1) < 1e-9 and abs(one(eff=1000.0, cost=4.0) + 0.05) < 1e-9 and abs(one(val=0.6) - 1) < 1e-9
+    f = es.fitness([a, dict(a, short=0.0), dict(a, short=0.4)], [1000] * 3, 0.1, 0.05, 0.25)
+    assert f[1] > f[0] > f[2]
+
+
+def test_p_nets_can_grow():
+    th = g.start(0)
+    a = g.decode(th)
+    g.part(th, "Hon2")[:] = g.part(th, "Son2")[:] = 1
+    b = g.decode(th)
+    assert len(b["Hnet"][1]) == len(a["Hnet"][1]) + g.MORE and b["Hnet"][2].shape[1] == len(b["Hnet"][1]) + 1 and g.in_use(b) > g.in_use(a) + 2 * g.MORE
+    i = standard.load("iris")
+    o = e.develop(b, i["X"], i["y"], np.arange(100), 3, 1, 1e7, 2e8)
+    assert o[5][1] <= 1.01 * o[5][0] + 1e7 and np.isfinite(o[0]).all()

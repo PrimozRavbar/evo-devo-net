@@ -19,7 +19,7 @@ from . import genome as G
 p = argparse.ArgumentParser()
 for n, t, d, h in (("tasks", str, "", "std_x, env_x"), ("points", str, "0,5,15,50", "training steps after which a net is scored"), ("lr_train", float, 1e-2, "training after development: same for all genomes"),
                    ("iters", int, 300, ""), ("pairs", int, 12, "antithetic pairs"), ("sigma", float, 0.012, "start size of the changes; evolves"), ("contest", int, 2, "fresh lives per task when a new genome is compared with its parent"), ("size", float, 0.35, "length of the choice numbers: smaller = more flips"), ("sample", int, 10, "tasks per iteration"), ("lives", int, 2, "per genome and task"),
-                   ("n_starts", int, 64, "random start genomes, half with the declared start programs"), ("n_val", int, 300, ""), ("w_cost", float, 0.1, ""), ("w_np", float, 0.05, ""), ("max_ops", float, 2e10, "safety stop, ops per life"),
+                   ("n_starts", int, 64, "random start genomes, half with the declared start programs"), ("n_val", int, 300, ""), ("w_cost", float, 0.1, ""), ("w_np", float, 0.05, ""), ("w_gru", float, 0.25, "p-cost: falling short of a GRU given the same compute, per spread of the start genomes"), ("max_ops", float, 2e10, "safety stop, ops per life"),
                    ("n_test_dev", int, 5, ""), ("workers", int, 2, ""), ("seed", int, 0, ""), ("full_every", int, 25, ""), ("out", str, "", "")):
     p.add_argument("--" + n.replace("_", "-"), type=t, default=d, help=h)
 p.add_argument("--rate", type=float, default=6.0, help="start value of the evolving number of moved choices")
@@ -28,6 +28,8 @@ p.add_argument("--max-train", type=float, default=0.0, help="safety stop of the 
 p.add_argument("--n-sieve", type=int, default=32)
 DATA, POINTS, LR, MAX_TRAIN = {}, [], 0.01, 0.0              # MAX_TRAIN: safety stop of the training alone, ops per life; 0: 2 x max_ops
 NUMBER = 0.5
+BAR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gru_bar.json")     # CONTROL, scripts/gru_bar.py
+BAR = json.load(open(BAR)) if os.path.exists(BAR) else {}
 HUGE, LOCK = 1_000_000, "/tmp/evo_rules_huge.lock"        # of the nets with more synapses, two are trained and tested at a time on this machine, above 3 x HUGE one (memory; about 3 GB each at 2e6)
 
 
@@ -44,6 +46,14 @@ def wait(files, n):
             except BlockingIOError:
                 pass
         time.sleep(0.5)
+
+
+def bar(t, units):
+    """Score of a GRU trained by backprop with this much compute (in units of 15 steps of a GRU-16), between the measured points on a log scale."""
+    if t not in BAR:
+        return -np.inf
+    f = lambda x: np.log10(np.maximum(x, 0.01))  # noqa: E731
+    return float(np.interp(f(units), f(np.array(BAR[t]["units"], float)), BAR[t]["score"]))
 
 
 def life(*args):
@@ -76,7 +86,7 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
             src[k] = q.permutation(len(H))[:len(k)]
         o = (H, S[q.permutation(len(S))], src, tgt, *o[4:])
     ratio = c[1] / max(c[0], 1.0)
-    out = dict(N=len(H) - D, path=int(c[6]), E=len(src), voters=int((H[D:, 2] >= 0).sum()), learn=ratio, ops=c[0], ops_learn=c[1], stopped=c[7], clips=c[5], eff=0.0, dead=0.0, removed=0, cost=ratio, ops_train=0.0, above=0.0, over=float(ratio > 1.01))
+    out = dict(N=len(H) - D, path=int(c[6]), E=len(src), voters=int((H[D:, 2] >= 0).sum()), learn=ratio, ops=c[0], ops_learn=c[1], stopped=c[7], clips=c[5], eff=0.0, dead=0.0, removed=0, cost=ratio, ops_train=0.0, above=0.0, over=float(ratio > 1.01), short=0.0)
     if out["over"] and not test:
         out.update({f"at{k}": low for k in range(len(POINTS))}, val=low - 1 - np.log10(min(ratio, 1e9)) / 10, secs=time.time() - t0)
         return out
@@ -115,6 +125,8 @@ def _life(lock, th, t, seed, n_val, max_ops, test=False, control=""):
     q = np.concatenate([q] + [q[-1:]] * (len(POINTS) - len(q)))      # points not reached keep the last score
     out.update({f"at{k}": q[k, -1] for k in range(len(q))}, val=q[:, 0].mean(), cost=ratio + (c[0] + c[1]) / max(50 * batch * e_ops, 1.0) + float(np.log10((c[0] + c[1] + POINTS[-1] * batch * e_ops) / (max(POINTS[-1], 1) * batch * T.gru_ops(D, 16, C, T_)))), secs=time.time() - t0)
     out["above"] = float(out["val"] > chance)
+    ops = c[0] + c[1] + POINTS[-1] * batch * e_ops
+    out["short"] = max(0.0, bar(t, ops / (15 * batch * T.gru_ops(D, 16, C, T_))) - q[-1, 0])      # p-cost: below the GRU at the same total compute
     if test:
         out["test"] = (low if env else 1 / C) if out["over"] else q[:, -1].mean()     # over the bound: a guess, in the test as well
     return out
@@ -138,10 +150,10 @@ def need(t):
         assert t[4:] in V.ENVS, t
 
 
-def fitness(q, P, w_cost, w_np):
+def fitness(q, P, w_cost, w_np, w_gru=0.0):
     """Ranks among the genomes of one task: score 1, cost, N/P. The last two only for genomes above a guess; the others get the lowest value there."""
     a = np.array([r["above"] > 0 for r in q])
-    f = ranks([r["val"] for r in q])
+    f = ranks([r["val"] for r in q]) + w_gru * ranks([-r["short"] for r in q])
     for w, x in ((w_cost, [-r["cost"] for r in q]), (w_np, [r["eff"] / P[i] for i, r in enumerate(q)])):
         z = np.full(len(q), -0.5)
         if a.any():
@@ -183,15 +195,15 @@ def sharp(f):
 
 def rules(r):
     """The rules without their constants, to count how many change."""
-    return set(re.sub(r",-?[0-9]+[.][0-9]+", "", x).strip() for x in G.show(r).replace("\n", ";").split(";"))
+    return set(re.sub(r",-?[0-9]+[.][0-9]+", "", x).strip() for x in G.show(r).replace("\n", ";").split(";") if "G-COSTS" not in x)
 
 
-def better(R, P, spread, w_cost, w_np):
+def better(R, P, spread, w_cost, w_np, w_gru=0.0):
     """R[task][genome]; genome 0 is the parent. Mean gain over the parent per task, in units of the spread of the start genomes on that task, task by task. -> d[task][genome]"""
     d = np.zeros((len(R), len(P)))
     for k, q in enumerate(R):
         for i, r in enumerate(q):
-            d[k, i] = np.clip((r["val"] - q[0]["val"]) / spread[k], -2, 2)
+            d[k, i] = np.clip((r["val"] - q[0]["val"]) / spread[k], -2, 2) + w_gru * np.clip((q[0]["short"] - r["short"]) / spread[k], -2, 2)
             if r["above"] > 0 and q[0]["above"] > 0:
                 d[k, i] += w_cost * np.clip(q[0]["cost"] - r["cost"], -1, 1) + w_np * np.clip(np.log10(max(r["eff"], 1) / P[i]) - np.log10(max(q[0]["eff"], 1) / P[0]), -1, 1)
     return d
@@ -211,6 +223,7 @@ def main():
     assert not set(T) & set(HELD), "held-out task"
     for t in T:
         need(t)
+    assert not a.w_gru or not set(T) - set(BAR), "no GRU bar for " + str(set(T) - set(BAR))
     fh = open(a.out + ".log", "a")
     say = lambda s: (print(s, flush=True), fh.write(s + "\n"), fh.flush())  # noqa: E731
     ck, sd = a.out + "_ck.npz", lambda it, k: int(np.random.default_rng([a.seed, it + 1, k]).integers(1 << 30))
@@ -285,7 +298,7 @@ def main():
             R = run(lives, [(x, T[k], sd(it, k), a.lives, a.n_val, a.max_ops) for k in kk for x in pop])     # one queue for all tasks: no waiting between them
             R = [R[k * len(pop):(k + 1) * len(pop)] for k in range(len(kk))]
             w = np.array([signal(q[1:]) for q in R])
-            f = np.sum([c * fitness(q[1:], P[1:], a.w_cost, a.w_np) for c, q in zip(w, R)], 0) / max(w.sum(), 1e-9)
+            f = np.sum([c * fitness(q[1:], P[1:], a.w_cost, a.w_np, a.w_gru) for c, q in zip(w, R)], 0) / max(w.sum(), 1e-9)
             h = f[::2] - f[1::2]
             step = (h[:, None] * e).sum(0) / max(np.abs(h).sum(), 1e-9)      # changes weighted by the returns
             u = sharp(f)                                         # best quarter, weighted by the returns; stretched so that the best one's change counts in full (half a move of a choice would not flip it)
@@ -293,12 +306,12 @@ def main():
             new = [th, th + step, th + 3 * step, th + top] + ([th0] if (it + 1) % 10 == 0 else [])
             new = [G.rescale(x, a.size) for x in new]
             Pn, Q = [G.in_use(G.decode(x)) for x in new], contest(new, it)
-            D = better(Q, Pn, spread, a.w_cost, a.w_np)
+            D = better(Q, Pn, spread, a.w_cost, a.w_np, a.w_gru)
             d, se = gain(D)
             i = 1 + int(np.argmax(d[1:4]))
             win, again = 0, ""
             if d[i] > se[i] and d[i] > 0:                        # the parent stays unless the new genome is better on fresh lives of all tasks, and again on new lives (no luck of the best of three)
-                D2 = better(contest([new[0], new[i]], it, 2000), [Pn[0], Pn[i]], spread, a.w_cost, a.w_np)[:, 1]
+                D2 = better(contest([new[0], new[i]], it, 2000), [Pn[0], Pn[i]], spread, a.w_cost, a.w_np, a.w_gru)[:, 1]
                 (d2, s2), (both, sb) = gain(D2), gain((D[:, i] + D2) / 2)
                 win, again = (i if d2 > 0 and both > sb else 0), f" | second look {d2:+.3f}({s2:.3f}) both {both:+.3f}({sb:.3f})"
             th, wins = new[win], wins + (win > 0)
@@ -312,8 +325,8 @@ def main():
             z, q = [r for q in R for r in q], [x[win] for x in Q]
             say(f"it {it} gain over parent, fresh lives: small {d[1]:+.3f}({se[1]:.3f}) large {d[2]:+.3f}({se[2]:.3f}) best quarter {d[3]:+.3f}({se[3]:.3f}) -> {('parent stays', 'small', 'large', 'best quarter')[win]}, {wins} wins{again}"
                 + (f" | parent over START {-d[4]:+.3f}({se[4]:.3f})" if len(new) > 4 else "") + f" | sigma {sigma:.4f} rate {rate:.2f} numbers {rate_n:.2f} flips {flips:.1f} weights " + "/".join(f"{x:.2f}" for x in w)
-                + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | {time.time() - t0:.0f}s")
-            say(f"   genome {it} P {Pn[win]} task score(at0,at last)/N/learn " + " ".join(f"{t} {r['val']:.2f}({r['at0']:.2f},{r['at' + str(len(POINTS) - 1)]:.2f})/{r['N']:.0f}/{r['learn']:.2f}" for t, r in zip(T, q)))
+                + f" | N max {max(r['N'] for r in z):.0f} over bound {np.mean([r['over'] for r in z]):.2f} stopped {sum(r['stopped'] for r in z):.0f} dead {np.mean([r['dead'] for r in z]):.2f} | ES ops fwd {tot[0]:.2e} learn {tot[1]:.2e} train {tot[2]:.2e} | level with the GRU at the same compute on {sum(r['short'] == 0 for r in q)} of {len(q)} tasks | {time.time() - t0:.0f}s")
+            say(f"   genome {it} P {Pn[win]} task score(at0,at last)/N/learn/short of the GRU " + " ".join(f"{t} {r['val']:.2f}({r['at0']:.2f},{r['at' + str(len(POINTS) - 1)]:.2f})/{r['N']:.0f}/{r['learn']:.2f}/{r['short']:.2f}" for t, r in zip(T, q)))
             if (it + 1) % a.full_every == 0:
                 say(f"rules after it {it}:\n" + G.show(G.decode(th)))
         for who, x, ctl in (("start", th0, ""), ("final", th, ""), ("CONTROL wrong dopamine, final", th, "wrong"), ("CONTROL shuffled wiring, final", th, "shuffled"), ("CONTROL idle HNs removed, final", th, "idle")):

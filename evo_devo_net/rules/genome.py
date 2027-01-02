@@ -3,6 +3,7 @@ Every choice is read from 3 numbers: each option has a fixed random code, the ne
 import numpy as np
 
 HP, SP, GP = 16, 6, 12                                       # memory places of an HN, a synapse, the whole net
+MORE = 96                                                    # the P-nets may grow to KHID + MORE hidden units; N / P in the fitness decides if that pays
 KIN, KHID, KOUT, KINDS, SOUT = 16, 32, 4, 16, 2              # P-nets: inputs, hidden units, values written; action kinds
 OPS = ("off", "lin", "mul", "div", "min", "max", "abs", "tanh", "clip", "sin", "exp", "log", "step", "mix", "noise", "const",
        "in", "out", "near", "all", "glob", "copy", "prod")
@@ -18,12 +19,21 @@ ROW, LROW = 3 * 4 + 2, 3 * 6 + 2                             # STEP: op, place w
 ROWS = dict(STEP=ROW, LEARN=LROW)
 KROW = 1 + 1 + HP + 1 + 1 + 4 + 2 + 5 + 7                    # one action kind, see decode
 MISC = ("n0", "dev", "dev_steps", "ticks", "call_a", "call_b", "tgt_a", "tgt_b", "src_a", "src_b", "sampled", "vote_pow", "near", "noise", "cut_b")
+PRICES = ("input", "syn", "far", "far_pow", "keep_syn", "keep_far", "keep_hn", "child", "gift", "call", "active", "signal", "signal_far", "cut", "income", "reward", "right", "debt")
+"""g-costs: what things cost INSIDE the game, all evolved, any sign, 0 = free (the old rule). An HN pays from a place of its own (the purse; which place evolves, and the policy can read it).
+input / syn: a new synapse from an input / an HN; far: its extra price over the whole distance, x (distance / half of the net)^exp(far_pow); keep_*: per learning step for each synapse (by distance) and HN;
+child, gift: a division, and what the parent hands over to each child; call: one call of the HN P-net; active: x |output|; signal: each in / out / near / all line of LEARN, signal_far: x its reach / half of the net;
+cut: a synapse cut by the HN; income: per learning step; reward: x the reward; right: x H3 (+1 its option was answered, -1 another);
+debt: how far below 0 the purse may go for a purchase (starts at 5). Prices within .1 of 0 count as 0, so that the small noise of the ES does not switch everything on."""
 SHAPES = [(n, (k, ROWS[n])) for n, k in SLOTS.items()] + [("KINDS", (KINDS, KROW)), ("misc", (len(MISC),)), ("call_p", (3,)), ("tgt_p", (3,)), ("src_p", (3,)), ("curve", (3,)),
           ("reset", (HP,)), ("birth", (HP,)), ("sbirth", (SP,)),
           ("Hin", (KIN, 3)), ("Hon", (KHID,)), ("HA", (KHID, KIN + 1)), ("HB", (KOUT + KINDS, KHID + 1)), ("Hto", (KOUT, 3)),
           ("Sin", (KIN, 3)), ("Son", (KHID,)), ("SA", (KHID, KIN + 1)), ("SB", (SOUT + 1, KHID + 1)), ("Sto", (SOUT, 3)),
-          ("REACH", (KINDS, 8))]                             # how far a kind looks for partners, see decode. Last, so that older genomes are read by adding zeros (the old rule)
+          ("REACH", (KINDS, 8)),
+          ("GCOST", (len(PRICES) + 3,)),
+          ("Hon2", (MORE,)), ("HA2", (MORE, KIN + 1)), ("HB2", (KOUT + KINDS, MORE)), ("Son2", (MORE,)), ("SA2", (MORE, KIN + 1)), ("SB2", (SOUT + 1, MORE))]     # more hidden units, off at first                             # how far a kind looks for partners, see decode. Last, so that older genomes are read by adding zeros (the old rule)
 DIM = sum(int(np.prod(s)) for _, s in SHAPES)
+BASE = sum(int(np.prod(s)) for n, s in SHAPES[:[n for n, _ in SHAPES].index("REACH")])                 # length of the genomes of version 9 at its start
 
 
 def _spread(k, r):
@@ -87,21 +97,29 @@ def decode(th):
     out["kinds"] = np.c_[out["kinds"], near, np.clip(k[:, 1], -20, 20), np.clip(k[:, 2], -20, 20), [pick(r, "H") for r in k[:, 5:8]], np.exp(np.clip(k[:, 3], -3, 3)), np.clip(np.round(2 * np.exp(np.clip(k[:, 4], -9, 9))), 1, 16)]
     m = dict(zip(MISC, part(th, "misc")))
     big = lambda v, lo, hi: float(np.clip(np.round(np.exp(min(v, 25.0))), lo, hi))  # noqa: E731
-    out["misc"] = np.array([big(m["n0"], 1, 1e7), big(m["dev"], 1, 640), big(m["dev_steps"], 20, 6400), big(m["ticks"], 1, 32), m["call_a"], m["call_b"], m["tgt_a"], m["tgt_b"], m["src_a"], m["src_b"],
+    out["misc"] = np.array([big(m["n0"], 1, 1e7), big(m["dev"], 1, 1e6), big(m["dev_steps"], 20, 1e7), big(m["ticks"], 1, 32), m["call_a"], m["call_b"], m["tgt_a"], m["tgt_b"], m["src_a"], m["src_b"],
                             float(m["sampled"] > 0), sig(m["vote_pow"]), big(m["near"], 1, 1e7), np.exp(min(m["noise"], 3.0)), m["cut_b"],
                             pick(part(th, "call_p"), "H"), pick(part(th, "tgt_p"), "H"), pick(part(th, "src_p"), "H"), pick(part(th, "curve"), "curve")])
+    k = part(th, "GCOST")
+    v = k[:len(PRICES)]
+    out["gcost"] = np.r_[np.clip(np.sign(v) * np.maximum(np.abs(v) - 0.1, 0), -20, 20), pick(k[len(PRICES):], "H")]
+    out["gcost"][PRICES.index("debt")] = np.clip(5 + v[PRICES.index("debt")], 0, 40)
+    out["gcost"][PRICES.index("far_pow")] = np.exp(np.clip(k[PRICES.index("far_pow")], -3, 3))
     out["reset"], out["birth"], out["sbirth"] = part(th, "reset") > 0, np.clip(part(th, "birth"), -20, 20), np.clip(part(th, "sbirth"), -20, 20)
+    if any(v != 0 for n, v in zip(PRICES, out["gcost"]) if n not in ("far_pow", "debt")):
+        out["reset"][int(out["gcost"][-1])] = False          # as soon as anything has a price the purse is kept from clip to clip
     for n, t, to in (("H", "HX", "H"), ("S", "SX", "S")):
-        pin, on = np.array([pick(r, t) for r in part(th, n + "in")]), part(th, n + "on") > 0
+        pin, on = np.array([pick(r, t) for r in part(th, n + "in")]), np.r_[part(th, n + "on"), part(th, n + "on2")] > 0
         use = np.flatnonzero(pin > 0)
-        A, B = part(th, n + "A")[on], part(th, n + "B")
+        A, B = np.r_[part(th, n + "A"), part(th, n + "A2")][on], part(th, n + "B")
+        B = np.c_[B[:, :-1], part(th, n + "B2"), B[:, -1]]
         out[n + "net"] = (pin[use] - 1, np.ascontiguousarray(np.c_[A[:, use], A[:, -1]]), np.ascontiguousarray(np.c_[B[:, :-1][:, on], B[:, -1]]), np.array([pick(r, to) for r in part(th, n + "to")]))
     return out
 
 
 def in_use(r):
     """P in use: numbers of instructions, action kinds and P-net weights that are on."""
-    return int(6 * len(r["STEP"][0]) + 8 * len(r["LEARN"][0]) + r["kinds"].size + sum(r[n][1].size + r[n][2].size + len(r[n][0]) + len(r[n][3]) for n in ("Hnet", "Snet")) + len(r["misc"]) + 2 * HP + SP)
+    return int(6 * len(r["STEP"][0]) + 8 * len(r["LEARN"][0]) + r["kinds"].size + sum(r[n][1].size + r[n][2].size + len(r[n][0]) + len(r[n][3]) for n in ("Hnet", "Snet")) + len(r["misc"]) + 2 * HP + SP + len(r["gcost"]))
 
 
 def show(r):
@@ -117,6 +135,8 @@ def show(r):
     for i, k in zip(*r["LEARN"]):
         w, op = WHO[i[0]], OPS[i[1]]
         q.append(w if w in ("cut", "act") else f"{w} {dict(net='g', hn='h', syn='s')[w]}{i[2]}={op}({at(i[3], w)},{at(i[4], w)}{',' + at(i[5], w) if op == 'prod' else ''},{k[0]:.2f},{k[1]:.2f})")
+    g = r["gcost"]
+    s.append(f"G-COSTS (purse h{int(g[-1])}): " + ", ".join(f"{n} {v:.2f}" for n, v in zip(PRICES, g) if v != dict(far_pow=1, debt=5).get(n, 0)))
     return "\n".join(s + ["LEARN: " + "; ".join(q)])
 
 
@@ -137,7 +157,7 @@ M0 = dict(n0=3.47, dev=6.6, dev_steps=8.0, ticks=0.0, call_a=0.0, call_b=-1.0, t
 def start(seed, plain=False):
     """Random genome. Not plain: the declared start programs (weighted sum -> tanh -> output -> vote; kinds that wire, divide, vote), all free to evolve away. No learning rule in either. All random: no line is given."""
     r = np.random.default_rng(seed)
-    th = r.normal(size=DIM) * 0.3
+    th = longer(r.normal(size=BASE) * 0.3)                   # everything is free and the reach is short at first
     part(th, "misc")[:] = [M0[k] for k in MISC]
     for n in SLOTS:                                          # codes have length 1; most random slots are off
         part(th, n)[:, :-2] = r.normal(size=(SLOTS[n], ROWS[n] - 2)) * 0.6
@@ -169,7 +189,7 @@ def start(seed, plain=False):
 def _choices():
     """Where the 3-number choices sit in the vector."""
     i = [AT[n][0] + q * ROWS[n] + 3 * k for n in SLOTS for q in range(SLOTS[n]) for k in range((ROWS[n] - 2) // 3)] + [AT["KINDS"][0] + q * KROW + k for q in range(KINDS) for k in (26, 31)]
-    i += [AT[n][0] for n in ("call_p", "tgt_p", "src_p", "curve")] + [AT[n][0] + 3 * q for n in ("Hin", "Hto", "Sin", "Sto") for q in range(AT[n][2][0])] + [AT["REACH"][0] + 8 * q + 5 for q in range(KINDS)]
+    i += [AT[n][0] for n in ("call_p", "tgt_p", "src_p", "curve")] + [AT[n][0] + 3 * q for n in ("Hin", "Hto", "Sin", "Sto") for q in range(AT[n][2][0])] + [AT["REACH"][0] + 8 * q + 5 for q in range(KINDS)] + [AT["GCOST"][0] + len(PRICES)]
     return np.array(i)[:, None] + np.arange(3)
 
 
@@ -178,7 +198,7 @@ CH = _choices()
 
 def _numbers():
     """The plain numbers of the game: everything but choices and the weights of the P-nets."""
-    i = np.concatenate([np.arange(*AT[n][:2]) for n in ("STEP", "LEARN", "KINDS", "misc", "reset", "birth", "sbirth", "REACH")])
+    i = np.concatenate([np.arange(*AT[n][:2]) for n in ("STEP", "LEARN", "KINDS", "misc", "reset", "birth", "sbirth", "REACH", "GCOST", "Hon", "Son", "Hon2", "Son2")])
     return np.setdiff1d(i, CH)
 
 
@@ -186,8 +206,15 @@ NUM = _numbers()
 
 
 def longer(th):
-    """A genome from before REACH: zeros behave as the rule it had."""
-    return th if len(th) == DIM else np.r_[th, np.zeros(DIM - len(th))]
+    """A genome from before REACH, GCOST or the additional hidden units: what is missing is added so that it behaves as it did. The purse starts at the last place."""
+    k, r = len(th), np.random.default_rng(1)
+    th = np.r_[th, np.zeros(DIM - k)]
+    if k <= AT["GCOST"][0]:
+        part(th, "GCOST")[len(PRICES):] = 0.35 * CODES["H"][HP - 1]
+    if k <= AT["Hon2"][0]:                                   # off; small random weights, so that a unit does something once it is switched on
+        th[AT["Hon2"][0]:] = r.normal(size=DIM - AT["Hon2"][0]) * 0.3
+        part(th, "Hon2")[:] = part(th, "Son2")[:] = -0.3
+    return th
 
 
 def rescale(th, size):
