@@ -408,3 +408,6 @@ back after a restart; a run killed mid-round and resumed gives the same log as a
 
 **2027-01-02 03:25 UTC.** No round finished in 2 h: mnist (N 25,000-74,000) takes ~80% of a round, and its lives waited for a one-at-a-time lock kept from before the memory fix. Now two huge nets at a time (peak ~3 GB
 per worker of 15 GB), nets above 3e6 synapses still alone. Scores unchanged. Both seeds restarted from their saved lives on 24bfec3. Same round: all s0 mnist nets score .50-.51 at 15 steps whatever their N.
+
+**2027-01-02 05:18 UTC.** s0 9 rounds, 3 wins; s1 23 rounds, 7 wins (no win in s0 rounds 7-8, s1 rounds 21-22). Rounds take 1-2 h: mnist lives (N 26,000-67,000) cost 70-370 s each, ~60-85% of the scoring time;
+alone, one of 48,262 HNs: development 38 s, training 109 s, effective-HN count 13 s. Batching is already near the best for the synapse sum. Real compute, nothing to fix.
