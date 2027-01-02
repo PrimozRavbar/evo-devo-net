@@ -405,3 +405,6 @@ tmaze 5 steps .45, GRU -.27 same steps, .91 same compute. Not audited, not a res
 
 **2027-01-02 01:13 UTC: container restart** killed both V9 runs inside a round (s0 round 8, about 2 h; s1 round 22, about 1.2 h lost; checkpoints fine). es.py now writes each finished life to <out>_lives.jsonl and reads it
 back after a restart; a run killed mid-round and resumed gives the same log as an uninterrupted one. Learning and scoring unchanged from the audited 4badcf2. New commit: 4ddfcf4.
+
+**2027-01-02 03:25 UTC.** No round finished in 2 h: mnist (N 25,000-74,000) takes ~80% of a round, and its lives waited for a one-at-a-time lock kept from before the memory fix. Now two huge nets at a time (peak ~3 GB
+per worker of 15 GB), nets above 3e6 synapses still alone. Scores unchanged. Both seeds restarted from their saved lives on 24bfec3. Same round: all s0 mnist nets score .50-.51 at 15 steps whatever their N.
