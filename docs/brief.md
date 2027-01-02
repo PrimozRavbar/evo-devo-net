@@ -431,4 +431,5 @@ digits, recall). No sign yet that moving helps: the same step changed many other
 s0 it 11, 12: no win, 3 wins. "Level with the GRU" 8 of 28 (s1), 6 of 28 (s0 it 12), mountaincar included, and on several agent tasks the GRU itself is still at its floor at that compute.
 
 **2027-01-02 13:10 UTC (validation, not audited).** s0 it 13: 4th win (small), first look +.350 (.235), second +.365 (.229), both +.357 (.134): the first clear win on b32e99f. Only small nudges to weights and numbers; no movement, no
-g-cost in use, net sizes unchanged. Round 12,109 s (N max 107,949). s1 still in it 29.
+g-cost in use, net sizes unchanged. Round ~6,540 s (the seconds in the log count from the launch, not per round; N max 107,949). s1 still in it 29.
+13:48 UTC: s0 it 14 no win (small +.121 (.159)), 15 rounds, 4 wins. s1 it 29 no win (large +.001 (.194)), 30 rounds, 10 wins, parent over START +.664 (.303) under the new fitness (not comparable with +.607 (.213) at it 20 under the old one).
