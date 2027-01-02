@@ -402,3 +402,6 @@ only); score = return - fixed cost per axon. Ops: EDIT_W, WIRE, CUT, SET_BIAS, D
 s1 moved choices falls to 1.03, flips still 1.2: watch for a freeze. New `scripts/compare_gru.py` (CONTROL GRU, same steps and same total compute, 0..500 steps, H and lr of the GRU chosen on validation per
 point). Its grown-net scores equal es.py's on the same life. Program check only, 2 seeds, GRU search cut short (std_iris, env_tmaze, s1 round 21): iris 15 steps .905, GRU .919 same steps, .905 same compute;
 tmaze 5 steps .45, GRU -.27 same steps, .91 same compute. Not audited, not a result.
+
+**2027-01-02 01:13 UTC: container restart** killed both V9 runs inside a round (s0 round 8, about 2 h; s1 round 22, about 1.2 h lost; checkpoints fine). es.py now writes each finished life to <out>_lives.jsonl and reads it
+back after a restart; a run killed mid-round and resumed gives the same log as an uninterrupted one. Learning and scoring unchanged from the audited 4badcf2. New commit: 4ddfcf4.
