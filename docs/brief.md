@@ -418,3 +418,6 @@ alone, one of 48,262 HNs: development 38 s, training 109 s, effective-HN count 1
 **2027-01-02 07:45 UTC.** Grid, moves, g-costs, p-costs, larger P-nets: audit PASS for ce5f91c (launch only with all 28 GRU bars; 14 in). Since then: squares of the grid only built when an HN uses them (needs a diff
 check). The switch costs size, old genomes, 8 nets each, N before grid / after: s0 iris 105/92, digits 66/59, recall 688/450; s1 422/299, 256/176, 1911/1393. Fixed by us, not evolved: inputs sit on a ring in index order.
 Report N and gains before and after the switch separately. Pictures: only evolved genomes (USER).
+
+**2027-01-02, audit PASS for a78667a** (cheaper grid): launch with `scripts/switch_v9.sh` once all 28 GRU bars are in, changing only gru_bar.json. Grid still shrinks nets (s1 iris, 40 lives: 549 before the grid, 397 now).
+The GRU never learned mountaincar (bar 0 everywhere): leave it out of "level with the GRU on X tasks" when reporting.
