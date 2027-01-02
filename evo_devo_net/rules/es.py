@@ -172,7 +172,7 @@ def change(rng, sigma, n, dim, rate=0.0, move=0.35, rate_n=0.0):
     r = np.where(np.arange(n) % 2 == 0, rate * np.exp(0.5 * rng.normal(size=n)), 0.0)
     m = np.where(np.arange(n) % 4 == 1, rate_n * np.exp(0.5 * rng.normal(size=n)), 0.0)
     for k in np.flatnonzero(m):
-        q = rng.choice(G.NUM, min(1 + rng.poisson(m[k]), len(G.NUM)), replace=False)
+        q = rng.choice(G.NUM, min(1 + rng.poisson(m[k]), len(G.NUM)), replace=False, p=G.NUMP)
         e[k, q] += NUMBER * rng.normal(size=len(q))
     for k in np.flatnonzero(r):
         q = rng.choice(len(G.CH), min(1 + rng.poisson(r[k]), len(G.CH)), replace=False)

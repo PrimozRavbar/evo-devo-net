@@ -55,3 +55,13 @@ new: falling short of a GRU given the same total compute, .25 per spread (score 
 **Also:** development length is no longer cut at 640 clips / 6,400 steps (the compute cost and the safety stop --max-ops remain). P-nets (USER: "Sizes of p-nets can increase if Ns are large. The ratio matters"): up to 128 hidden
 units (was 32), and the switches of the units mutate like plain numbers (both seeds still had the 4 they started with).
 Old genomes grow bit-identical nets while the 640 cut is kept in; without it both seeds develop over 735 clips at once.
+
+## Space (USER 2027-01-02: "HNs should be able to move around a large grid during dev. The movement of course is produced by the policy. The rules of the movements and consequences e.g. do axons get longer/shorter as they move in relation to other HNs should evolve.")
+Every HN and input has a cell on a grid (side evolves, starts at 1024). The policy never sees a coordinate, only local things. Birth order no longer means anything: `near`, reach, and every distance price use the grid.
+Inputs sit on a ring (its radius evolves), the first HNs in a disc, a child a small (evolved) distance from its parent.
+- **Move** = part of an action, so the HN P-net decides it: a share of the way to the mean of its senders / receivers / neighbours (< 0: away), a random step, its last move again; all x (1 + a + b x a place of the HN).
+  One set of numbers per action kind. Starts at 0 (nobody moves).
+- **Consequences, evolved:** how much of a change of distance an axon's length follows (0: keeps its length, 1: follows); how far senders / receivers are dragged along; whether the length is written into a synapse place,
+  where any LEARN line, the synapse P-net, a cut rule or STEP can use it; what HNs feel (crowding, mean length in / out, own last move), each with its own switch; g-costs `move` and `stretch`, next to the distance prices.
+- **Cost:** everything counted: 20 per HN for the squares per action line, 3 per synapse when senders / receivers are looked up, 40 per point tried for a near partner, 14+ per synapse when lengths are used and have changed.
+Plain numbers of every block are now equally likely to mutate, whatever the size of the block. Pictures: scripts/draw_net.py, docs/img.

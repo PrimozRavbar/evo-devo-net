@@ -52,10 +52,72 @@ def calc(op, a, b, c1, c2, old):
 
 
 @njit(cache=True)
-def reach(near, x, n):
-    """How many places away (in birth order) is still looked at in a net of n HNs: x = 0 the short distance `near`, x = 1 the whole net, between them evenly on a log scale."""
-    x, far = min(max(x, 0.0), 1.0), max((n - 1) // 2, 1)
-    return max(1, int(round(near ** (1 - x) * max(near, far) ** x)))
+def reach(near, x, side):
+    """How many cells of the grid away is still looked at: x = 0 the short distance `near`, x = 1 the whole grid, between them evenly on a log scale."""
+    x = min(max(x, 0.0), 1.0)
+    return min(side, max(1.0, near ** (1 - x) * max(near, side) ** x))
+
+
+@njit(cache=True)
+def square(x, y, r):
+    """Number of the square with side r that holds the point."""
+    return int(x // r) * 2097152 + int(y // r)
+
+
+@njit(cache=True)
+def slot(key, mask):
+    k = key * 2654435761
+    return (k ^ (k >> 17)) & mask
+
+
+@njit(cache=True)
+def squares(H, D, N, r):
+    """The HNs by square: a hash table. -> table of squares, number of the square of each HN, where each square starts in the list, the list"""
+    size = 16
+    while size < 2 * N:
+        size *= 2
+    table, no, of, n = np.full(size, -1), np.zeros(size, np.int64), np.empty(N, np.int64), 0
+    for i in range(N):
+        key = square(H[D + i, HP], H[D + i, HP + 1], r)
+        k = slot(key, size - 1)
+        while table[k] >= 0 and table[k] != key:
+            k = (k + 1) & (size - 1)
+        if table[k] < 0:
+            table[k], no[k] = key, n
+            n += 1
+        of[i] = no[k]
+    at = np.zeros(n + 1, np.int64)
+    for i in range(N):
+        at[of[i] + 1] += 1
+    for q in range(n):
+        at[q + 1] += at[q]
+    lst, pos = np.empty(N, np.int64), at.copy()
+    for i in range(N):
+        lst[pos[of[i]]] = i
+        pos[of[i]] += 1
+    return table, no, of, at, lst
+
+
+@njit(cache=True)
+def who(table, no, at, lst, x, y, r):
+    """A random HN of the square that holds the point, -1: empty."""
+    key, k = square(x, y, r), slot(square(x, y, r), len(table) - 1)
+    while table[k] >= 0:
+        if table[k] == key:
+            q = no[k]
+            return lst[at[q] + np.random.randint(at[q + 1] - at[q])]
+        k = (k + 1) & (len(table) - 1)
+    return -1
+
+
+@njit(cache=True)
+def apart(H, i, j):
+    return np.sqrt((H[i, HP] - H[j, HP]) ** 2 + (H[i, HP + 1] - H[j, HP + 1]) ** 2)
+
+
+@njit(cache=True)
+def grid(v, side):
+    return min(max(np.floor(v), 0.0), side - 1.0)
 
 
 @njit(cache=True)
@@ -109,16 +171,15 @@ def nodes_(I, K, H, pack, G, E, N, D, near):
                 for e in range(E):
                     got[src[e]] += w[e] * h_[D + tgt[e]]
                 ops += 2 * E
-            elif op == 18:                                   # HNs born around the same time (running sum over birth order)
-                h = min(reach(near, c1, N), (N - 1) // 2)    # how far: a number of the line
-                if h > 0:
-                    v = H[D, a]
-                    for x in range(1, h + 1):
-                        v += H[D + x, a] + H[D + N - x, a]
-                    for i in range(N):
-                        got[D + i] = (v - H[D + i, a]) / (2 * h)
-                        v += H[D + (i + 1 + h) % N, a] - H[D + (i - h) % N, a]
-                ops += 5 * N + 2 * h
+            elif op == 18:                                   # mean of the other HNs in its square of the grid; side of the square: a number of the line
+                of = squares(H, D, N, reach(near[0], c1, near[1]))[2]
+                v, n = np.zeros(N), np.zeros(N)
+                for i in range(N):
+                    v[of[i]] += H[D + i, a]
+                    n[of[i]] += 1
+                for i in range(N):
+                    got[D + i] = (v[of[i]] - H[D + i, a]) / max(n[of[i]] - 1, 1)
+                ops += 20 * N
             elif op == 19:
                 v = 0.0
                 for i in range(N):
@@ -208,16 +269,53 @@ def sigm(v):
 
 
 @njit(cache=True)
-def apart(i, j, N):
-    """Distance of two HNs in birth order (a ring), as a share of the largest one."""
-    d = abs(i - j)
-    return min(d, N - d) / max(N // 2, 1)
+def lengths(sp, g, H, S, src, tgt, E, D, move):
+    """After moves: every axon follows the distance of its ends as far as the rules say; growth has its price, paid by the receiving HN. Returns the ops."""
+    p = int(g[-1])
+    for e in range(E):
+        i = D + tgt[e]
+        x = sp[5] * (apart(H, src[e], i) - S[e, SP])
+        S[e, SP] += x
+        if g[19] != 0:
+            H[i, p] = pay(H[i, p], g[19] * x / sp[0])
+        if sp[8] > 0:
+            S[e, int(sp[13])] = np.log1p(S[e, SP])
+    return (14.0 + (4 if g[19] != 0 else 0) + (5 if sp[8] > 0 else 0)) * E
 
 
 @njit(cache=True)
-def upkeep(g, H, S, src, tgt, E, N, D, r):
+def sense(sp, H, S, src, tgt, E, N, D):
+    """What the HNs feel of space, each only if its switch is on, into places they can read. Returns the ops."""
+    ops = 0.0
+    for q in range(4):
+        p = int(sp[14 + q])
+        if sp[9 + q] <= 0 or p == 3 or p == 4:
+            continue
+        if q == 0:
+            of, at = squares(H, D, N, sp[4])[2:4]
+            for i in range(N):
+                H[D + i, p] = np.log(at[of[i] + 1] - at[of[i]])
+            ops += 20.0 * N
+        elif q == 3:
+            for i in range(D, D + N):
+                H[i, p] = np.log1p(np.sqrt(H[i, HP + 2] ** 2 + H[i, HP + 3] ** 2))
+            ops += 10.0 * N
+        else:
+            v, n = np.zeros(D + N), np.zeros(D + N)
+            for e in range(E):
+                i = D + tgt[e] if q == 1 else src[e]
+                v[i] += np.log1p(S[e, SP])
+                n[i] += 1
+            for i in range(D, D + N):
+                H[i, p] = v[i] / max(n[i], 1)
+            ops += 7.0 * E + 2.0 * N
+    return ops
+
+
+@njit(cache=True)
+def upkeep(g, H, S, src, tgt, E, N, D, r, side):
     """g-costs of one learning step that do not depend on an action: paid into debt if need be (an HN in debt can no longer buy what has a price; it is never killed by it). Returns the ops."""
-    p, ops = int(g[-1]), 0.0
+    p, ops, q = int(g[-1]), 0.0, 1 / side
     if g[6] != 0 or g[10] != 0 or g[14] != 0 or g[15] != 0 or g[16] != 0:
         for i in range(D, D + N):
             H[i, p] = pay(H[i, p], g[6] + g[10] * abs(H[i, 0]) - g[14] - g[15] * r - g[16] * H[i, 3])
@@ -225,8 +323,8 @@ def upkeep(g, H, S, src, tgt, E, N, D, r):
     if g[4] != 0 or g[5] != 0:
         for e in range(E):
             x = g[4]
-            if g[5] != 0 and src[e] >= D:
-                x += g[5] * apart(src[e] - D, tgt[e], N) ** g[3]
+            if g[5] != 0:
+                x += g[5] * (S[e, SP] * q) ** g[3]
             H[D + tgt[e], p] = pay(H[D + tgt[e], p], x)
         ops += (3.0 if g[5] == 0 else 20.0) * E
     return ops
@@ -317,15 +415,24 @@ def bigger1(x, n):
 
 
 @njit(cache=True)
-def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, hin, hA, hB, hto, sin_, sA, sB, sto, seed, credit, max_ops, max_learn, shuffle_d, env, limit, div):
+def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, sp, reset, birth, sbirth, hin, hA, hB, hto, sin_, sA, sB, sto, seed, credit, max_ops, max_learn, shuffle_d, env, limit, div):
     """One development. env >= 0: a moving agent, `order` only gives the number of steps.
     Counters: 0 ops of the net on paths (R), 1 all other ops (learning), 2 steps without learning, 3 synapse calls, 4 HN calls, 5 steps lived, 6 N on paths, 7 stopped by the op limit."""
     np.random.seed(seed)
     fixed = np.random.random(4)
     D, N, E = X.shape[2], int(misc[0]), 0
-    ticks, near, power, noise, pc, pt, ps, crv = int(misc[3]), int(misc[12]), misc[11], misc[13], int(misc[15]), int(misc[16]), int(misc[17]), int(misc[18])
-    H, S, src, tgt, G = np.zeros((D + max(2 * N, 256), HP)), np.zeros((4096, SP)), np.zeros(4096, np.int64), np.zeros(4096, np.int64), np.zeros(GP)
-    H[:D + N] = birth
+    ticks, near, power, noise, pc, pt, ps, crv = int(misc[3]), np.array([misc[12], sp[0]]), misc[11], misc[13], int(misc[15]), int(misc[16]), int(misc[17]), int(misc[18])
+    H, S, src, tgt, G = np.zeros((D + max(2 * N, 256), HP + 4)), np.zeros((4096, SP + 1)), np.zeros(4096, np.int64), np.zeros(4096, np.int64), np.zeros(GP)
+    H[:D + N, :HP] = birth
+    for j in range(D + N):                                   # places on the grid (columns after the places; then the last move): inputs on a ring, the first HNs at random inside a disc, same centre
+        a, b = (2 * np.pi * j / D, sp[2]) if j < D else (2 * np.pi * np.random.random(), sp[1] * np.sqrt(np.random.random()))
+        H[j, HP], H[j, HP + 1] = grid(sp[0] / 2 + b * np.cos(a), sp[0]), grid(sp[0] / 2 + b * np.sin(a), sp[0])
+    moved, mover, by_s, by_t, seen = False, False, False, False, False      # moved: axons may not have their length yet
+    use_len = sp[8] > 0 or sp[10] > 0 or sp[11] > 0 or g[5] != 0 or g[19] != 0
+    ms, mt = np.zeros((1, 3)), np.zeros((1, 3))
+    for q in range(len(kinds)):
+        by_s, by_t = by_s or kinds[q, 40] != 0, by_t or kinds[q, 41] != 0
+        mover = mover or by_s or by_t or kinds[q, 42] != 0 or kinds[q, 43] != 0
     H[:D, 2] = -1
     H[:D + N, 3], H[:D + N, 4] = 0, 1
     G[0] = 1
@@ -386,7 +493,11 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
             n_past += 1
         for i in range(D, D + N):
             H[i, 3] = 0.0 if H[i, 2] < 0 else 1.0 if int(H[i, 2]) % C == ans else -1.0
-        learn += 2.0 * N + upkeep(g, H, S, src, tgt, E, N, D, G[1])
+        seen = False
+        if moved and use_len:                                # a length nobody reads or pays for is only worked out at the end
+            learn += lengths(sp, g, H, S, src, tgt, E, D, moved)
+            moved = 0 < sp[5] < 1
+        learn += 2.0 * N + sense(sp, H, S, src, tgt, E, N, D) + upkeep(g, H, S, src, tgt, E, N, D, G[1], sp[0])
         at, done = 0, 0
         while at < len(L):                                   # the list, top to bottom
             p = L[at, 0]
@@ -395,7 +506,7 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
             elif p == 1:
                 learn += hn_line(L[at], LK[at, 0], LK[at, 1], H, S, G, src, tgt, E, N, D, near)
                 if 16 <= L[at, 1] <= 19 and (g[11] != 0 or g[12] != 0):
-                    x = g[11] + (g[12] * min(1.0, reach(near, LK[at, 0], N) / max(N // 2, 1)) if L[at, 1] == 18 else g[12] if L[at, 1] == 19 else 0.0)
+                    x = g[11] + (g[12] * min(1.0, reach(near[0], LK[at, 0], sp[0]) / sp[0]) if L[at, 1] == 18 else g[12] if L[at, 1] == 19 else 0.0)
                     for i in range(D, D + N):
                         H[i, purse] = pay(H[i, purse], x)
                     learn += 3.0 * N + 5
@@ -414,7 +525,7 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                     i, j, keep = D + tgt[e], src[e], True
                     if og[tgt[e]] and op_[j]:
                         n += 1
-                        s[:] = S[e]
+                        s[:] = S[e, :SP]
                         for z in range(at, done):
                             if L[z, 0] == 2:
                                 op, to = L[z, 1], L[z, 2]
@@ -433,7 +544,7 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                                     if sto[q] != 1:
                                         s[sto[q]] = min(max(s[sto[q]] + ys[q], -LIM), LIM)
                                 keep = keep and np.random.random() >= sigm(ys[len(sto)] - misc[14])
-                        S[e] = s
+                        S[e, :SP] = s
                     if keep:
                         if q1 != e:
                             S[q1] = S[e]; src[q1] = src[e]; tgt[q1] = tgt[e]
@@ -445,6 +556,22 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
             else:                                            # actions of the HNs
                 N1, E0, dead, cut = N, E, np.zeros(N, np.bool_), 0
                 n, i0 = 0, np.random.randint(N1)
+                table, no, of, at4, lst4 = squares(H, D, N1, sp[4])
+                learn += 20.0 * N1
+                if mover:                                    # where the senders, the receivers and the neighbours of each HN are (mean)
+                    mn, go = np.zeros((N1, 3)), np.zeros((D + N1, 2))
+                    if not seen and (by_s or by_t):          # looked up once per learning step (again if HNs died since)
+                        ms, mt, seen = np.zeros((N1, 3)), np.zeros((D + N1, 3)), True
+                        for e in range(E):
+                            j, i = src[e], tgt[e]
+                            if by_s:
+                                ms[i, 0] += H[j, HP]; ms[i, 1] += H[j, HP + 1]; ms[i, 2] += 1
+                            if by_t:
+                                mt[j, 0] += H[D + i, HP]; mt[j, 1] += H[D + i, HP + 1]; mt[j, 2] += 1
+                        learn += 3.0 * E * (int(by_s) + int(by_t))
+                    for i in range(N1):
+                        mn[of[i], 0] += H[D + i, HP]; mn[of[i], 1] += H[D + i, HP + 1]; mn[of[i], 2] += 1
+                    learn += 3.0 * N1
                 for i_ in range(N1):                         # from a random HN on; what the allowance cannot pay for does not happen
                     i = (i0 + i_) % N1
                     if learn + c_h * n > allow:
@@ -474,6 +601,27 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                     if K[32] > 0 and q != 3 and q != 4:
                         H[D + i, q] = min(max((H[D + i, q] if K[31] > 0 else 0.0) + K[30] + K[33] * np.random.normal(), -LIM), LIM)
                     learn += 4
+                    if K[40] != 0 or K[41] != 0 or K[42] != 0 or K[43] != 0 or (K[44] != 0 and (H[D + i, HP + 2] != 0 or H[D + i, HP + 3] != 0)):
+                        px, py = H[D + i, HP], H[D + i, HP + 1]      # the HN moves: the directions are relative to what it is connected to or close to
+                        dx, dy = K[43] * np.random.normal() + K[44] * H[D + i, HP + 2], K[43] * np.random.normal() + K[44] * H[D + i, HP + 3]
+                        if K[40] != 0 and i < len(ms) and ms[i, 2] > 0:
+                            dx += K[40] * (ms[i, 0] / ms[i, 2] - px); dy += K[40] * (ms[i, 1] / ms[i, 2] - py)
+                        if K[41] != 0 and D + i < len(mt) and mt[D + i, 2] > 0:
+                            dx += K[41] * (mt[D + i, 0] / mt[D + i, 2] - px); dy += K[41] * (mt[D + i, 1] / mt[D + i, 2] - py)
+                        if K[42] != 0:
+                            z = of[i]
+                            dx += K[42] * (mn[z, 0] / mn[z, 2] - px); dy += K[42] * (mn[z, 1] / mn[z, 2] - py)
+                        x = 1 + K[45] + K[46] * H[D + i, int(K[47])]         # how far: the HN's own place, which its P-net writes
+                        dx, dy = grid(px + x * dx + 0.5, sp[0]) - px, grid(py + x * dy + 0.5, sp[0]) - py
+                        x = g[18] * np.sqrt(dx * dx + dy * dy) / sp[0]
+                        learn += 50
+                        if not (x > 0 and H[D + i, purse] + g[17] < x) and (dx != 0 or dy != 0):
+                            if x != 0:
+                                H[D + i, purse] = pay(H[D + i, purse], x)
+                            go[D + i, 0] += dx
+                            go[D + i, 1] += dy
+                            H[D + i, HP + 2], H[D + i, HP + 3] = dx, dy
+                            moved = True
                     for _ in range(int(K[1])):               # children: silent, without synapses; places copied only if the kind says so
                         if learn + c_h * n > allow or N > MOST_N:
                             break
@@ -484,7 +632,11 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                             H[D + i, purse] = pay(H[D + i, purse], g[7] + g[8])
                         if D + N == len(H):
                             H = bigger(H, 2 * len(H))
-                        H[D + N] = birth
+                        H[D + N, :HP] = birth
+                        a = 2 * np.pi * np.random.random()
+                        H[D + N, HP], H[D + N, HP + 1] = grid(H[D + i, HP] + 0.5 + sp[3] * np.cos(a), sp[0]), grid(H[D + i, HP + 1] + 0.5 + sp[3] * np.sin(a), sp[0])
+                        H[D + N, HP + 2], H[D + N, HP + 3] = 0, 0
+                        learn += 20
                         for q in range(HP):
                             if K[2 + q] > 0:
                                 H[D + N, q] = H[D + i, q]
@@ -500,10 +652,21 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                         if q < K[20]:
                             j = np.random.randint(D)
                         elif q < K[21]:
-                            far = reach(K[34], K[35] + K[36] * H[D + i, int(K[37])], N1)      # the kind's own distance; the HN may stretch it through a place
-                            d = np.random.randint(1, far + 1) if K[38] == 1 else 1 + int(far * np.random.random() ** K[38])      # shape > 1: mostly close, a few far
-                            learn += 12.0
-                            j = D + (i + d * (1 if np.random.random() < 0.5 else -1)) % N1
+                            far = reach(K[34], K[35] + K[36] * H[D + i, int(K[37])], sp[0])      # the kind's own distance; the HN may stretch it through a place
+                            j = -1
+                            for _t in range(8):              # a point at a random distance and direction, then an HN of the square there; nobody there: another point
+                                a, d = 2 * np.pi * np.random.random(), far * np.random.random() ** (0.5 * K[38])      # shape 1: even over the disc, > 1: mostly close, a few far
+                                x, y_ = H[D + i, HP] + d * np.cos(a), H[D + i, HP + 1] + d * np.sin(a)
+                                learn += 40.0
+                                if 0 <= x < sp[0] and 0 <= y_ < sp[0]:
+                                    j = who(table, no, at4, lst4, x, y_, sp[4])
+                                    if j == i:
+                                        j = -1
+                                if j >= 0:
+                                    break
+                            if j < 0:
+                                continue
+                            j += D
                         elif q < K[22] or E0 == 0:
                             j = D + np.random.randint(N1)
                         else:                                # a source of its sources, as many hops away as the kind says (found by trying a few synapses)
@@ -522,9 +685,10 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                                 j = f if hop == int(K[39]) - 1 else -1
                             if j < 0:
                                 continue
-                        x = g[0] if j < D else g[1]
-                        if j >= D and g[2] != 0:
-                            x += g[2] * apart(j - D, i, N1) ** g[3]
+                        x, a = g[0] if j < D else g[1], apart(H, j, D + i)
+                        learn += 7
+                        if g[2] != 0:
+                            x += g[2] * (a / sp[0]) ** g[3]
                             learn += 15
                         if x != 0:
                             learn += 3
@@ -533,8 +697,11 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                             H[D + i, purse] = pay(H[D + i, purse], x)
                         if E == len(src):
                             S, src, tgt = bigger(S, 2 * E), bigger1(src, 2 * E), bigger1(tgt, 2 * E)
-                        S[E] = sbirth
+                        S[E, :SP] = sbirth
                         S[E, 0], S[E, 1] = K[24] + K[25] * np.random.normal(), 1
+                        S[E, SP] = a
+                        if sp[8] > 0:
+                            S[E, int(sp[13])] = np.log1p(a)
                         src[E], tgt[E] = j, i
                         E += 1
                         learn += 10.0 + SP
@@ -551,6 +718,27 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                         learn += 2.0 * E0
                     if K[18] > 0:
                         dead[i] = True
+                if mover and moved:                          # all moves happen together, after the actions
+                    if sp[6] != 0 or sp[7] != 0:             # partners are dragged along: each by the mean of the moves of those who pull
+                        dr = np.zeros((D + N1, 3, 2))
+                        for e in range(E0):
+                            j, i = src[e], D + tgt[e]
+                            if tgt[e] < 0:
+                                continue
+                            if go[i, 0] != 0 or go[i, 1] != 0:
+                                dr[j, 0, 0] += go[i, 0]; dr[j, 1, 0] += go[i, 1]; dr[j, 2, 0] += 1
+                            if go[j, 0] != 0 or go[j, 1] != 0:
+                                dr[i, 0, 1] += go[j, 0]; dr[i, 1, 1] += go[j, 1]; dr[i, 2, 1] += 1
+                        for i in range(D, D + N1):
+                            for q in range(2):
+                                if dr[i, 2, q] > 0:
+                                    go[i, 0] += sp[6 + q] * dr[i, 0, q] / dr[i, 2, q]
+                                    go[i, 1] += sp[6 + q] * dr[i, 1, q] / dr[i, 2, q]
+                        learn += 10.0 * E0 + 12.0 * N1
+                    for i in range(D, D + N1):
+                        if go[i, 0] != 0 or go[i, 1] != 0:
+                            H[i, HP], H[i, HP + 1] = grid(H[i, HP] + go[i, 0] + 0.5, sp[0]), grid(H[i, HP + 1] + go[i, 1] + 0.5, sp[0])
+                    learn += 6.0 * N1
                 calls_h += n
                 learn += 6.0 * N1 + c_h * n
                 nd = 0
@@ -582,6 +770,8 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                             else:
                                 last[src[e]] = i
                     learn += 6.0 * E
+                if nd:
+                    seen = False
                 if nd or cut:
                     to_, q = np.full(D + N, -1), D
                     for j in range(D):
@@ -598,9 +788,12 @@ def live(X, y, order, C, stI, stK, L, LK, kinds, misc, g, reset, birth, sbirth, 
                             S[q] = S[e]
                             src[q], tgt[q] = to_[src[e]], to_[D + tgt[e]] - D
                             q += 1
-                    learn += (SP + 2.0) * E + (HP if nd else 0) * N
+                    learn += (SP + 3.0) * E + (HP + 4 if nd else 0) * N
                     E = q
             at += 1
+    if moved and not use_len:
+        for e in range(E):
+            S[e, SP] = apart(H, src[e], D + tgt[e])
     return H[:D + N].copy(), S[:E].copy(), src[:E].copy(), tgt[:E].copy(), G, np.array([R, learn, skipped, calls_s, calls_h, k + 1.0, np_, stopped]), hist
 
 
@@ -619,7 +812,7 @@ def frozen(X, H0, S, src, tgt, G0, C, I, K, near, ticks, reset, birth, power):
 
 
 def args(r):
-    return (*r["STEP"], *r["LEARN"], r["kinds"], r["misc"], r["gcost"], r["reset"], r["birth"], r["sbirth"], *r["Hnet"], *r["Snet"])
+    return (*r["STEP"], *r["LEARN"], r["kinds"], r["misc"], r["gcost"], r["space"], r["reset"], r["birth"], r["sbirth"], *r["Hnet"], *r["Snet"])
 
 
 def develop(r, X, y, order, C, seed, credit, max_ops=2e11, shuffle_d=False):
@@ -634,4 +827,4 @@ def agent(r, name, steps, seed, credit, max_ops=2e11, shuffle_d=False):
 def test(r, net, X, C):
     H, S, src, tgt, G = net[:5]
     m = r["misc"]
-    return frozen(X, H, S, src, tgt, G, C, *r["STEP"], int(m[12]), int(m[3]), r["reset"], r["birth"], m[11])
+    return frozen(X, H, S, src, tgt, G, C, *r["STEP"], np.array([m[12], r["space"][0]]), int(m[3]), r["reset"], r["birth"], m[11])

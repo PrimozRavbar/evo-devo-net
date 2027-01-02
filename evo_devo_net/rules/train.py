@@ -6,7 +6,7 @@ import torch
 
 from ..answer import envs as V
 from ..answer.train import GRU, Spike, agent_curve, gru_ops  # noqa: F401
-from .engine import reach
+from .engine import reach, squares
 from .genome import HP, OPS
 
 LIM, GAIN = 50.0, 5.0
@@ -70,7 +70,8 @@ class Net(torch.nn.Module):
         t = lambda x: torch.as_tensor(np.array(x), dtype=torch.float32)  # noqa: E731
         self.I, K = r["STEP"]
         m = r["misc"]
-        self.D, self.N, self.C, self.ticks, self.power, self.near = D, len(H) - D, C, int(m[3]), float(m[11]), int(m[12])
+        self.D, self.N, self.C, self.ticks, self.power, self.near = D, len(H) - D, C, int(m[3]), float(m[11]), (float(m[12]), float(r["space"][0]))
+        self.pos, self.same = H, {}                          # where the HNs sit: only `near` uses it, training never moves them
         self.K, self.far = torch.nn.Parameter(t(K)), [float(x) for x in K[:, 0]]     # how far `near` looks: a rule, training leaves it
         self.g = torch.nn.Parameter(t(np.log(GAIN)))
         self.src, self.tgt = torch.as_tensor(src.copy()), torch.as_tensor(tgt.copy())
@@ -96,12 +97,13 @@ class Net(torch.nn.Module):
             return x[:, D:] @ W[op, b] if self.dense else Sum.apply(x[:, D:], W[op, b], *self.lists[op][1:])
         if op == "all":
             return x[:, D:].mean(1, keepdim=True).expand(-1, M)
-        h = min(reach(self.near, far, N), (N - 1) // 2)      # near
-        if h <= 0:
-            return torch.zeros(len(x), M)
+        if far not in self.same:                             # near: the others in its square of the grid
+            of = torch.as_tensor(squares(self.pos, D, N, reach(self.near[0], far, self.near[1]))[2])
+            self.same[far] = of, torch.bincount(of)
+        of, n = self.same[far]
         z = x[:, D:]
-        c = torch.cat([torch.zeros(len(x), 1), torch.cat([z[:, N - h:], z, z[:, :h]], 1).cumsum(1)], 1)
-        return torch.cat([torch.zeros(len(x), D), (c[:, 2 * h + 1:] - c[:, :-2 * h - 1] - z) / (2 * h)], 1)
+        y = (torch.zeros(len(x), len(n), dtype=z.dtype).index_add(1, of, z)[:, of] - z) / (n[of] - 1).clamp(min=1)
+        return torch.cat([torch.zeros(len(x), D, dtype=z.dtype), y], 1)
 
     def w(self, b):
         return self.S[str(b)] if b != 1 else torch.ones(len(self.src))

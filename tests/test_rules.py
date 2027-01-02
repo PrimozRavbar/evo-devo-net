@@ -38,8 +38,8 @@ def test_each_op_same_in_engine_and_trainer(op):
     a = [x.detach().numpy()[0] for x in net.run(torch.as_tensor(u, dtype=torch.float32), W, s, 1)]
     H2 = H.copy()
     H2[:D, 0] = u[0]
-    e.nodes(*r["STEP"], H2, S, G, src, tgt, len(src), len(H) - D, D, int(r["misc"][12]))
-    np.testing.assert_allclose(np.array(a).T, H2, atol=2e-4)
+    e.nodes(*r["STEP"], H2, S, G, src, tgt, len(src), len(H) - D, D, np.array([r["misc"][12], r["space"][0]]))
+    np.testing.assert_allclose(np.array(a).T, H2[:, :g.HP], atol=2e-4)
 
 
 @pytest.mark.parametrize("s", range(6))
@@ -129,7 +129,7 @@ def test_learning_list():
     assert [g.WHO[i[0]] for i in I] == ["hn", "syn", "act"] and I[1].tolist()[2:] == [0, gl + 1, to + 3, fr]
     H, G = np.random.default_rng(0).normal(size=(9, g.HP)), np.arange(g.GP) / 10.0
     H0, z = H.copy(), np.zeros(0, np.int64)
-    e.hn_line(I[0], *K[0], H, np.zeros((0, g.SP)), G, z, z, 0, 7, 2, 1)
+    e.hn_line(I[0], *K[0], H, np.zeros((0, g.SP)), G, z, z, 0, 7, 2, np.ones(2))
     np.testing.assert_allclose(H[:, 7], 2 * G[2] + 3 * H0[:, 6])
     assert e.place(to + 3, np.zeros(g.SP), H, G, 4, 1) == H[4, 3] and e.place(fr, np.zeros(g.SP), H, G, 4, 1) == H[1, 0] and e.place(gl + 1, np.zeros(g.SP), H, G, 4, 1) == G[1]
     G2 = G.copy()
@@ -167,35 +167,106 @@ def test_es_changes():
     assert abs(es.sharp(np.zeros(24)).sum() - 1) < 1e-9
 
 
-def _reach(far, spread=0.0, hn=0.0):
-    """Birth distances of synapses, as a share of N, when all kinds only wire to `near`."""
+def _space(move=None, prices=None, steps=300, **space):
+    """A net whose kinds all wire to `near`, and where its HNs are."""
     th = g.start(0)
     g.part(th, "KINDS")[:, 20:24] = 0, 20, 0, 0
-    q = g.part(th, "REACH")
-    q[:, 1], q[:, 2], q[:, 3], q[:, 5:8] = far, hn, spread, g.CODES["H"][4]                 # place 4 is always 1
+    for k, v in (move or {}).items():
+        g.part(th, "MOVE")[:, k] = v
+    for n, v in (prices or {}).items():
+        g.part(th, "GCOST")[g.PRICES.index(n)] = v
+    for n, v in space.items():
+        if n[:5] == "reach":
+            g.part(th, "REACH")[:, int(n[5:])] = v
+        else:
+            g.part(th, "SPACE")[list(g.SPACE0).index(n)] = v
     r, i = g.decode(th), standard.load("iris")
-    o = e.develop(r, i["X"], i["y"], np.arange(300) % len(i["y"]), 3, 1, 1e7, 2e8)
-    N, D = len(o[0]) - i["X"].shape[2], i["X"].shape[2]
-    d = np.abs(o[2] - D - o[3])[o[2] >= D]
-    return np.minimum(d, N - d) / N, N
+    o = e.develop(r, i["X"], i["y"], np.arange(steps) % len(i["y"]), 3, 1, 1e7, 2e8)
+    D, H, S, src, tgt = i["X"].shape[2], *o[:4]
+    P = H[:, g.HP:g.HP + 2]
+    d = np.hypot(*(P[src] - P[D + tgt]).T)
+    return dict(r=r, H=H, S=S, D=D, P=P[D:], inputs=P[:D], d=d, near=d[src >= D], kept=S[:, g.SP], learn=o[5][1] / o[5][0], src=src, tgt=tgt)
 
 
-def test_reach_goes_from_next_door_to_the_whole_net():
-    (a, n), (b, _), (c, _), (s, _) = _reach(0), _reach(1), _reach(0, hn=1.0), _reach(1, spread=1.5)
-    assert n > 40 and np.median(a) < 0.15 and abs(np.median(b) - 0.25) < 0.06 and abs(np.median(c) - 0.25) < 0.06      # whole net: even up to half of the ring
-    assert np.median(s) < np.median(b) and s.max() > 0.3                      # more close ones, some far (one synapse per pair: in a small net the close places fill up)
-    assert e.reach(8, 0.0, 10001) == 8 and e.reach(8, 1.0, 10001) == 5000 and 190 < e.reach(8, 0.5, 10001) < 210
+def test_reach_goes_from_next_door_to_the_whole_grid():
+    small = dict(side=-3.5, spread=1.0)                      # a grid of 31 x 31
+    a, b, s = _space(**small), _space(reach1=1, **small), _space(reach1=1, reach3=1.5, **small)
+    assert len(a["P"]) > 20 and np.median(a["near"]) < np.median(b["near"])
+    assert np.median(s["near"]) < np.median(b["near"])
+    assert e.reach(8, 0.0, 1024.0) == 8 and abs(e.reach(8, 1.0, 1024.0) - 1024) < 1e-6 and 85 < e.reach(8, 0.5, 1024.0) < 95
+    assert all((x["P"] >= 0).all() and (x["P"] < x["r"]["space"][0]).all() and (x["P"] == np.floor(x["P"])).all() for x in (a, b, s))
+
+
+def test_hns_move_as_the_policy_says():
+    still, to, away, rand = _space(), _space({0: 0.5}), _space({0: -0.5}), _space({3: 3.0})
+    assert still["P"].std() > 0 and len(still["P"]) > 20
+    assert to["d"].mean() < still["d"].mean() < away["d"].mean() and rand["P"].std(0).mean() > still["P"].std(0).mean()
+    ang = 2 * np.pi * np.arange(still["D"]) / still["D"]     # inputs stay on their ring, whatever moves
+    for x in (still, to, away, rand):
+        np.testing.assert_array_equal(x["inputs"], np.floor(x["r"]["space"][0] / 2 + x["r"]["space"][2] * np.c_[np.cos(ang), np.sin(ang)]))
+        np.testing.assert_allclose(x["kept"], x["d"], atol=1e-9)              # axons follow
+    assert not np.any(still["H"][:, g.HP + 2:])
+    no = _space({3: 3.0}, dict(move=20000.0))                # clipped at 20 per grid side: a move of 50 cells is about 1, more than nobody can pay for long
+    assert np.abs(no["P"] - no["P"].mean(0)).mean() <= np.abs(rand["P"] - rand["P"].mean(0)).mean() + 3
+
+
+@pytest.mark.parametrize("what", ["moves", "senses", "length", "prices"])
+def test_learning_bound_holds_with_moves_senses_and_prices(what):
+    th = g.start(0)
+    if what == "moves":
+        g.part(th, "MOVE")[:, 0], g.part(th, "MOVE")[:, 3], g.part(th, "SPACE")[6:8] = -0.2, 1.0, 1.0
+    if what == "senses":
+        g.part(th, "SPACE")[9:] = 1.0
+    if what == "length":
+        g.part(th, "SPACE")[8] = 1.0
+    if what == "prices":
+        g.part(th, "GCOST")[:len(g.PRICES)] = 0.11
+    i = standard.load("iris")
+    o = e.develop(g.decode(th), i["X"], i["y"], np.arange(5000) % len(i["y"]), 3, 1, 1e5, 2e9)
+    assert o[5][1] <= 1.01 * o[5][0] and np.isfinite(o[0]).all() and np.isfinite(o[1]).all()
+
+
+def test_axons_follow_and_are_felt_as_the_rules_say():
+    half, none = _space({3: 3.0}, follow=-0.5, length=1.0), _space({3: 3.0}, follow=-1.0, length=1.0)
+    assert np.abs(none["kept"] - none["d"]).mean() > 1       # the length it was made with
+    assert np.abs(half["kept"] - half["d"]).mean() > 0
+    q = int(half["r"]["space"][13])
+    assert q > 1 and np.allclose(half["S"][:, q], np.log1p(half["S"][:, g.SP]), atol=1.5)
+    x = _space(crowd=1.0)
+    p = int(x["r"]["space"][14])
+    assert x["H"][x["D"]:, p].max() > 0
+    a, b = _space({3: 3.0}, dict(stretch=2.0)), _space({3: 3.0})
+    pu = int(a["r"]["gcost"][-1])
+    assert a["H"][a["D"]:, pu].std() > 0 and b["H"][b["D"]:, pu].std() < 1e-9
+
+
+def test_partners_are_dragged_only_if_the_rule_says():
+    a, b = _space({0: 0.3}, steps=150), _space({0: 0.3}, steps=150, pull_in=1.0, pull_out=1.0)
+    assert len(a["P"]) > 5 and len(b["P"]) > 5 and not np.array_equal(a["P"][:5], b["P"][:5])
+
+
+def test_squares_find_the_hns_of_a_place():
+    H = np.zeros((203, g.HP + 4))
+    H[:, g.HP:g.HP + 2] = np.random.default_rng(0).integers(0, 50, (203, 2))
+    t, no, of, at, lst = e.squares(H, 3, 200, 7.0)
+    q = [tuple(x) for x in (H[3:, g.HP:g.HP + 2] // 7).astype(int)]
+    assert all((of[i] == of[j]) == (q[i] == q[j]) for i in range(200) for j in range(200)) and sorted(lst) == list(range(200))
+    for x, y in ((3, 3), (30, 44), (49, 0)):
+        k = e.who(t, no, at, lst, x, y, 7.0)
+        assert (k < 0 and (x // 7, y // 7) not in q) or q[k] == (x // 7, y // 7)
+    assert e.who(t, no, at, lst, 900, 900, 7.0) == -1
 
 
 def test_near_reaches_the_same_in_training():
-    H, z = np.random.default_rng(0).normal(size=(43, g.HP)), np.zeros(0, np.int64)
+    r = np.random.default_rng(0)
+    H, z = np.c_[r.normal(size=(43, g.HP)), r.integers(0, 64, (43, 2)), np.zeros((43, 2))], np.zeros(0, np.int64)
     for far in (0.0, 0.6, 1.0):
         I, K, X = np.array([[g.OP["near"], 5, 6, 0]]), np.array([[far, 0.0]]), H.copy()
-        e.nodes(I, K, X, np.zeros((0, g.SP)), np.zeros(g.GP), z, z, 0, 40, 3, 4)
-        net = type("o", (), dict(D=3, N=40, near=4))()
+        e.nodes(I, K, X, np.zeros((0, g.SP + 1)), np.zeros(g.GP), z, z, 0, 40, 3, np.array([8.0, 64.0]))
+        net = type("o", (), dict(D=3, N=40, near=(8.0, 64.0), pos=H, same={}))()
         y = T.Net.collect(net, "near", torch.as_tensor(H[None, :, 6]), 0, None, far)[0].numpy()
         np.testing.assert_allclose(X[:, 5], y, atol=1e-6)
-    np.testing.assert_allclose(X[3:, 5], [(H[3:, 6].sum() - H[3 + i, 6] - H[3 + (i + 20) % 40, 6]) / 38 for i in range(40)], atol=1e-6)
+    np.testing.assert_allclose(X[3:, 5], [(H[3:, 6].sum() - H[3 + i, 6]) / 39 for i in range(40)], atol=1e-6)      # the whole grid: all others
 
 
 def test_old_genomes_keep_their_rule():
@@ -212,11 +283,11 @@ def _priced(**price):
     o = e.develop(r, i["X"], i["y"], np.arange(300) % len(i["y"]), 3, 1, 1e7, 2e8)
     D = i["X"].shape[2]
     N, far = len(o[0]) - D, o[2] >= D
-    return dict(N=N, E=len(o[2]), purse=o[0][D:, g.HP - 1], far=np.mean([e.apart(a - D, b, N) for a, b in zip(o[2][far], o[3][far])]) if far.any() else 0, learn=o[5][1])
+    return dict(N=N, E=len(o[2]), purse=o[0][D:, g.HP - 1], far=np.mean([e.apart(o[0], a, D + b) for a, b in zip(o[2][far], o[3][far])]) if far.any() else 0, learn=o[5][1])
 
 
 def test_g_costs_are_rules_of_the_game():
-    free, no_syn, no_child, far, rich = _priced(), _priced(input=9, syn=9), _priced(child=9), _priced(far=2.0, far_pow=1.0), _priced(income=5)
+    free, no_syn, no_child, far, rich = _priced(), _priced(input=9, syn=9), _priced(child=9), _priced(far=20.0), _priced(income=5)
     assert (free["purse"] == g.part(g.start(0), "birth")[-1]).all() and free["E"] > 0      # nobody pays anything
     assert no_syn["E"] == 0 and no_child["N"] == int(g.decode(g.start(0))["misc"][0])       # who cannot pay does not get it
     assert far["far"] < free["far"] and far["E"] > 0                          # a price on distance makes near links
